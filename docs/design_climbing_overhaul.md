@@ -2087,6 +2087,43 @@ about 2 m away and check the Runner XP popup; then repeat within 5 s at the same
     shows up but nothing is thrown.
   - Does the stored target clear when you aim at nothing? If it doesn't, no wait ever starts.
 
+### 8.30 Round 11 (2026-11-28): bulging window bars, the tester's settings as defaults [CODE]
+
+- **Bars:** the tester sent a photo of basket grilles that bulge out from the wall: "I think your raycasts started too close, the bars
+  are outside the windows".
+  - The bars' row started 0.30 m out, between the bars and the glass, so it never crossed them.
+  - It now starts `kPassBarFrontM` (0.75 m) out, and its middle ray runs too.
+  - Unit test: bars 0.45 m out are found.
+- **Defaults:** "Take all of my settings in my install and use those as defaults ... Except for the Hand climbing one", narrowed to
+  "I only meant the ones in our section, physical parkour". The install's `ovr2xr.txt` was compared with the compiled defaults for
+  the Physical Parkour group only; other groups keep their defaults.
+  - **Changed:** hide_game_crosshair 1, climb_hang_min_m 1.2, climb_auto_low_m 0.8, climb_mantle_auto 1, climb_launch_scale 2,
+    climb_air_drag 0.2, climb_air_surface_drag 0, climb_air_control_pct 35, grapple_hand right, grapple_pull_hand left,
+    grapple_pull_mps 7.59.
+  - **The trigger swap** for a right grappling hand now also needs climb_by_hand, so with hand climbing off the triggers stay the
+    game's.
+  - **Not changed:**
+    - climb_by_hand stays off.
+    - grapple_unlock_skill stays off: the tester asked for it off by default when it was added, and it edits the game's skill data.
+    - diag_climb_probe stays off: it's a diagnostic.
+    - Locked keys keep their values, since they are never read from the file.
+
+### 8.31 Round 12 (2026-11-28): an enemy on the hook is the game's [BIN + CODE]
+
+- **Tester:** "grappling an enemy I think either pulled that enemy to you if it was small, and pulled you to the enemy if it was big,
+  let's not use the rope mode in that case and use the default game behavior".
+- **Static RE of RopeLocomotionController:**
+  - The target check `+D76000` keeps a handle to a character it hits at +0xA0 / +0xA8 (`+D76F4D` / `+D76F72`).
+  - A small character also sets +0xC2. That keeps the rope out of its pull state 3 (`+D7878A`), so it goes down the game's own
+    pull-the-enemy path, which was never ours.
+  - A big one (its type at +0x33C in the mask 0x2802) leaves +0xC2 clear. It enters the pull with the handle set, and the pull's end
+    block hits it on arrival (`+D79AE9`..`+D79CC4`). The rope used to replace that pull, and its end block was skipped too.
+- **The change:** when the rope reaches its pull with both handle words set, it is not taken
+  (`grapplerope_logic.h RopeIsOurs`). A rope already held lets go first.
+  - Log: `ROPE: the hook caught an ENEMY ... - NOT a rope`.
+  - The game's view turn toward the hook stays refused, for comfort.
+- **Open for the headset:** does a big enemy (a Goon or a Demolisher) pull you in and get hit? Does a small one still come to you?
+
 ---
 
 ## 9. How this fits with item 1

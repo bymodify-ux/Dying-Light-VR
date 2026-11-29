@@ -830,8 +830,13 @@ inline bool RoomColumn(float x, float baseY, float z, float heightM, CastFn&& ca
 // two crouch heights a row of rays also crosses the body's width (+-kPassSideM along the edge, kPassBarStepM apart, the second
 // height's row shifted by half a step: together a ray every 2 cm, finer than a bar). Outside -> in only (a bar is a closed solid).
 // A wall beside the ledge does not trip it: a ray that starts inside it sees no face (one-sided), one alongside it never meets it.
-constexpr float kPassSideM    = 0.22f;
-constexpr float kPassBarStepM = 0.04f;
+// Round 11 (tester 2026-11-28, with a photo of basket grilles: "I think your raycasts started too close, the bars are outside the
+// windows"): bars bulge out from the wall, so a row starting kPassFrontM out began BETWEEN the bars and the glass and never crossed
+// them. The bars' row starts kPassBarFrontM out (the open air in front of the hanging body; a ray starting inside something there
+// sees no face), and its middle ray runs too (the middle way-in ray above still starts at kPassFrontM).
+constexpr float kPassSideM     = 0.22f;
+constexpr float kPassBarStepM  = 0.04f;
+constexpr float kPassBarFrontM = 0.75f;
 template <class CastFn>
 inline int PassageRoom(const float lip[3], float nx, float nz, CastFn&& cast, float* passH)
 {
@@ -847,9 +852,9 @@ inline int PassageRoom(const float lip[3], float nx, float nz, CastFn&& cast, fl
         }
         if (i < kPassCrouchN) {   // round 9: the bars' row
             const float sx = -nz, sz = nx;   // along the edge
+            const float af[3] = { lip[0] - nx * kPassBarFrontM, y, lip[2] - nz * kPassBarFrontM };   // round 11: past bulging bars
             for (float s = -kPassSideM + (i & 1) * 0.5f * kPassBarStepM; s <= kPassSideM + 1e-4f; s += kPassBarStepM) {
-                if (std::fabs(s) < 1e-4f) { continue; }   // the middle ray above
-                const float a2[3] = { a[0] + sx * s, y, a[2] + sz * s }, b2[3] = { b[0] + sx * s, y, b[2] + sz * s };
+                const float a2[3] = { af[0] + sx * s, y, af[2] + sz * s }, b2[3] = { b[0] + sx * s, y, b[2] + sz * s };
                 if (cast(a2, b2, h)) {
                     *passH = kPassH[i];
                     return kRoomNone;

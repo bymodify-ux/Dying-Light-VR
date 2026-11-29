@@ -74,12 +74,13 @@ int   ClimbCatchMs = 1500;
 bool  ClimbAlwaysHang = true;
 // [DEP: climb_hang_min_m] required-for=which ledges climb_always_hang applies to (ClimbHangMinM): lip >= this above the feet. Lower ones
 //      the game climbs over (hanging there would put the body in the floor). DEFAULT 1.7 (2026-11-26 run 6, tester: "very often
-//      climbs over instead of hanging" - 7 of 16 climb-overs had their lip at 1.59-1.86 m; was 1.9).
-float ClimbHangMinM = 1.7f;
+//      climbs over instead of hanging" - 7 of 16 climb-overs had their lip at 1.59-1.86 m; was 1.9). DEFAULT 1.2 since 1.1 (tester
+//      2026-11-28: "Take all of my settings in my install and use those as defaults, as I've dialed them in").
+float ClimbHangMinM = 1.2f;
 // [DEP: climb_auto_low_m] required-for=low walls staying the game's own look + jump climb (ClimbAutoLowM; user 2026-11-26: walls
 //      "between knees and chest" should not need hands; after run 2: "1.5 is pretty high" -> 1 m). 0 = every ledge needs a hand.
-//      DEFAULT 1.0.
-float ClimbAutoLowM = 1.0f;
+//      DEFAULT 1.0; 0.8 since 1.1 (the tester's dialed-in value).
+float ClimbAutoLowM = 0.8f;
 // REMOVED 2026-11-27 (tester: "remove the engine collision view and the raycast debug line draws"): both variables below are kept
 // only for their LOCKED keys in the settings table (ovr2xr.cpp) - nothing reads them; the drawing and the engine call are gone.
 // climb_debug_draw drew the search's rays in the headset (2026-11-26); climb_debug_physics asked the engine for its physics debug view
@@ -125,8 +126,8 @@ bool  ClimbPinHands = true;
 // [DEP: climb_mantle_auto] required-for=P3 round 2's automatic climb-up (ClimbMantleAuto; tester 2026-11-27: "the automatic mantle
 //      from hang height should be at a customizable height and disabled by default"): pulled up until the highest held ledge point is
 //      at most climb_mantle_m above the feet = the GAME'S OWN climb-up (set-state 8, its animation). INERT while climb_hand_motion=0.
-//      DEFAULT OFF.
-bool  ClimbMantleAuto = false;
+//      DEFAULT OFF; ON since 1.1 (the tester's dialed-in value).
+bool  ClimbMantleAuto = true;
 // [DEP: climb_mantle_m] required-for=climb_mantle_auto's height (ClimbMantleM). Round 1 lifted the body over the lip itself - replaced
 //      by the game's animation (tester: "not great ... stick to the normal game animation"). DEFAULT 1.2 m (a hang starts at
 //      climb_hang_min_m 1.7 or more, so about a half-metre pull).
@@ -199,8 +200,8 @@ float ClimbLaunchUpAssist = 0.5f;
 float ClimbLaunchMinMps = 1.5f;
 // [DEP: climb_launch_scale] required-for=the launch's speed (ClimbLaunchScale): the pull's speed x this, never above the game's own
 //      jump (tester 2026-11-27, balance): the default JumpMaxHeight 1.01 m up, WallJumpBackSpeed 3 m/s sideways (climbhand_logic.h
-//      kLaunchMaxUpMps / kLaunchMaxSideMps). DEFAULT 1.25.
-float ClimbLaunchScale = 1.25f;
+//      kLaunchMaxUpMps / kLaunchMaxSideMps). DEFAULT 1.25; 2 since 1.1 (the tester's dialed-in value).
+float ClimbLaunchScale = 2.0f;
 // [DEP: climb_air_momentum] required-for=a launch keeping its momentum in the air (ClimbAirMomentum; tester 2026-11-27: "a setting to
 //      completely remove the game overriding the speed mid air. Let physics do its thing ... On the ground I do agree the stick should
 //      take over"). On = from a launch's drop until it lands, the walk is handed the body's own measured horizontal velocity (what
@@ -208,13 +209,15 @@ float ClimbLaunchScale = 1.25f;
 //      stick's (P4 round 5), still stopped by walls. climbhand_logic.h CarryStep. DEFAULT ON.
 bool  ClimbAirMomentum = true;
 // [DEP: climb_air_drag] required-for=how fast the air momentum fades (ClimbAirDrag, per second, linear: the speed x exp(-drag t)).
-//      0 = none. INERT while climb_air_momentum=0. DEFAULT 0.1 (10 % in the first second).
-float ClimbAirDrag = 0.1f;
+//      0 = none. INERT while climb_air_momentum=0. DEFAULT 0.1 (10 % in the first second); 0.2 since 1.1 (the tester's dialed-in
+//      value, ~18 % in the first second).
+float ClimbAirDrag = 0.2f;
 // [DEP: climb_air_surface_drag] required-for=a slide along a surface slowing the air momentum (ClimbAirSurfaceDrag; tester 2026-11-28:
 //      "sliding on surfaces doesn't seem to slow the air momentum at all"). Per second, like climb_air_drag, on the calls a surface
 //      slowed or turned the momentum (climbhand_logic.h CarryStep round 8). 0 = only what the surface itself took. INERT
-//      while climb_air_momentum=0. DEFAULT 1.5 (~78 % gone after a second of sliding).
-float ClimbAirSurfaceDrag = 1.5f;
+//      while climb_air_momentum=0. DEFAULT 1.5 (~78 % gone after a second of sliding); 0 since 1.1 (the tester's dialed-in value:
+//      only what the surface itself takes).
+float ClimbAirSurfaceDrag = 0.0f;
 // [DEP: climb_air_control] required-for=the stick's say in the air while climb_air_momentum keeps the momentum (ClimbAirControl;
 //      tester 2026-11-27: "0 is the stick has no influence, and 1 is the game's default influence"). climbhand_logic.h
 //      AirControlPush: the walk is handed momentum + ClimbAirControl x the game's own per-update air step toward the stick (its
@@ -228,8 +231,8 @@ float ClimbAirControl = 1.0f;
 //      2026-11-27: "I feel like I don't have any air control (and it's set to 1), maybe you went too hard on the 1%. Let's make it so
 //      that value is configurable instead of the 0-1 we have, make the default 10%"). AirControlPush's k: each walk update the
 //      walk is handed the momentum + this % of the gap between the stick's speed and the speed along the stick (the game's own
-//      0.22^3 = 1.06 %). 0 = momentum only. INERT while climb_air_momentum=0. DEFAULT 10.
-float ClimbAirControlPct = 10.0f;
+//      0.22^3 = 1.06 %). 0 = momentum only. INERT while climb_air_momentum=0. DEFAULT 10; 35 since 1.1 (the tester's dialed-in value).
+float ClimbAirControlPct = 35.0f;
 // [DEP: climb_air_momentum_all] required-for=momentum in ALL air time (ClimbAirMomentumAll; tester 2026-11-27: "It would be ideal to
 //      have this mode work generically on all air time, not necessarily just when jumping from a hang"). On (with climb_air_momentum)
 //      = the game's own jumps and falls start the same carry while the walk's own airborne flag is set (P4 round 8; round 6 read
@@ -263,8 +266,8 @@ bool  GrappleRopeSwing = true;
 //      the swing kept) up to grapple_pull_mps. Off = a swing rope only. DEFAULT ON.
 bool  GrappleTriggerPull = true;
 // [DEP: grapple_pull_mps] required-for=the trigger pull's strength (GrapplePullMps): the closing speed it pulls up to (m/s); it gets
-//      there in about grapplerope_logic.h kPullRampS. DEFAULT 15.
-float GrapplePullMps = 15.0f;
+//      there in about grapplerope_logic.h kPullRampS. DEFAULT 15; 7.59 since 1.1 (the tester's dialed-in value).
+float GrapplePullMps = 7.59f;
 // [DEP: grapple_hold_to_swing] required-for=the left trigger as the rope and the right trigger as its pull (GrappleHoldToSwing; tester
 //      2026-11-28: "make the pull be with right trigger. So pressing and holding left trigger is what launches the hook and makes you
 //      swing (and you don't stop swinging until you release the left trigger, remove the game's default automatic timeout dropoff with
@@ -279,9 +282,10 @@ bool  GrappleHoldToSwing = true;
 //      trade places in the pad chain (GrapplePadSwap; the right trigger throws, the left attacks) and the right trigger holds the rope.
 //      The pull hand's trigger pulls; when it is not the grappling hand's it is withheld from the game while a rope holds
 //      (grapplerope_logic.h WithholdR2). The same hand for both in hold mode: held part way it swings, squeezed fully it pulls.
-//      DEFAULT left / right (round 2's layout).
-int   GrappleThrowHand = 0;
-int   GrapplePullHand = 1;
+//      DEFAULT left / right (round 2's layout); right / left since 1.1 (the tester's dialed-in values). Since 1.1 the swap also needs
+//      climb_by_hand (the rope it serves needs it): with hand climbing off - the shipped default - the triggers stay the game's.
+int   GrappleThrowHand = 1;
+int   GrapplePullHand = 0;
 // [DEP: grapple_fire_hold_ms] required-for=a grapple throw pressed with nothing to hook waiting for a target (GrappleFireHoldMs;
 //      round 5, tester 2026-11-28: "if the player has a grappling hook, and tries to shoot but there's nowhere to hook it, the input
 //      is held (while they hold the trigger) for up to a configurable amount of time, by default 500ms"). While the hook is the
@@ -477,6 +481,9 @@ LeaveGroupFn  g_leaveGroup = nullptr;               // null = no hands on the ca
 // it the zipline's way, +B9F4F0(player, 24). The leave-group pointer is checked on its own here (g_leaveGroup is the zipline's).
 constexpr uintptr_t kRopeCtlSlot = 3200, kRopeCtlVtRva = 0x17310D8;
 constexpr uintptr_t kRopeStateOff = 0x48, kRopeHookOff = 0x88;
+// Round 6 (grapplerope_logic.h RopeIsOurs): the handle to the character the hook hit - +0xA0 its control block, +0xA8 the entity (both
+// non-zero = an enemy on the hook; set by the target check +D76000 at +D76F4D / +D76F72, read by the pull's arrival hit +D79AE9).
+constexpr uintptr_t kRopeCharOff = 0xA0;
 // Round 2 (grapple_hold_to_swing): the pull's time out. +D78C80 (state 3) ends the pull once its time limit +0x64 is no longer above
 // the time in the state +0x60 (+D78E8C: comiss [+0x64], [+0x60] / ja = keep pulling); the dispatcher adds dt to +0x60 every update,
 // +D7A260 zeroes it and seeds +0x64 (+D7C0B0), +D78DE9 / +D79839 raise +0x64 to a data value. Run 2026-11-28 17:01:11: the rope's
@@ -1728,8 +1735,8 @@ bool ClimbUpRoomOk(uintptr_t player, ULONGLONG now, const char* who)
         else { snprintf(floorS, sizeof(floorS), "%.2f m below the top", static_cast<double>(floorDrop)); }
         // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
         LOG("[CLIMBHAND] CLIMB-UP ROOM (%s) - the spot %.2f m past the lip (%.2f, %.2f, %.2f): %s | the way in (from %.2f m outside the "
-            "lip, at %.2f / %.2f / %.2f / %.2f m over the top; at the first two also a row across +-%.2f m, a ray every %.0f cm, for window "
-            "bars): %s | the lowest thing over the spot: %s (stand needs %.2f, crouch "
+            "lip, at %.2f / %.2f / %.2f / %.2f m over the top; at the first two also a row across +-%.2f m, a ray every %.0f cm, from "
+            "%.2f m outside, for window bars): %s | the lowest thing over the spot: %s (stand needs %.2f, crouch "
             "%.2f, from %.2f up - lower debris ignored) | the floor under the spot (log only): %s",
             who, static_cast<double>(climbhand::kRoomSpotInM), lip[0], lip[1], lip[2],
             room == climbhand::kRoomStand ? "room to STAND - the climb-up runs"
@@ -1739,7 +1746,7 @@ bool ClimbUpRoomOk(uintptr_t player, ULONGLONG now, const char* who)
             static_cast<double>(climbhand::kPassFrontM), static_cast<double>(climbhand::kPassH[0]),
             static_cast<double>(climbhand::kPassH[1]), static_cast<double>(climbhand::kPassH[2]),
             static_cast<double>(climbhand::kPassH[3]), static_cast<double>(climbhand::kPassSideM),
-            static_cast<double>(100.0f * 0.5f * climbhand::kPassBarStepM),
+            static_cast<double>(100.0f * 0.5f * climbhand::kPassBarStepM), static_cast<double>(climbhand::kPassBarFrontM),
             way, spot, static_cast<double>(climbhand::kStandRoomM), static_cast<double>(climbhand::kCrouchRoomM),
             static_cast<double>(climbhand::kRoomFromM), floorS);
     }
@@ -3273,7 +3280,7 @@ bool GrappleRopeHoldsR2() { return g_ropeHoldsR2 != 0; }
 
 void GrapplePadSwap(unsigned char* p)
 {
-    if (!GrappleRopeSwing) { return; }
+    if (!GrappleRopeSwing || !ClimbByHand) { return; }   // 1.1: the rope needs hand climbing, so does its trigger layout
     if (grapplerope::TriggersSwapped(GrappleThrowHand, ThrowableHookSelected(), g_ropeOnPub != 0)) {
         const unsigned char l2 = p[0x08];
         p[0x08] = p[0x09];
@@ -3408,7 +3415,21 @@ bool GrappleRopeWalk(uintptr_t player, const float in[3], float out[3], bool mov
     const int prev = g_ropePrevState;
     g_ropePrevState = state;
     // the hook caught (the game's state enters the pull): a new rope - a rope already held lets go of the old hook first
-    if (state == kRopeStatePull && prev != kRopeStatePull && haveFeet) {
+    // round 6: an enemy on the hook (grapplerope_logic.h RopeIsOurs) - the game's own pull, which hits it on arrival
+    uintptr_t onChar[2] = {};
+    const bool charHook = state == kRopeStatePull && prev != kRopeStatePull && RdQ(ctl + kRopeCharOff, &onChar[0]) &&
+                          RdQ(ctl + kRopeCharOff + 8, &onChar[1]) && onChar[0] && onChar[1];
+    if (charHook) {
+        if (g_rope.on) { RopeLetGo(player, "a new throw caught an enemy", feet, haveFeet, now); }
+        g_ropeFree = false;
+        if (Line()) {
+            // [PROBE: CLIMBHAND] gate=grapple_rope_swing  site=HEADSET  log-only=no
+            LOG("[CLIMBHAND] ROPE: the hook caught an ENEMY (the rope's character handle +0x%llX = %p) - NOT a rope: the game's own pull "
+                "(you are pulled to it and hit it on arrival)", static_cast<unsigned long long>(kRopeCharOff),
+                reinterpret_cast<void*>(onChar[1]));
+        }
+    }
+    if (state == kRopeStatePull && prev != kRopeStatePull && haveFeet && grapplerope::RopeIsOurs(GrappleRopeSwing, charHook)) {
         float hook[3] = {};
         if (RdF3(ctl + kRopeHookOff, hook) && (hook[0] != 0.0f || hook[1] != 0.0f || hook[2] != 0.0f)) {
             if (g_rope.on) { RopeLetGo(player, "a new throw caught", feet, true, now); }

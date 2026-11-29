@@ -2265,7 +2265,8 @@ const Setting kSettings[] = {
            "set by grapple_aim_from_gun.)", kLeftRight),
     S_ENUM("grapple_hand", dlvr::GrappleThrowHand, "Grappling hand", "Physical Parkour",
            "The trigger that throws the hook (and holds the rope, with \"Left trigger holds, right trigger pulls\" on). Right: while "
-           "the hook is selected, the right trigger throws and the left trigger attacks.", kLeftRight),
+           "the hook is selected, the right trigger throws and the left trigger attacks. Needs Hand climbing on (off: the game's own "
+           "triggers).", kLeftRight),
     S_ENUM("grapple_pull_hand", dlvr::GrapplePullHand, "Pull hand", "Physical Parkour",
            "The trigger that pulls you along the rope (when pulling is on). If it is the grappling hand too: holding it part way "
            "swings, squeezing it all the way pulls.", kLeftRight),

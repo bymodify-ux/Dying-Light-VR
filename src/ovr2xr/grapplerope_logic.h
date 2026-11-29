@@ -245,6 +245,18 @@ inline float PullThreshold(int grappleHand, int pullHand, bool holdMode)
     return holdMode && grappleHand == pullHand ? kPullSameHandThreshold : 0.5f;
 }
 
+// ROUND 6 - an enemy on the hook is the game's (tester 2026-11-28: "grappling an enemy I think either pulled that enemy to you if it
+// was small, and pulled you to the enemy if it was big, let's not use the rope mode in that case and use the default game behavior").
+// Static RE 2026-11-28 (RopeLocomotionController): the target check +D76000 keeps a handle to the character it hit at +0xA0 / +0xA8
+// (+D76F4D / +D76F72, the entity's vfuncs +0x690 / +0x930). A small one also sets +0xC2, which keeps the rope out of its pull (state 3,
+// +D7878A) - the game's own pull-the-enemy path, never ours. A big one (+0x33C type in the mask 0x2802) enters the pull with the handle
+// set, and the pull's end block hits it on arrival (+D79AE9 .. +D79CC4): that is the "pulled to the enemy" the rope must not replace.
+// The rope is ours only on a pull with no character handle.
+inline bool RopeIsOurs(bool ropeSwingOn, bool hookOnCharacter)
+{
+    return ropeSwingOn && !hookOnCharacter;
+}
+
 // ROUND 5 - the throw waits for a target (tester 2026-11-28: "if the player has a grappling hook, and tries to shoot but there's
 // nowhere to hook it, the input is held (while they hold the trigger) for up to a configurable amount of time, by default 500ms").
 // The game throws on the press of its L2 and only when the rope controller holds a usable target at that moment: a press with nothing

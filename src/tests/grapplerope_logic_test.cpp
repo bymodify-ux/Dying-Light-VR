@@ -293,9 +293,19 @@ static void fire_waits_for_a_target()
     CHECK(!o.withhold && o.event == kFeDropped);
 }
 
+// Round 6: a pull with a character on the hook is the game's.
+static void enemy_on_the_hook_is_the_games()
+{
+    CHECK(RopeIsOurs(true, false));
+    CHECK(!RopeIsOurs(true, true));
+    CHECK(!RopeIsOurs(false, false));
+    CHECK(!RopeIsOurs(false, true));
+}
+
 int main()
 {
     fire_waits_for_a_target();
+    enemy_on_the_hook_is_the_games();
     pendulum_keeps_length_and_energy();
     momentum_at_the_catch_is_kept();
     trigger_pull_closes_in_and_stops_at_its_speed();

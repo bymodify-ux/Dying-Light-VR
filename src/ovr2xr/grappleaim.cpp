@@ -100,13 +100,14 @@ bool GrappleCrosshairMarker = false;
 bool GrappleMarkerHideOnMiss = true;   // DEFAULT ON 2026-10-01 (Jay: Tier B ships on; inert while grapple_crosshair_marker=0)
 // [DEP: hide_game_crosshair] required-for=the game's centre crosshair kept off the screen whenever no VR use of it is active
 //      (tester 2026-11-28: "doesn't really do anything at all in VR, it's just bothersome in the middle of the screen")
-//      (HideGameCrosshair). tree=INERT. DEFAULT OFF. LIVE. No hook of its own: rides the HudCrosshair slot-178 hook
+//      (HideGameCrosshair). tree=INERT. DEFAULT ON (was OFF until 1.1, see below). LIVE. No hook of its own: rides the HudCrosshair slot-178 hook
 //      (CrosshairHook), and on every path that used to put the group back at its layout spot (no gun bore / bow, no fresh
 //      grapple marker) PARKS it off-screen instead (xhair_hide_logic.h). The VR uses keep priority: fire_reticle_3d /
 //      bow_reticle_3d (their 3D reticle) and grapple_crosshair_marker (the dot follows the hand ray). The grapple's own icon
 //      (HudRopeReticle) is a different element and is not touched. The hook installs at startup if this OR fire_reticle_3d OR
 //      grapple_crosshair_marker is on - with fire_reticle_3d on (the default) turning this on takes effect at once. HEADSET.
-bool HideGameCrosshair = false;
+//      DEFAULT ON since 1.1 (tester 2026-11-28: "Take all of my settings in my install and use those as defaults").
+bool HideGameCrosshair = true;
 // (fire_reticle_from_barrel - the gun reticle as the flat HUD dot: REMOVED 2026-10-07, audit section 2; fire_reticle_3d
 //  replaced it.)
 // [DEP: fire_reticle_3d] required-for=the gun reticle as a 3D marker in the headset, not the flat HUD dot (Jay 2026-09-28:

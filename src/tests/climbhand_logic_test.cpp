@@ -1034,6 +1034,19 @@ static void climb_up_rejects_blocked_passage()
     };
     CHECK(ClimbUpRoom(lip, into, Bars{}, &hitY, &passH) == kRoomNone);
     CHECK(Near(passH, 0.55f, 1e-4f));
+    // round 11: basket bars bulging 0.45 m out from the lip (past the old 0.30 m start), one in the middle too
+    struct BulgingBars {
+        bool operator()(const float a[3], const float b[3], float hit[3]) const
+        {
+            if (!(a[2] < -0.45f && b[2] > -0.45f) || a[1] < 1.4f || a[1] > 2.6f) { return false; }
+            for (int k = -2; k <= 2; ++k) {
+                if (std::fabs(a[0] - 0.12f * k) <= 0.01f) { hit[0] = a[0]; hit[1] = a[1]; hit[2] = -0.45f; return true; }
+            }
+            return false;
+        }
+    };
+    CHECK(ClimbUpRoom(lip, into, BulgingBars{}, &hitY, &passH) == kRoomNone);
+    CHECK(Near(passH, 0.95f, 1e-4f));   // (the first height's row runs at odd 2 cm offsets and slips past these bars; the second's hits)
     // a wall beside the ledge (x > 0.15, all along z): the rows run alongside it and never meet a face - the climb-up stays
     struct SideWall {
         bool operator()(const float a[3], const float b[3], float hit[3]) const
