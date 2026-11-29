@@ -2124,6 +2124,24 @@ about 2 m away and check the Runner XP popup; then repeat within 5 s at the same
   - The game's view turn toward the hook stays refused, for comfort.
 - **Open for the headset:** does a big enemy (a Goon or a Demolisher) pull you in and get hit? Does a small one still come to you?
 
+### 8.32 Round 13 (2026-11-29): the body in front of the camera after an outfit change [LOG + CODE]
+
+- **Tester (live run 15:18):** "after a certain time every single hang had my body in front of me, like 20cm in front of my
+  camera. Dropping out of a hang fixes it, but as soon as I hang again, it happens again".
+- **The log:**
+  - At 15:21:15 the player's model was re-captured (`[PLAYERLIVE] TRIPPED - OUTFIT CHANGE`).
+  - The persistent E's map stayed at the same address, so ANIMHOLD never re-observed it, but the matrix array moved. ANIMHOLD
+    uses that array to tell the player's own d7380 call from other characters' calls.
+  - From then on the player's own calls (about 72 a second) counted as "another character on this map". That logged
+    `REFUSED - THE MAP IS SHARED` at 15:21:17, and the refusal lasted the whole session.
+  - The climb's root hold (`climb_hold_body`) needs that proof. Without it the hang clip carried the body about 20 cm ahead of
+    the rigid view's camera.
+- **The change:** a new map, pose state or matrix array now starts a new observation (`animhold_logic.h IdentityChanged`).
+  Before, only a moved map did.
+  - Log: `[ANIMHOLD] RE-OBSERVING - the same map, a new matrix array ...`.
+- **Open for the headset:** change outfit (or anything else that logs `OUTFIT CHANGE`), then hang. Expect `RE-OBSERVING`
+  followed by `THROWABLE HOLD READY`, and the body staying under the camera.
+
 ---
 
 ## 9. How this fits with item 1

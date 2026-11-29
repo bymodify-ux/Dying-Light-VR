@@ -13,6 +13,7 @@
 #include "../common/buildrva.h"   // Steam / EGL build and the allowlisted EGL rvas (InstallDetour, camyaw chain)
 #include "../common/log.h"
 #include "aimhook.h"      // FireAimFromBarrel - gates PublishBarrelBore
+#include "animhold_logic.h"   // animhold::IdentityChanged - ANIMHOLD re-observes on a new map / pose state / matrix array (2026-11-29)
 #include "armfit.h"       // ArmFitWanted / ArmFitNote - the arm calibration (SPEC-ARM-FIT stage 1)
 #include "calibraw_logic.h"   // kRestAuthored - HandPostForSide's main-menu rest (trace 20261116_1126)
 #include "bodygrab.h"     // BodyGrabTick - grab bodies by hand, driven from HookTail (plan 2026-10-23-body-grab Task 3)
@@ -28917,17 +28918,28 @@ void AnimHoldTick(uintptr_t pE)
         return;
     }
 
-    if (map != g_ahMap) {
+    // [LOADBEARING: climb_hold_body] tester 2026-11-29 (animhold_logic.h): the map, the pose state OR the matrix array changing starts
+    //      a new observation. Keyed on the map alone, an outfit change (same map, new matrix array) made the player's own d7380 calls
+    //      read as another character's: the proof was refused for the rest of the session and the climb's root hold with it.
+    const unsigned idChg = animhold::IdentityChanged(map, trs, mats, g_ahMap, g_ahTrs, g_ahMats);
+    if (idChg != animhold::kIdSame) {
+        if (g_ahMap != 0 && (idChg & animhold::kIdMap) == 0) {
+            LOG("boneblend: [ANIMHOLD] RE-OBSERVING - %s: map %p, matrices %p -> %p, pose state %p -> %p. The old proof%s was "
+                "for the old job data; the player's calls are now told apart by the new matrix array.",
+                animhold::IdentityWhat(idChg), reinterpret_cast<void*>(map), reinterpret_cast<void*>(g_ahMats),
+                reinterpret_cast<void*>(mats), reinterpret_cast<void*>(g_ahTrs), reinterpret_cast<void*>(trs),
+                g_ahRefused ? " (REFUSED)" : g_ahProved ? " (passed)" : " (not yet decided)");
+        }
         if (g_ahArmed) {
-            LOG("boneblend: [ANIMHOLD] the map MOVED (%p -> %p) - a level load or respawn. The old entries are "
-                "DROPPED WITHOUT WRITING (that allocation may already be freed). Re-observing the new map.",
-                reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(map));
+            LOG("boneblend: [ANIMHOLD] the job data CHANGED (%p -> %p) - %s. The old entries are "
+                "DROPPED WITHOUT WRITING (that allocation may already be freed). Re-observing.",
+                reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(map), animhold::IdentityWhat(idChg));
             for (int s = 0; s < kAhCount; ++s) { g_ahSlot[s] = AnimHoldSlot{}; }
             g_ahArmed = false;
         }
         if (g_ahThrHeld) {
-            LOG("boneblend: [ANIMHOLD] THROWABLE HOLD DROPPED WITHOUT WRITING - the map moved while a throwable was out (%p -> %p).",
-                reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(map));
+            LOG("boneblend: [ANIMHOLD] THROWABLE HOLD DROPPED WITHOUT WRITING - the job data changed while a throwable was out (map %p "
+                "-> %p; %s).", reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(map), animhold::IdentityWhat(idChg));
         }
         for (int s = 0; s < kAhThrCount; ++s) { g_ahThr[s] = AnimHoldSlot{}; }
         g_ahThrHeld = false;
