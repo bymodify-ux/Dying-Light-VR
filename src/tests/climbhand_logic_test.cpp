@@ -2075,8 +2075,37 @@ static void view_smooth_glides_and_lets_go()
     CHECK(!s.on && corr[0] == 0.0f);
 }
 
+// climb_sync_hang_copy: the ledge grab's hang position follows the body's displacement, keeps the game's offset from the feet, and a
+// rewrite by the game becomes the new base.
+static void hang_copy_follows_the_body()
+{
+    HangCopy c;
+    const float game0[3] = { 10.0f, 5.0f, -3.0f };   // the game's hang point (an offset from the feet: 0.2 / 1.6 / 0.1)
+    float feet[3] = { 9.8f, 3.4f, -3.1f };
+    float out[3];
+    bool rb = false;
+    HangCopyStep(c, game0, feet, out, &rb);
+    CHECK(rb && out[0] == game0[0] && out[1] == game0[1] && out[2] == game0[2]);   // first call: the game's value, unchanged
+    feet[1] += 0.5f;                                                               // pulled up half a metre
+    HangCopyStep(c, out, feet, out, &rb);
+    CHECK(!rb && Near(out[0], 10.0f, 1e-5f) && Near(out[1], 5.5f, 1e-5f) && Near(out[2], -3.0f, 1e-5f));
+    feet[0] += 0.3f;                                                               // moved along the ledge
+    HangCopyStep(c, out, feet, out, &rb);
+    CHECK(!rb && Near(out[0], 10.3f, 1e-5f) && Near(out[1], 5.5f, 1e-5f));
+    const float shimmied[3] = { 12.0f, 5.0f, -3.0f };                             // the game's own shimmy rewrote it
+    HangCopyStep(c, shimmied, feet, out, &rb);
+    CHECK(rb && out[0] == 12.0f && out[1] == 5.0f);
+    feet[1] -= 0.2f;
+    HangCopyStep(c, out, feet, out, &rb);
+    CHECK(!rb && Near(out[0], 12.0f, 1e-5f) && Near(out[1], 4.8f, 1e-5f));
+    HangCopyReset(c);
+    HangCopyStep(c, out, feet, out, &rb);
+    CHECK(rb);                                                                     // after a reset: the game's value again
+}
+
 int main()
 {
+    hang_copy_follows_the_body();
     stale_ledge_detected();
     game_moves_from_a_hang();
     view_smooth_glides_and_lets_go();

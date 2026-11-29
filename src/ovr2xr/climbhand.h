@@ -21,6 +21,7 @@ extern float ClimbAutoLowM;     // climb_auto_low_m - walls whose top is at most
 extern bool  ClimbDebugDraw;    // climb_debug_draw - REMOVED 2026-11-27: a locked key only, read by nothing
 extern int   ClimbDebugPhysics; // climb_debug_physics - REMOVED 2026-11-27: a locked key only, read by nothing
 extern bool  ClimbHandMotion;   // climb_hand_motion - P2: while hanging, the body follows the hands (pull up, lower down)
+extern bool  ClimbSyncHangCopy; // climb_sync_hang_copy - the ledge grab's own hang position (eg+0x1BC) follows the hand-driven body
 extern float ClimbPullMaxMps;   // climb_pull_max_mps - the fastest the hands may move the body
 extern float ClimbReleaseM;     // climb_release_m - a holding hand this far from its ledge point lets go
 extern bool  ClimbMantleAuto;   // climb_mantle_auto - P3: pulled up far enough = the game's own climb-up (default off)
@@ -59,6 +60,10 @@ extern bool  GrappleHoldToSwing;  // grapple_hold_to_swing - the left trigger he
 // True while the rope holds the player with grapple_hold_to_swing and the trigger pull on: the right trigger is the pull, so the game's
 // R2 is withheld (ovr2xr.cpp's pad chain). Any thread. COST: one volatile load.
 bool GrappleRopeHoldsR2();
+// Co-op (coopnet_logic.h kMoveRope): true while our rope drives the body - from its catch until the free flight after letting go ends
+// (MoveController has the walk again). Any thread (the co-op sender captures on the game or the pad thread; plain loads of
+// game-thread state - one sample late at worst). COST: two loads.
+bool GrappleRopeDrives();
 extern int   GrappleThrowHand;    // grapple_hand - the trigger that throws / holds the hook: 0 left (default), 1 right
 extern int   GrapplePullHand;     // grapple_pull_hand - the trigger that pulls: 0 left, 1 right (default)
 // grapple_hand RIGHT: while the hook is the selected item or a rope holds, the game's L2 / R2 bytes trade places (the right trigger

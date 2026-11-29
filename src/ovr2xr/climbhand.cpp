@@ -91,6 +91,12 @@ int   ClimbDebugPhysics = 0;
 //      walklook's +ED2040 detour sends our velocity instead of the game's zero (ClimbHandWalkOverride). Off = the hang stays still, as
 //      in P1. INERT while climb_by_hand=0. DEFAULT ON.
 bool  ClimbHandMotion = true;
+// [DEP: climb_sync_hang_copy] required-for=the ledge grab's own hang position following the hand-driven body (ClimbSyncHangCopy;
+//      co-op run 2026-11-29, user: "make sure the vanilla controllers' body position ... is updated while we hang, they seem to have
+//      some copy that is never updated"). On = every driven walk call in a hold state, eg+0x1BC (the hang position +D16690 makes from
+//      the ledge point, static RE 2026-11-29) is moved by the body's displacement (climbhand_logic.h HangCopyStep). The body's facing
+//      has no such copy found yet - not written. INERT while climb_hand_motion=0. DEFAULT ON.
+bool  ClimbSyncHangCopy = true;
 // [DEP: climb_pull_max_mps] required-for=the speed cap of the hand-driven body (ClimbPullMaxMps). DEFAULT 4.0 m/s.
 float ClimbPullMaxMps = 4.0f;
 // [DEP: climb_release_m] required-for=a holding hand letting go when it is this far from its ledge point (ClimbReleaseM; tester
@@ -339,6 +345,11 @@ constexpr uintptr_t kHangPointRva = 0xD16690;
 const unsigned char kHangPointBytes[17] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x70, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0xD9,
                                             0x0F, 0x29, 0x74, 0x24, 0x60 };
 constexpr uintptr_t kEgLedgeMid = 0x4C;   // the ledge grab's own copy of the ledge point (+D16690 writes it)
+// climb_sync_hang_copy (static RE 2026-11-29): +D16690 then makes the HANG POSITION eg+0x1BC..+0x1C4 = ledge point - eg+0x594 x (vfunc
+// +0x120's vector) - eg+0x590 x a fixed vector (+D167A5..+D167BA), and eg+0x268 = (that - the body's position) / eg+0x274, the glide
+// toward it (+D1681C..+D16830). Other writers of +0x1BC in the grab's code (not traced further): +D07CB6, +D0D109, +D0F30C. A write
+// by any of them reads back as "not ours" and becomes HangCopyStep's new base.
+constexpr uintptr_t kEgHangPos = 0x1BC;
 // Climbing round 9 (mixed holds, climbhand_logic.h MixedHandOver): +D188E0, the ledge grab's "let go of the object under a hand"
 // (sends that object its let-go event, clears the handle, resets the slot - what the grab's end runs on both slots, +D09700). The two
 // slots are eg+0xD0 / +0x110 (+D12440 records them at a start; +D12990 drops the hang when one no longer matches the hand point).
@@ -650,6 +661,9 @@ climbhand::Pull g_pull;   // pad thread
 // P3 / P4 round 5 (game thread): the hands' motion (the velocities sent, for the launch pick) and climb_mantle_auto's request for
 // the game's own climb-up; the launch's CARRY after its drop (ClimbHandWalkOverride hands the walk the launch's horizontal speed)
 climbhand::Motion g_motion;
+climbhand::HangCopy g_hangCopy;          // climb_sync_hang_copy (game thread): the ledge grab's hang position following the body
+long long     g_wHangCopy = 0, g_wHangCopyRebase = 0, g_wHangCopyFail = 0;   // writes / game rewrites taken as the base / failed writes
+float         g_hangCopyMax = 0.0f;     // the largest distance the copy was moved from its game value (m)
 climbhand::Carry  g_carry;
 bool          g_carryAir = false;       // this carry began in the game's own air time (climb_air_momentum_all), not a launch
 climbhand::FeetVel g_fv;                // P4 round 8: the feet's velocity between walk calls (an air carry starts with it)
@@ -2730,6 +2744,13 @@ bool ClimbHandHanging()
     return RdB(g_egPtr + kActiveOff, &act) && act != 0;
 }
 
+bool GrappleRopeDrives()
+{
+    // co-op protocol 6 (coopnet_logic.h kMoveRope): from the rope's catch (g_ropeOnPub) through the free flight after letting go
+    // (g_ropeFree, cleared once MoveController has the walk again) - the stretch a partner's machine would draw as the game's pull
+    return g_ropeOnPub != 0 || g_ropeFree;
+}
+
 bool ClimbHandBodyHeld()
 {
     if (!ClimbByHand || g_live != 1 || !g_egOk) { return false; }
@@ -3586,6 +3607,21 @@ bool GrappleRopeWalk(uintptr_t player, const float in[3], float out[3], bool mov
     return true;
 }
 
+// climb_sync_hang_copy: the hold ended (or the grab did) - one line per hold that moved the copy, then back to the game's value
+static void HangCopyEnd(const char* why)
+{
+    if ((g_wHangCopy > 0 || g_wHangCopyFail > 0) && HandLine()) {
+        // [PROBE: CLIMBHAND] gate=climb_sync_hang_copy  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] HANG COPY - %s: the ledge grab's hang position (eg+0x1BC) followed the body on %lld walk call(s), at most "
+            "%.2f m from the game's value; the game's value taken as the base %lld time(s) (the hold's start, then each rewrite of "
+            "its own or a faulted write), %lld write(s) faulted",
+            why, g_wHangCopy, g_hangCopyMax, g_wHangCopyRebase, g_wHangCopyFail);
+    }
+    g_wHangCopy = g_wHangCopyRebase = g_wHangCopyFail = 0;
+    g_hangCopyMax = 0.0f;
+    climbhand::HangCopyReset(g_hangCopy);
+}
+
 bool ClimbHandWalkOverride(uintptr_t player, const float in[3], float out[3], bool moveCtl)
 {
     if (!ClimbByHand || g_live != 1 || !g_egOk) {
@@ -3599,6 +3635,7 @@ bool ClimbHandWalkOverride(uintptr_t player, const float in[3], float out[3], bo
     if (!RdB(g_egPtr + kActiveOff, &act) || !act || !RdI(g_egPtr + kEgStateOff, &state)) {
         // not climbing: a launch's carry, or (climb_air_momentum_all) any air time of the game's own
         if (player != LocalPlayer()) { return false; }
+        HangCopyEnd("the ledge grab ended");   // the next hang starts from the game's own hang position
         if (!moveCtl) {   // a ladder, rope, zipline, vehicle ...: not ours
             if (ZipWalk(player, in, out)) { return true; }   // P6 round 3: the hands on a zipline's cable
             if (g_carry.on && Line()) {
@@ -3669,6 +3706,7 @@ bool ClimbHandWalkOverride(uintptr_t player, const float in[3], float out[3], bo
     InterlockedIncrement64(&g_wOverrideCalls);
     if (player != LocalPlayer()) { return false; }
     if (!climbhand::IsHoldState(state)) {   // the game's own shimmy / climb / jump took over
+        HangCopyEnd("the game's own shimmy / climb / jump took over");   // (its end rewrites the hang position: re-based from it)
         g_motion.ringN = 0;
         g_climbUpAsked = false;   // a new hold (a shimmy's end, a new grab) may climb up again
         return false;
@@ -3683,6 +3721,26 @@ bool ClimbHandWalkOverride(uintptr_t player, const float in[3], float out[3], bo
     if (now - at > 100) { h.drive = false; }   // the pad thread stopped publishing
     float feet[3];
     if (!Feet(player, feet)) { return false; }
+    // climb_sync_hang_copy: every hold-state call, driven or not - the copy follows wherever the hands left the body
+    if (ClimbSyncHangCopy) {
+        float cur[3], nv[3];
+        bool rebased = false;
+        if (RdF3(g_egPtr + kEgHangPos, cur)) {
+            climbhand::HangCopyStep(g_hangCopy, cur, feet, nv, &rebased);
+            if (rebased) { ++g_wHangCopyRebase; }
+            if (!rebased) {
+                if (WrF3(g_egPtr + kEgHangPos, nv)) {
+                    ++g_wHangCopy;
+                    const float dx = nv[0] - g_hangCopy.base[0], dy = nv[1] - g_hangCopy.base[1], dz = nv[2] - g_hangCopy.base[2];
+                    const float dm = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dm > g_hangCopyMax) { g_hangCopyMax = dm; }
+                } else {
+                    ++g_wHangCopyFail;
+                    g_hangCopy.on = false;   // re-read the game's value next call (the counters stay for the hold's line)
+                }
+            }
+        }
+    }
     LARGE_INTEGER q;
     QueryPerformanceCounter(&q);
     if (!g_qpf.QuadPart) { QueryPerformanceFrequency(&g_qpf); }

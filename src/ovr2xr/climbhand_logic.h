@@ -2111,5 +2111,32 @@ inline Out Update(Machine& m, const In& in)
     return o;
 }
 
+// climb_sync_hang_copy (co-op run 2026-11-29, user: "make sure the vanilla controllers' body position ... is updated while we hang,
+// they seem to have some copy that is never updated"): the ledge grab keeps the body's hang position at eg+0x1BC - made once from the
+// ledge point when the hang begins (+D16690) and by the game's own shimmies / re-targets - and the hand-driven hang (climb_hand_motion)
+// moves the body without it. While the hands drive, the copy follows the body's DISPLACEMENT since it was last the game's
+// (base + feet - feet0): whatever fixed offset the game keeps between its hang point and the feet stays, so no frame convention is
+// assumed. A copy that no longer reads what we last wrote was rewritten by the game: that value is the new base.
+struct HangCopy {
+    bool  on = false;
+    float base[3] = {}, feet0[3] = {}, last[3] = {};
+};
+inline void HangCopyReset(HangCopy& c) { c.on = false; }
+// cur = the copy as read now; feet = the body now (world). Returns the value to write into the copy (always; equal to cur on a re-base).
+// rebased (optional) = this call took the game's value as the new base.
+inline void HangCopyStep(HangCopy& c, const float cur[3], const float feet[3], float out[3], bool* rebased = nullptr)
+{
+    const bool game = !c.on || cur[0] != c.last[0] || cur[1] != c.last[1] || cur[2] != c.last[2];
+    if (game) {
+        for (int i = 0; i < 3; ++i) { c.base[i] = cur[i]; c.feet0[i] = feet[i]; }
+        c.on = true;
+    }
+    for (int i = 0; i < 3; ++i) {
+        out[i] = c.base[i] + (feet[i] - c.feet0[i]);
+        c.last[i] = out[i];
+    }
+    if (rebased) { *rebased = game; }
+}
+
 }  // namespace climbhand
 }  // namespace dlvr

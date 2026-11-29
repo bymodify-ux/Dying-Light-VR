@@ -2196,6 +2196,9 @@ const Setting kSettings[] = {
     S_BOOL("climb_hand_motion", dlvr::ClimbHandMotion, "Move with your hands while hanging", "Physical Parkour",
            "ON: while hanging from a ledge, your body follows your hands - pull down to rise, reach up to lower yourself. Move along "
            "a ledge hand over hand: grab further along with the free hand, then let go with the other. OFF: the hang holds still."),
+    S_BOOL("climb_sync_hang_copy", dlvr::ClimbSyncHangCopy, "Keep the game's hang position updated", "Physical Parkour",
+           "ON: while your hands move your hanging body, the game's own record of where you hang moves with it, instead of staying "
+           "at the spot where you grabbed. OFF: the game keeps the spot where you grabbed."),
     S_FLOAT("climb_pull_max_mps", dlvr::ClimbPullMaxMps, 1.0f, 8.0f, "Fastest hand pull (m/s)", "Physical Parkour",
             "The fastest your hands can move your body while hanging."),
     S_FLOAT("climb_release_m", dlvr::ClimbReleaseM, 0.2f, 1.0f, "Hand lets go beyond (m)", "Physical Parkour",
