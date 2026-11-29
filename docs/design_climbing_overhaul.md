@@ -1755,6 +1755,8 @@ about 2 m away and check the Runner XP popup; then repeat within 5 s at the same
     side along the edge.
     - Each column has an up ray and a down ray between 0.5 m above the top and the height being tested: 1.80 m to stand,
       1.15 m to crouch.
+    - The path from 0.30 m before the lip to the landing spot is also checked with horizontal rays. An obstruction at crouch-body
+      height refuses the climb-up; an obstruction only at standing height allows it with the crouch held.
     - Debris under 0.5 m is ignored.
   - **The outcomes:**
     - Stand: the game's climb-up runs.
@@ -1955,6 +1957,135 @@ about 2 m away and check the Runner XP popup; then repeat within 5 s at the same
     HEIGHT lines.
   - Does the hook still turn the view (the refused count in the 5 s line)?
   - Does the first pole jump follow the look (the JUMP BUTTON line's direction source)?
+
+### 8.26 Round 7 (2026-11-28): climb-ups through windows, the walk's pose off the view [CODE]
+
+- **Climb-ups through windows.**
+  - Tester: the mantle "takes me through the actual wall and inside a room that shouldn't be accessible. This happens mainly when
+    grabbing onto window sills".
+  - **The cause:** the room check (§8.20) only tested whether the body fits at the landing spot, 0.5 m past the lip. Behind a sill
+    that spot is inside the room and clear. The window between the lip and the spot was never tested, and the game's climb-up
+    animation carries the body straight through it. The game itself does not grab sills; the hand grab re-targets its ledge, so the
+    game trusts ours.
+  - **The change (`PassageRoom`, inside `ClimbUpRoom`):** horizontal rays from 0.30 m outside the lip to the spot, both ways, at
+    0.55 / 0.95 / 1.35 / 1.70 m over the top. Blocked at either of the first two = the climb-up is refused and the hang stays.
+    Blocked only at the upper two = crouch at most (an open window: the climb-up runs crouched).
+  - The CLIMB-UP ROOM line is now written for every fresh test (stands too). It names the way in, the spot and, log only, the floor
+    under the spot (`SpotFloorDrop`: a window's room has its floor ~1 m down, a ledge's top is level).
+  - **Not covered:** a window pane or invisible blocker that the ledge search's ray mask (0x37) does not hit. The rays then pass. If a
+    climb-up still goes through, the line will read "the way in: clear" with "the floor under the spot ~1 m below the top", which
+    says the mask is the gap.
+- **The walk's pose off the view (`walk_view_steady`, default on).**
+  - Tester: "When walking sideways the character changes pose and the view shifts a bit, which is uncomfortable in multiplayer,
+    can we make it so that the view doesn't shift without disabling the pose".
+  - The game's camera base (the player camera's +4112, body-local, in a frame that turns with the look yaw only) follows the
+    animated head, so the strafe pose moves the view. The existing walk eye hold only held the face offset on top of it.
+  - **The change (`walkview_logic.h`, `boneblend.cpp` `WalkViewTick`):** while on foot (roomscale's group), not crouched, not
+    climbing (and the climb tails), not attacking and not held by a zombie, the camera base is pulled to the one remembered while
+    standing still. Standing still = the origin under 0.15 m/s with the stick idle for 400 ms. Standing, the two match, so the share
+    stays on through starts and stops with no jump. A gap over 25 cm (a slide, a landing) lets go within 0.1 s. The hand anchor gets
+    the same shift, so the hands stay on the controllers.
+  - The pose is not touched, so other players see it as before.
+  - A WALKVIEW line per walk (or every 10 s of walking) says how far the pose moved the base on each axis and how much was taken
+    off.
+- **Open for the headset:**
+  - Does a window sill still let a climb-up through? Check the CLIMB-UP ROOM lines near it.
+  - Is the strafe shift gone? The WALKVIEW lines say whether it was in the camera base at all: if they show only ~1 cm while the view
+    still shifts, the cause is elsewhere (the face offset, the hand-twist view hold).
+  - Do crouching, slides and landings still look right?
+
+### 8.27 Round 8 (2026-11-28): window bars, air momentum against surfaces [CODE]
+
+- **Window bars.**
+  - Tester: "if the windows have bars, I'm able to mantle through them, since the raycasts don't catch the bars, as they are pretty
+    spaced".
+  - Round 7's way-in rays ran down the middle only, which slips between bars. At the two crouch heights a row of rays now also
+    crosses the body's width (±0.22 m, every 4 cm, the second row shifted by 2 cm: together a ray every 2 cm), outside → in.
+  - A wall beside the ledge does not trip it (a ray starting inside sees no face, one alongside never meets it).
+  - **Not covered:** bars with no collision for the ledge search's ray mask. The CLIMB-UP ROOM line would then read "clear".
+- **Air momentum against surfaces.**
+  - Tester: "sliding on surfaces doesn't seem to slow the air momentum at all. For example ramps (vertical upward ramps) actually
+    speed up the player and send me flying".
+  - **The cause (from the code; no ramp was traced in the run):** the carry hands the walk its momentum again on every call. A ramp
+    turns it upward and the walk takes that rise into its own vertical, so the body gains speed nothing paid for. A launch's held
+    rise (walk `+0x7AC`, which the walk adds to its own fall) also keeps pushing up while the body is on the ramp. A wall slide kept
+    the whole slide, because round 6 only removed the part into the wall.
+  - **The changes (`CarryStep` round 8):**
+    - Surface drag: on every call a surface slowed or turned the momentum, it loses `climb_air_surface_drag` per second (new
+      setting, default 1.5, ~78 % after a second of sliding). Kept in round 9.
+    - Energy budget for ramps (cut the momentum and the walk's `+0x7AC` when the body rose faster than its energy allowed).
+      **Reverted in round 9:** run 21:22 showed it firing 125–203 ms into plain jumps ("SURFACE PUSHED THE BODY UP" with no
+      momentum). The game drives a jump's rise for a while, so the rise is not ballistic, and the budget cut the jump. The tester
+      also meant something else: meeting a ramp mid-air, not jumping off one (§8.28).
+  - The carry's end line gives the surface-drag totals.
+- **Open for the headset:**
+  - Barred windows: are they refused? Check the CLIMB-UP ROOM lines.
+  - Wall slides: is 1.5 the right amount of drag?
+
+### 8.28 Round 9 (2026-11-28): mixed ladder / ledge holds, ramps met mid-air [BIN + CODE]
+
+- **Mixed holds.**
+  - Tester: "if I'm climbing a ladder and with one of my arms I grab a non-ladder ledge, it would drop me from the hang, same if I'm
+    on a ledge and grab a ladder".
+  - **Ladder → ledge (run 21:22, all 9 hand-overs):** "LEDGE FROM THE LADDER" re-targeted the hang, then the grab ended 0.97–0.98 s
+    later in state 17, with the grips still closed, no hand released and none of our drops called.
+  - **State 17 [BIN, gamedll 97046bba]:**
+    - The grab's update (`+D0AE5E..+D0AED4`) sets 17 from any hang state (1–3, 9, 11–15) when flag `eg+0x5A8` is set, or `+0x5A0`,
+      or a timestamp at `+0x5A4` is recent.
+    - `+D12990` (called each update from `+D09D44`) checks each hand once that hand is settled on its point (`+D12C90`). It compares
+      the object recorded under the hand (`eg+0xD0` / `+0x110`, a weak handle plus a local point) with what `+D12630` finds at the
+      hand point now. A recorded object with nothing (or another object) there now, or one that moved past a tolerance, sets
+      `+0x5A8`.
+    - `+D12440` records those slots. It runs only from the start paths (`+D0D1EA`, `+D0EF24`).
+    - The cause: a re-target in place runs no start, so the ladder (a LadderDI object) stayed recorded while the hand points moved
+      onto the ledge (static world geometry, no object). The ~1 s is the hands settling on their new points.
+  - **The fix:** every re-target (`RetargetInPlace`) now lets go of the recorded objects the game's own way: `+D188E0` on both
+    slots. That is what the grab's end runs (`+D09700`): the object's let-go event, the handle cleared, the slot reset. Byte-checked
+    at install (logged). With nothing recorded, `+D12990` never flags. The 5 s line counts these let-gos.
+  - **Ledge → ladder:** while a ledge hang ran, a hand searched for ledges only (pole mode was off), so a hand on a ladder held
+    nothing. Pole mode is now on for every search. A hand on a ladder joins a ledge hang and hands the hang over to the ladder
+    (`LADDER FROM THE LEDGE`, re-target in place, `g_poleOn` set: hand over hand, the slide, no game shimmy).
+  - **The rule (`MixedHandOver`):** the hang belongs to the kind the last joining hand grabbed; the other hand stays anchored where
+    it is.
+- **Ramps met mid-air.**
+  - Tester: "I didn't mean jumping from a ramp, I meant while I was mid air with some momentum, meeting a ramp while I had that
+    momentum would launch me (it isn't a huge launch, but still unrealistic)".
+  - **The signal:** in the air, nothing but a surface turns a fall back into a rise. Once a carry has seen the feet fall faster than
+    1 m/s, 2 calls in a row rising faster than 0.3 m/s end the carry (`kCeRamp`).
+    - From then on the momentum is no longer handed and the game's own air movement has the body; a launch's held rise is cleared
+      as at any carry end.
+    - A jump rises first, so it never counts. A call with no physics step neither counts nor resets the count.
+  - **Unit test:** falling at 6 m/s across onto a 45° ramp ends within 4 calls of the contact. A driven jump rise, a flat stop and
+    calls with no step do not end it.
+  - Log: `CARRY ended - a SURFACE TURNED THE FALL INTO A RISE`, every time.
+- **Open for the headset:**
+  - Ladder → ledge and ledge → ladder: do both hold now? Check the LEDGE FROM THE LADDER / LADDER FROM THE LEDGE lines and the let-go
+    count in the 5 s line.
+  - Ramps met mid-air: does the launch stop?
+  - Not covered: a ramp met while still rising.
+
+### 8.29 Round 10 (2026-11-28): a grapple throw waits for a target [CODE]
+
+- **Tester:** "if the player has a grappling hook, and tries to shoot but there's nowhere to hook it, the input is held (while they
+  hold the trigger) for up to a configurable amount of time, by default 500ms".
+- **What the game does:** a press of L2 with no usable target throws nothing, and holding on while the aim reaches a hookable spot
+  does not throw either. The working assumption is that the throw happens on the press itself; the headset run confirms it.
+- **The change (`grapple_fire_hold_ms`, default 500, 0 = off):**
+  - The pad chain runs `GrappleFireHold` right after `GrapplePadSwap`, so L2 is the throw trigger whichever hand throws.
+  - The hook must be the selected item (throwable.cpp's signal) and no rope may hold. A press with no usable target is then kept
+    from the game: L2 reads 0 while the trigger is held.
+  - "Usable target" is the rope controller's stored target, the same v3 read as grappleaim's reticle: the point and direction at
+    +136..+159 are non-zero and the refused byte +193 is clear.
+  - When a target appears, the game gets a fresh press and throws. After the wait with none, the press goes to the game anyway, which
+    is the game's own miss. Releasing the trigger while waiting sends nothing.
+  - If the rope controller can't be read, the press passes through untouched.
+  - The logic is `grapplerope_logic.h FireBufferStep`. Unit test: `fire_waits_for_a_target`.
+  - Log lines: `GRAPPLE THROW WAITING` / `HANDED ON` / `WAIT TIMED OUT` / `WAIT ENDED` / `WAIT DROPPED`, with their own budget of
+    200 lines.
+- **Open for the headset:**
+  - Does the throw go when a target appears mid-wait? If the game throws on a held L2 rather than on the press, the HANDED ON line
+    shows up but nothing is thrown.
+  - Does the stored target clear when you aim at nothing? If it doesn't, no wait ever starts.
 
 ---
 

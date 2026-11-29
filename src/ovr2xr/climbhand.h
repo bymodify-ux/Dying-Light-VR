@@ -64,6 +64,10 @@ extern int   GrapplePullHand;     // grapple_pull_hand - the trigger that pulls:
 // grapple_hand RIGHT: while the hook is the selected item or a rope holds, the game's L2 / R2 bytes trade places (the right trigger
 // throws, the left attacks). The pad chain calls it right after the trigger bytes are made, before the trigger rules. Pad thread.
 void GrapplePadSwap(unsigned char* p);
+extern int   GrappleFireHoldMs;   // grapple_fire_hold_ms - a throw with nothing to hook waits this long for a target while held (0 off)
+// grapple_fire_hold_ms: zeroes the game's L2 (the throw, after GrapplePadSwap) while a press with no target waits for one. The pad
+// chain calls it right after GrapplePadSwap. Pad thread. COST idle: one int test and one byte compare.
+void GrappleFireHold(unsigned char* p);
 extern bool  GrappleUnlockSkill;  // grapple_unlock_skill - the grapple skill needs no rank / point (the bootstrap acts on it at launch)
 
 extern bool  ClimbPinHands;     // climb_pin_hands - P4: a hand holding a ledge is drawn on its ledge point
@@ -72,6 +76,7 @@ extern bool  ClimbStickShimmy;  // climb_stick_shimmy - the stick still shimmies
 extern bool  ClimbBodyFollowsView; // climb_body_follows_view - the hanging body turns with the view
 extern bool  ClimbAirMomentum;     // climb_air_momentum - a launch keeps its own momentum in the air (physics, no stick)
 extern float ClimbAirDrag;         // climb_air_drag - how fast that momentum fades, per second
+extern float ClimbAirSurfaceDrag;  // climb_air_surface_drag - how fast it fades while sliding along a surface, per second
 extern float ClimbAirControl;      // climb_air_control - LOCKED (round 16), read by nothing; see climb_air_control_pct
 extern float ClimbAirControlPct;   // climb_air_control_pct - the stick's push in the air, % of the gap per update (default 10)
 extern bool  ClimbAirMomentumAll;  // climb_air_momentum_all - the same for every jump and fall, not only launches

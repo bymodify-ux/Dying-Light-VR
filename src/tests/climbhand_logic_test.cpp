@@ -983,6 +983,82 @@ static void climb_up_room_stand_crouch_none()
     CHECK(!SkipZipTry(true, true, true, false));
 }
 
+static void climb_up_rejects_blocked_passage()
+{
+    const float lip[3] = { 0.0f, 1.0f, 0.0f }, into[3] = { 0.0f, 0.0f, 1.0f };
+    struct PassageWall {
+        float z, loY, hiY;
+        bool reverseOnly;
+        int reverseHits;
+        bool operator()(const float from[3], const float to[3], float hit[3])
+        {
+            const float dz = to[2] - from[2];
+            if (std::fabs(dz) < 1e-6f || (reverseOnly && dz >= 0.0f)) { return false; }
+            const float t = (z - from[2]) / dz;
+            if (t < 0.0f || t > 1.0f) { return false; }
+            const float y = from[1] + (to[1] - from[1]) * t;
+            if (y < loY || y > hiY) { return false; }
+            hit[0] = from[0] + (to[0] - from[0]) * t;
+            hit[1] = y;
+            hit[2] = z;
+            if (dz < 0.0f) { ++reverseHits; }
+            return true;
+        }
+    };
+    float hitY = 0.0f, passH = 0.0f;
+
+    PassageWall lowWall = { 0.1f, 1.5f, 1.7f, false, 0 };
+    CHECK(ClimbUpRoom(lip, into, lowWall, &hitY, &passH) == kRoomNone);
+    CHECK(Near(passH, 0.55f, 1e-4f));   // a window sill blocks the route even though the landing spot is clear
+
+    PassageWall highWall = { 0.1f, 2.3f, 2.4f, true, 0 };
+    CHECK(ClimbUpRoom(lip, into, highWall, &hitY, &passH) == kRoomCrouch);
+    CHECK(Near(passH, 1.35f, 1e-4f));   // stand is blocked; crouch can pass
+    CHECK(highWall.reverseHits > 0);    // the engine ray is one-sided, so the reverse cast matters
+
+    const float noDirection[3] = {};
+    CHECK(ClimbUpRoom(lip, noDirection, lowWall, &hitY, &passH) == kRoomStand);
+    CHECK(Near(passH, 99.0f, 1e-4f));
+
+    // round 9: window bars 2 cm thick, 12 cm apart, none in the middle (the middle ray slips between them) - the bars' row finds them
+    struct Bars {
+        bool operator()(const float a[3], const float b[3], float hit[3]) const
+        {
+            if (!(a[2] < 0.1f && b[2] > 0.1f) || a[1] < 1.4f || a[1] > 2.6f) { return false; }   // outside -> in, the window's height
+            for (int k = -3; k <= 2; ++k) {
+                const float bx = 0.06f + 0.12f * k;   // ... -0.18, -0.06, 0.06, 0.18 ...
+                if (std::fabs(a[0] - bx) <= 0.01f) { hit[0] = a[0]; hit[1] = a[1]; hit[2] = 0.1f; return true; }
+            }
+            return false;
+        }
+    };
+    CHECK(ClimbUpRoom(lip, into, Bars{}, &hitY, &passH) == kRoomNone);
+    CHECK(Near(passH, 0.55f, 1e-4f));
+    // a wall beside the ledge (x > 0.15, all along z): the rows run alongside it and never meet a face - the climb-up stays
+    struct SideWall {
+        bool operator()(const float a[3], const float b[3], float hit[3]) const
+        {
+            if (a[0] > 0.15f || b[0] <= 0.15f) { return false; }   // starts inside, or never crosses x = 0.15
+            const float t = (0.15f - a[0]) / (b[0] - a[0]);
+            for (int i = 0; i < 3; ++i) { hit[i] = a[i] + (b[i] - a[i]) * t; }
+            return true;
+        }
+    };
+    CHECK(ClimbUpRoom(lip, into, SideWall{}, &hitY, &passH) == kRoomStand);
+
+    // round 7 log-only floor probe: a room's floor 1 m under a sill / nothing / no direction
+    auto floorAt = [](float fy) {
+        return [fy](const float a[3], const float b[3], float h[3]) {
+            if (!(a[1] > fy && b[1] < fy)) { return false; }
+            h[0] = a[0]; h[1] = fy; h[2] = a[2];
+            return true;
+        };
+    };
+    CHECK(Near(SpotFloorDrop(lip, into, floorAt(0.0f)), 1.0f, 1e-4f));
+    CHECK(Near(SpotFloorDrop(lip, into, floorAt(-5.0f)), 99.0f, 1e-4f));
+    CHECK(Near(SpotFloorDrop(lip, noDirection, floorAt(0.0f)), 99.0f, 1e-4f));
+}
+
 // P6 round 3: hands on the zipline - anchors ride with the cable, the other hand joins near it, letting go ends the ride.
 static void zipline_hands_on_the_cable()
 {
@@ -1781,6 +1857,122 @@ static void carry_momentum_survives_uneven_calls()
     CHECK(Near(out[0], 6.0f, 1e-3f));
 }
 
+// round 9 (tester 2026-11-28: "while I was mid air with some momentum, meeting a ramp while I had that momentum would launch me"): a
+// fall turned back into a rise ends the carry; a jump's own rise, a flat landing and a wall slide do not
+static void carry_ends_on_a_ramp_mid_air()
+{
+    const float noStick[3] = {};
+    float out[3] = {};
+    // falling at 6 m/s across, from 3 m up, onto a ramp that rises 1 m per metre from x = 2 (the walk takes the rise)
+    {
+        Carry c;
+        const float v0[3] = { 6.0f, 0.0f, 0.0f };
+        StartCarry(c, v0, 1000, 0);
+        float f[3] = { 0.0f, 3.0f, 0.0f }, vy = 0.0f;
+        unsigned long long t = 1000;
+        int r = kCeNone, i = 0, contact = -1;
+        for (; i < 200 && r == kCeNone; ++i) {
+            r = CarryStep(c, f, 0.011f, t, noStick, true, 0.0f, out, 0.0f, kGameAirK, 1, 0.0f);
+            if (r != kCeNone) { break; }
+            const float x1 = f[0] + out[0] * 0.011f;
+            const float ramp = x1 < 2.0f ? 0.0f : x1 - 2.0f;
+            float y1 = f[1] + vy * 0.011f;
+            vy -= kGravity * 0.011f;
+            if (y1 < ramp) { vy = (ramp - f[1]) / 0.011f; y1 = ramp; if (contact < 0) { contact = i; } }
+            f[0] = x1; f[1] = y1;
+            t += 11;
+        }
+        CHECK(r == kCeRamp && !c.on && c.fell && c.riseMps > 0.0f);
+        CHECK(contact >= 0 && i - contact <= 4);   // within a few calls of meeting the ramp
+    }
+    // a jump: rises first (driven by the game, not ballistic - here a steady 3 m/s for 0.2 s), then falls - never a ramp
+    {
+        Carry c;
+        const float v0[3] = { 4.0f, 3.0f, 0.0f };
+        StartCarry(c, v0, 1000, 0);
+        float f[3] = { 0.0f, 0.0f, 0.0f }, vy = 3.0f;
+        unsigned long long t = 1000;
+        int r = kCeNone;
+        for (int i = 0; i < 80 && r == kCeNone; ++i) {
+            r = CarryStep(c, f, 0.011f, t, noStick, true, 0.0f, out, 0.0f, kGameAirK, 1, 0.0f);
+            f[0] += out[0] * 0.011f;
+            f[1] += vy * 0.011f;
+            if (i > 18) { vy -= kGravity * 0.011f; }
+            t += 11;
+        }
+        CHECK(r == kCeNone && c.on && c.fell);
+    }
+    // falling, then calls with no physics step (the feet still) and a flat stop: no rise, no ramp end
+    {
+        Carry c;
+        const float v0[3] = { 3.0f, 0.0f, 0.0f };
+        StartCarry(c, v0, 1000, 0);
+        float f[3] = { 0.0f, 2.0f, 0.0f }, vy = 0.0f;
+        unsigned long long t = 1000;
+        int r = kCeNone;
+        for (int i = 0; i < 60 && r == kCeNone; ++i) {
+            r = CarryStep(c, f, 0.011f, t, noStick, true, 0.0f, out, 0.0f, kGameAirK, 1, 0.0f);
+            if (i % 3 != 0) { f[0] += out[0] * 0.011f; f[1] += vy * 0.011f; vy -= kGravity * 0.011f; }   // a third of calls: no step
+            if (f[1] < 0.0f) { f[1] = 0.0f; vy = 0.0f; }   // the ground (the walk flag stays "air" here: only the ramp test is checked)
+            t += 11;
+        }
+        CHECK(r == kCeNone && c.fell);
+    }
+}
+
+// round 9: a hand joining a hang on the other kind (ladder / ledge) hands the hang over to it; the same kind, or no hang, does not
+static void mixed_holds_hand_over()
+{
+    CHECK(MixedHandOver(true, true, false) == kKhToLedge);    // on a ladder, a hand on a ledge
+    CHECK(MixedHandOver(true, false, true) == kKhToPole);     // on a ledge, a hand on a ladder
+    CHECK(MixedHandOver(true, true, true) == kKhNone);        // hand over hand up the ladder
+    CHECK(MixedHandOver(true, false, false) == kKhNone);      // a second ledge: the held-ledge logic, as before
+    CHECK(MixedHandOver(false, false, true) == kKhNone);      // no hang: a new grab, not a hand-over
+    CHECK(MixedHandOver(false, true, false) == kKhNone);
+}
+
+// round 8 (tester 2026-11-28: "sliding on surfaces doesn't seem to slow the air momentum at all"): a wall slide loses
+// climb_air_surface_drag; free flight is untouched by it
+static void carry_slides_lose_surface_drag()
+{
+    const float noStick[3] = {};
+    float out[3] = {};
+    // a wall slide (the wall at x = 10.5, the slide along z): climb_air_surface_drag 1.5 slows the slide; free flight keeps it
+    {
+        Carry c;
+        CarrySim s;
+        const float v0[3] = { 3.0f, 1.0f, 2.0f };
+        s.vy = v0[1];
+        s.wallX = 10.5f;
+        StartCarry(c, v0, s.t);
+        for (int i = 0; i < 60; ++i) {
+            CarryStep(c, s.feet, 0.011f, s.t, noStick, true, 0.0f, out, 0.0f, kGameAirK, -1, 1.5f);
+            s.feet[0] += out[0] * 0.011f;
+            if (s.feet[0] > s.wallX) { s.feet[0] = s.wallX; }
+            s.feet[2] += out[2] * 0.011f;
+            s.feet[1] += s.vy * 0.011f;
+            s.vy -= kGravity * 0.011f;
+            s.t += 11;
+        }
+        CHECK(Near(out[0], 0.0f, 1e-3f) && out[2] > 0.5f && out[2] < 1.9f && c.surfCalls > 0);
+    }
+    {
+        Carry c;
+        CarrySim s;
+        const float v0[3] = { 0.0f, 4.0f, -6.0f };   // a jump's arc, rise and fall
+        s.vy = v0[1];
+        StartCarry(c, v0, s.t);
+        for (int i = 0; i < 80; ++i) {
+            CarryStep(c, s.feet, 0.011f, s.t, noStick, true, 0.0f, out, 0.0f, kGameAirK, 1, 1.5f);
+            s.feet[2] += out[2] * 0.011f;
+            s.feet[1] += s.vy * 0.011f;
+            s.vy -= kGravity * 0.011f;
+            s.t += 11;
+        }
+        CHECK(Near(out[2], -6.0f, 1e-3f) && c.surfCalls == 0);
+    }
+}
+
 // round 11: climb_view_rigid eases in over kRigidRampS while climbing and out after; a hitch never jumps it
 static void rigid_view_eases_in_and_out()
 {
@@ -1885,6 +2077,7 @@ int main()
     zipline_hands_on_the_cable();
     grab_skips_the_animation_and_glides();
     climb_up_room_stand_crouch_none();
+    climb_up_rejects_blocked_passage();
     jump_button_aims_by_look();
     pole_slide_light_grip();
     pin_shift_draws_the_hand_on_its_point();
@@ -1911,6 +2104,9 @@ int main()
     feet_velocity_between_walk_calls();
     carry_momentum_never_grows_from_a_spike();
     carry_momentum_survives_uneven_calls();
+    carry_slides_lose_surface_drag();
+    mixed_holds_hand_over();
+    carry_ends_on_a_ramp_mid_air();
     a_slip_is_a_plain_drop();
     rigid_view_eases_in_and_out();
     carry_ends_when_it_lands_or_times_out();

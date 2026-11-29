@@ -37,6 +37,7 @@
 #include "climbhand.h"    // ClimbHandTick - hand climbing P1's detour install + 5 s line, driven from HookTail (same doc §6)
 #include "rootyaw_logic.h"   // walk root + spine-top yaw hold math (trace 20261117_1730_root_yaw_hold; BETA port 20261117_1600)
 #include "physcrouch.h"   // physical crouch (plan 2026-10-27 Task 9): EyePointApply publishes the duck factor
+#include "walkview_logic.h"   // walk_view_steady - the walk / strafe pose kept off the view (EyePointApply, 2026-11-28)
 #include "bownock.h"      // BowNockTick / BowNockNoBow - the bow's manual nock (bow_manual_nock), called from BowDrawTick
 #include "lidhand.h"      // LidHandTick - hand-open lids (spec 2026-11-18-hand-open-lids-design), called from BowDrawTick
 #include "grappleaim.h"   // BowReticle3d - gates PublishBowRay
@@ -1570,6 +1571,12 @@ float CamEyeUpMm = 0.0f;
 //      the DOWNWARD part of the arc; the removed part is handed to the hand anchor too (the rig subtracts the full arc).
 //      SHIPPED 0.5 since 2026-10-02 = Jay's disk (INV-348).
 float CamEyeArcDrop = 0.5f;
+// [DEP: walk_view_steady] required-for=the view not riding the walk / strafe pose (tester 2026-11-28: "When walking sideways the
+//      character changes pose and the view shifts a bit, which is uncomfortable in multiplayer, can we make it so that the view
+//      doesn't shift without disabling the pose"). (WalkViewSteady) tree=LOADBEARING. DEFAULT ON. On foot, standing, the camera base
+//      is pulled to the one remembered while standing still (walkview_logic.h); the pose itself is untouched, so other players see
+//      it as before. The hand anchor gets the same shift. Live; arms the +C75380 hook at launch like the cam_eye_ switches.
+bool  WalkViewSteady = true;
 // [DEP: anim_suppress_sway] required-for=A/B "C" of INV-286 - the CONTROL: gamedll C04A30 (UpdateBodyModyfication's
 //      velocity/turn-rate sway) is not called. (AnimSuppressSway) tree=INERT. DEFAULT OFF. INV-286 predicts NO visible
 //      change (its shoulder displacement never reached the drawn arm; its hand rotation is overwritten by our tail write).
@@ -33648,6 +33655,94 @@ void EpPhysCrouch(__int64 a1)
     PhysCrouchNoteGame(duck);
 }
 
+// walk_view_steady (walkview_logic.h; tester 2026-11-28, see WalkViewSteady): the game's camera base pulled to the standing one while
+// on foot. out = the body-local shift to add to the camera base (0 when off / not eligible). One line per walk (when standing still
+// again, or every 10 s of walking) says how far the pose moved the base and how much was taken off - the answer to "was the strafe
+// shift in the camera base at all". Game thread (EyePointApply). COST: one guarded float read, one stick read, a few compares.
+walkview::State g_wvS;
+struct WalkViewWalk {
+    bool on = false;
+    ULONGLONG startMs = 0, saidMs = 0;
+    long calls = 0, tooFar = 0, notEligible = 0, noRef = 0, crouched = 0, busy = 0, offFoot = 0;
+    float gapLo[3] = {}, gapHi[3] = {}, shiftMax = 0.0f, kMin = 1.0f;
+};
+WalkViewWalk g_wvW;
+volatile LONG g_wvSaidArmed = 0;
+void WalkViewTick(__int64 a1, const float camBase[3], const float x[12], bool busy, ULONGLONG now, float out[3])
+{
+    out[0] = out[1] = out[2] = 0.0f;
+    walkview::In in;
+    in.enabled = WalkViewSteady;
+    if (!in.enabled && !g_wvS.have && g_wvS.k == 0.0f) { return; }
+    const int group = RoomscaleGroup();
+    in.onFoot = group == -99 || RoomscaleOnFoot(group);   // -99 = roomscale off (not read): nothing says off foot
+    float duck = 0.0f;
+    {
+        bool ok = false;
+        const int v = SafeRead32(static_cast<uintptr_t>(a1) + kEpDuckOff, &ok);
+        if (ok) { memcpy(&duck, &v, sizeof(float)); }
+        in.crouched = !ok || !(duck == duck) || duck > 0.0f;   // unreadable = do not steady
+    }
+    int meleeState = -1;
+    const bool attack = (SwingPrimaryMeleeState(&meleeState) && meleeState != -1) ||
+                        (g_epAttackMs != 0 && now - g_epAttackMs < kEpSwingTailMs);
+    const bool grabbed = BreakoutPlayerGrabbed();
+    in.busy = busy || attack || grabbed;
+    float sx = 0.0f, sy = 0.0f;
+    in.stickIdle = !GetControllerStick(kLeftHand, sx, sy) || (sx * sx + sy * sy < 0.04f);
+    for (int i = 0; i < 3; ++i) { in.base[i] = camBase[i]; }
+    in.origin[0] = x[3]; in.origin[1] = x[7]; in.origin[2] = x[11];
+    in.now = now;
+    const walkview::Out o = walkview::Step(g_wvS, in);
+    for (int i = 0; i < 3; ++i) { out[i] = o.shift[i]; }
+    if (in.enabled && !InterlockedExchange(&g_wvSaidArmed, 1)) {
+        // [PROBE: WALKVIEW] gate=walk_view_steady  site=HEADSET  log-only=no
+        LOG("boneblend: [WALKVIEW] walk_view_steady ON - on foot and standing, the view keeps the camera base remembered while standing "
+            "still (still = under %.2f m/s with the stick idle for %llu ms); a pose moving it over %.2f m is let through. Roomscale "
+            "group %s.", static_cast<double>(walkview::kStillMps), static_cast<unsigned long long>(walkview::kStillMs),
+            static_cast<double>(walkview::kMaxM), group == -99 ? "NOT READ (roomscale off) - off-foot states are not told apart" : "read");
+    }
+    // the walk's summary
+    const bool walking = g_wvS.stillSinceMs == 0;
+    WalkViewWalk& w = g_wvW;
+    if (walking && in.enabled) {
+        if (!w.on) { w = WalkViewWalk{}; w.on = true; w.startMs = w.saidMs = now; for (int i = 0; i < 3; ++i) { w.gapLo[i] = w.gapHi[i] = o.gap[i]; } }
+        ++w.calls;
+        for (int i = 0; i < 3; ++i) {
+            if (o.gap[i] < w.gapLo[i]) { w.gapLo[i] = o.gap[i]; }
+            if (o.gap[i] > w.gapHi[i]) { w.gapHi[i] = o.gap[i]; }
+        }
+        const float sl = std::sqrt(o.shift[0] * o.shift[0] + o.shift[1] * o.shift[1] + o.shift[2] * o.shift[2]);
+        if (sl > w.shiftMax) { w.shiftMax = sl; }
+        if (o.k < w.kMin) { w.kMin = o.k; }
+        if (o.tooFar && g_wvS.have) { ++w.tooFar; }
+        if (!o.eligible) {
+            ++w.notEligible;
+            if (in.crouched) { ++w.crouched; }
+            if (in.busy) { ++w.busy; }
+            if (!in.onFoot) { ++w.offFoot; }
+        }
+        if (!g_wvS.have) { ++w.noRef; }
+    }
+    const bool due = w.on && (!walking || !in.enabled || now - w.saidMs >= 10000);
+    if (due) {
+        if (w.calls > 0 && now - w.startMs >= 500) {
+            // [PROBE: WALKVIEW] gate=walk_view_steady  site=HEADSET  log-only=yes
+            LOG("boneblend: [WALKVIEW] %s %.1f s (%ld camera calls): the game's camera base moved from the standing one by sideways (x) "
+                "%+.1f..%+.1f cm, up %+.1f..%+.1f cm, forward (z) %+.1f..%+.1f cm (standing minus now, body frame) | taken off the view: up "
+                "to %.1f cm, share down to %.2f | let through: over %.0f cm %ld, not steadied %ld (crouched %ld, climbing / attack / grabbed "
+                "%ld, off foot %ld), no standing reference yet %ld",
+                walking && in.enabled ? "STILL WALKING after" : "WALK ENDED after", static_cast<double>(now - w.startMs) / 1000.0, w.calls,
+                100.0 * w.gapLo[0], 100.0 * w.gapHi[0], 100.0 * w.gapLo[1], 100.0 * w.gapHi[1], 100.0 * w.gapLo[2], 100.0 * w.gapHi[2],
+                100.0 * w.shiftMax, static_cast<double>(w.kMin), 100.0 * walkview::kMaxM, w.tooFar, w.notEligible, w.crouched, w.busy,
+                w.offFoot, w.noRef);
+        }
+        if (walking && in.enabled) { const ULONGLONG st = w.startMs; w = WalkViewWalk{}; w.on = true; w.startMs = st; w.saidMs = now;
+                                     for (int i = 0; i < 3; ++i) { w.gapLo[i] = w.gapHi[i] = o.gap[i]; } }
+        else { w.on = false; }
+    }
+}
+
 void EyePointApply(__int64 a1)
 {
     InterlockedIncrement64(&g_epCalls);
@@ -33664,7 +33759,7 @@ void EyePointApply(__int64 a1)
             g_epCalls, g_epApplied);
     }
     // || ComfortBodyFollowsHead: the hand-twist view hold runs here too (spec 2026-11-19 §8b-2) - with every cam_eye_ off d1 = d2 = 0.
-    if (st == 0 && !PhysicalCrouchEnable && !ComfortBodyFollowsHead) { InterlockedIncrement64(&g_epOff); return; }
+    if (st == 0 && !PhysicalCrouchEnable && !ComfortBodyFollowsHead && !WalkViewSteady) { InterlockedIncrement64(&g_epOff); return; }
     const uintptr_t player = static_cast<uintptr_t>(g_bwVis);
     if (!player) { InterlockedIncrement64(&g_epNoLatch); return; }
     if (static_cast<uintptr_t>(a1) != player) { InterlockedIncrement64(&g_epNotPlayer); return; }
@@ -33897,7 +33992,7 @@ void EyePointApply(__int64 a1)
     }
     // P4 round 8 camera trace (climbhand.h ClimbCamSample) / round 11 rigid view: the game's base before this call's additions
     float camBase[3] = { NAN, NAN, NAN };
-    if (ClimbByHand) {
+    if (ClimbByHand || WalkViewSteady) {   // walk_view_steady reads it too
         __try {
             const float* p = reinterpret_cast<const float*>(a1 + 4112);
             camBase[0] = p[0]; camBase[1] = p[1]; camBase[2] = p[2];
@@ -33910,11 +34005,11 @@ void EyePointApply(__int64 a1)
     //      vs fade out by the same share (both describe the animated head); the headset's arc d2 is kept whole. The hand anchor gets
     //      the same world shift, so the drawn hands stay on the controllers.
     float rk = 0.0f, rigL[3] = {}, rigW[3] = {};
-    if (ClimbByHand && camBase[0] == camBase[0]) {
+    if ((ClimbByHand || WalkViewSteady) && camBase[0] == camBase[0]) {
         // round 4: the vertical gap between the standing eye point and the game's animated head - the rigid view's tail after a grab
         // lasts until it closes (the clip blended out; ClimbViewRigidK / climbhand_logic.h ViewHoldTail)
         const float animGap = g_epHaveRigid ? std::fabs(g_epRigidL[1] - camBase[1]) : NAN;
-        rk = ClimbViewRigidK(animGap);
+        rk = ClimbByHand ? ClimbViewRigidK(animGap) : 0.0f;
         bool ok = false;
         float x[12] = {};
         if (g_getWorldXform) {
@@ -33934,7 +34029,7 @@ void EyePointApply(__int64 a1)
         //      Round 16 (run 20: "still mantling too high (but just a bit now, I'd say 10cm or less)"; CLIMB-UP #1 ended with the origin
         //      still 57 cm over the top): the lift outlasts the climb-up state, and after the grab the view is the game's own again,
         //      which rides the lifted origin too. So the lowering is WHOLE (not scaled by rk) and goes on until the body is down.
-        const float overM = ok ? ClimbHandOverLedgeM(x[7]) : 0.0f;
+        const float overM = ok && ClimbByHand ? ClimbHandOverLedgeM(x[7]) : 0.0f;
         if (rk > 0.0f && g_epHaveRigid && ok) {
             for (int i = 0; i < 3; ++i) { rigL[i] = rk * (g_epRigidL[i] - camBase[i]); }
             InterlockedIncrement64(&g_epRigidCalls);
@@ -33943,6 +34038,13 @@ void EyePointApply(__int64 a1)
             rk = 0.0f;
         }
         if (ok) {
+            // [LOADBEARING: walk_view_steady] the walk / strafe pose taken off the view (walkview_logic.h); body-local like rigL, so
+            //      the hand anchor gets it through rigW below. Busy = anything the climbing code owns the view for.
+            const bool busy = rk > 0.0f || overM > 0.0f || (ClimbByHand && ClimbHandHanging()) ||
+                              (g_epClimbMs != 0 && nowEp - g_epClimbMs < kEpClimbTailMs);
+            float wv[3] = {};
+            WalkViewTick(a1, camBase, x, busy, nowEp, wv);
+            for (int i = 0; i < 3; ++i) { rigL[i] += wv[i]; }
             rigL[1] -= overM;   // body-local y = world up (the body only yaws)
             for (int r = 0; r < 3; ++r) { rigW[r] = x[4 * r] * rigL[0] + x[4 * r + 1] * rigL[1] + x[4 * r + 2] * rigL[2]; }
         }
@@ -34064,7 +34166,9 @@ void EyePointNoteBodyYaw(float cby, float sby)
 bool EyePointForwardOffset(int side, float out[3])
 {
     // || ComfortBodyFollowsHead: the hand-twist correction rides g_epD1 too (spec 2026-11-19 §8b-2), cam_eye_ switches or not
-    if (!g_epArmed || !(CamEyeForward > 0.0f || CamEyeUpMm > 0.0f || (CamEyeArc && CamEyeArcDrop < 1.0f) || ComfortBodyFollowsHead)) {
+    // || WalkViewSteady: its shift rides g_epD1 too (the hands stay on the controllers)
+    if (!g_epArmed || !(CamEyeForward > 0.0f || CamEyeUpMm > 0.0f || (CamEyeArc && CamEyeArcDrop < 1.0f) || ComfortBodyFollowsHead ||
+                        WalkViewSteady)) {
         return false;
     }
     AcquireSRWLockShared(&g_epLock);
@@ -34096,13 +34200,14 @@ void EyePointInstall()
 {
     if (g_epInstallDone) { return; }
     // || comfort_body_follows_head: the hand-twist view hold needs this detour (spec 2026-11-19 §8b-2)
-    if (!(CamEyeForward > 0.0f) && !CamEyeArc && !(CamEyeUpMm > 0.0f) && !PhysicalCrouchEnable && !ComfortBodyFollowsHead) {
+    if (!(CamEyeForward > 0.0f) && !CamEyeArc && !(CamEyeUpMm > 0.0f) && !PhysicalCrouchEnable && !ComfortBodyFollowsHead &&
+        !WalkViewSteady) {
         InterlockedExchange(&g_epInstallDone, 1);
         // [PROBE: EYEPOINT] gate=cam_eye_forward|cam_eye_arc  site=FLAT  log-only=yes
         LOG("boneblend: [EYEPOINT] NOT ARMED - cam_eye_forward=0, cam_eye_arc=0 and cam_eye_up_mm=0 at launch, so the gamedll "
             "+C75380 detour is NOT installed: the view is the game's own eye bone and none of the cam_eye_ settings can be turned "
             "on live this launch (comfort_body_follows_head=0 and physical_crouch_enable=0 too, so the hand-twist view hold is not "
-            "armed either). That is a SETTING, not a result.");
+            "armed either, nor walk_view_steady). That is a SETTING, not a result.");
         return;
     }
     HMODULE gd = GetModuleHandleA("gamedll_x64_rwdi.dll");

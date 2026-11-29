@@ -145,6 +145,23 @@ inline bool HookMismatch(bool haveHold, const float holdMid[3], const float hold
     return (holdInto[0] * hookDir[0] + holdInto[2] * hookDir[2]) / (la * lb) < kStaleCos;
 }
 
+// MIXED HOLDS (climbing round 9, tester 2026-11-28: "if I'm climbing a ladder and with one of my arms I grab a non-ladder ledge, it
+// would drop me from the hang, same if I'm on a ledge and grab a ladder"). The hang belongs to the kind the LAST joining hand grabbed:
+// a hand that joins a running hang on the other kind hands the hang over to it (re-targets in place; the other hand stays anchored
+// where it is). Ladder -> ledge existed (P5 round 2) but the game dropped it ~1 s later [BIN, gamedll 97046bba]: the ledge grab
+// records, per hand, the object under that hand's point when its start runs (+D12440 into eg+0xD0 / +0x110), and every update
+// (+D12990) asks again at the hand points; a recorded object with nothing (or another object) there now sets eg+0x5A8, and the update
+// (+D0AE7A..+D0AED4) sets state 17 from any hang state. A re-target in place runs no start, so the ladder stayed recorded while the
+// hand points moved onto the static ledge. Every re-target now lets go of the recorded objects the game's own way (+D188E0 per slot,
+// what its grab end does). Ledge -> ladder never got this far: while a ledge hang ran, a hand looked for ledges only.
+enum KindHandOver : int { kKhNone = 0, kKhToLedge = 1, kKhToPole = 2 };
+// climbing = a hang runs; poleHang = it is on a ladder / pole; joinedPole = the joining hand is on one (false = on a real ledge).
+inline int MixedHandOver(bool climbing, bool poleHang, bool joinedPole)
+{
+    if (!climbing || poleHang == joinedPole) { return kKhNone; }
+    return joinedPole ? kKhToPole : kKhToLedge;
+}
+
 // P4 round 14 (run 18 climb #9: three stick-ups on the top of four stacked ledges each shimmied up from one ledge higher): the ledge
 // grab keeps its OWN copy of the ledge point (eg+0x4C, +D16690) beside the player's (+0x14C8), and its stick-up starts from the copy.
 // A re-target writes the player's, so that one alone reads "the same" afterwards. Stale = either is not the held ledge (the copy is
@@ -772,7 +789,8 @@ constexpr float kRoomInM    = 0.15f;
 // ROOM TO CLIMB UP (tester 2026-11-28: "sometimes you are able to mantle onto spaces where you don't fit ... I grabbed onto a closet
 // inside a house ... then I mantled and went to the ceiling onto the upper floor" / "if I mantle onto a tight spot that requires me to
 // be crouched, it'll send me to the normal standing height ... it should leave me crouched" / "don't start the raycast too close to
-// the ledge"). Before a climb-up from a hang, the spot the body ends on - kRoomSpotInM past the lip, inward - is tested at standing
+// the ledge"). Before a climb-up from a hang, the passage from kPassFrontM before the lip to the spot kRoomSpotInM past it is checked
+// at body heights. This catches a window frame or wall between the lip and a clear landing spot. Then the spot is tested at standing
 // height, then crouched: three vertical columns (the spot, and kRoomSideM either side along the edge), each an UP ray from
 // kRoomFromM over the top to the height and a DOWN ray back (the engine's casts are one-sided: the up ray finds a ceiling's
 // underside, the down ray the top of a slab or floor the up ray started inside). Below kRoomFromM nothing counts - debris lying on
@@ -783,6 +801,10 @@ constexpr float kRoomSideM   = 0.20f;
 constexpr float kRoomFromM   = 0.50f;
 constexpr float kStandRoomM  = 1.80f;
 constexpr float kCrouchRoomM = 1.15f;
+constexpr float kPassFrontM  = 0.30f;
+constexpr int   kPassN       = 4;
+constexpr float kPassH[kPassN] = { 0.55f, 0.95f, 1.35f, 1.70f };
+constexpr int   kPassCrouchN = 2;
 enum ClimbRoom : int { kRoomStand = 0, kRoomCrouch = 1, kRoomNone = 2 };
 // One column at (x, base y, z): clear from base + kRoomFromM to base + heightM. hitY = the lowest hit's height over base (or keeps).
 template <class CastFn>
@@ -795,15 +817,63 @@ inline bool RoomColumn(float x, float baseY, float z, float heightM, CastFn&& ca
     if (cast(hi, lo, h)) { clear = false; if (h[1] - baseY < *hitY) { *hitY = h[1] - baseY; } }
     return clear;
 }
-// lip = the held ledge point (top height), into = into the wall (horizontal). hitY = the lowest thing found over the top (m; 99 = none).
+// THE WAY IN (climbing round 7, tester 2026-11-28: "sometimes I grab on some surfaces and the game allows me to mantle, but the mantle
+// takes me through the actual wall and inside a room that shouldn't be accessible. This happens mainly when grabbing onto window
+// sills"): the columns only ask whether the body FITS at the spot - a sill has a room behind it, so the spot is clear, but the window
+// (frame, pane, boards, the wall over a narrow sill) stands between, and the game's climb-up animation carries the body through it.
+// Horizontal rays at body heights over the top, from kPassFrontM outside the lip (where the hanging head is) to the spot, both ways
+// (one-sided casts). Blocked at a crouch height (the first kPassCrouchN) = no climb-up; only at a standing height = crouch at most
+// (an open window). The lowest height is over kRoomFromM, so debris lying on the top is still stepped over.
+// passH = the lowest blocked height over the lip (m; 99 = clear).
+// WINDOW BARS (round 9, tester 2026-11-28: "if the windows have bars, I'm able to mantle through them, since the raycasts don't catch
+// the bars, as they are pretty spaced"): the rays above run down the middle only, which slips between bars ~10-15 cm apart. At the
+// two crouch heights a row of rays also crosses the body's width (+-kPassSideM along the edge, kPassBarStepM apart, the second
+// height's row shifted by half a step: together a ray every 2 cm, finer than a bar). Outside -> in only (a bar is a closed solid).
+// A wall beside the ledge does not trip it: a ray that starts inside it sees no face (one-sided), one alongside it never meets it.
+constexpr float kPassSideM    = 0.22f;
+constexpr float kPassBarStepM = 0.04f;
 template <class CastFn>
-inline int ClimbUpRoom(const float lip[3], const float into[3], CastFn&& cast, float* hitY)
+inline int PassageRoom(const float lip[3], float nx, float nz, CastFn&& cast, float* passH)
+{
+    *passH = 99.0f;
+    for (int i = 0; i < kPassN; ++i) {
+        const float y = lip[1] + kPassH[i];
+        const float a[3] = { lip[0] - nx * kPassFrontM, y, lip[2] - nz * kPassFrontM };
+        const float b[3] = { lip[0] + nx * kRoomSpotInM, y, lip[2] + nz * kRoomSpotInM };
+        float h[3] = {};
+        if (cast(a, b, h) || cast(b, a, h)) {
+            *passH = kPassH[i];
+            return i < kPassCrouchN ? kRoomNone : kRoomCrouch;
+        }
+        if (i < kPassCrouchN) {   // round 9: the bars' row
+            const float sx = -nz, sz = nx;   // along the edge
+            for (float s = -kPassSideM + (i & 1) * 0.5f * kPassBarStepM; s <= kPassSideM + 1e-4f; s += kPassBarStepM) {
+                if (std::fabs(s) < 1e-4f) { continue; }   // the middle ray above
+                const float a2[3] = { a[0] + sx * s, y, a[2] + sz * s }, b2[3] = { b[0] + sx * s, y, b[2] + sz * s };
+                if (cast(a2, b2, h)) {
+                    *passH = kPassH[i];
+                    return kRoomNone;
+                }
+            }
+        }
+    }
+    return kRoomStand;
+}
+// lip = the held ledge point (top height), into = into the wall (horizontal). hitY and passH report the lowest obstructions over
+// the landing spot and along the passage, respectively (m; 99 = none).
+template <class CastFn>
+inline int ClimbUpRoom(const float lip[3], const float into[3], CastFn&& cast, float* hitY, float* passH = nullptr)
 {
     *hitY = 99.0f;
+    if (passH) { *passH = 99.0f; }
     float nx = into[0], nz = into[2];
     const float n = std::sqrt(nx * nx + nz * nz);
     if (!(n > 1e-4f)) { return kRoomStand; }   // no direction: cannot test - the game decides as before
     nx /= n; nz /= n;
+    float ph = 99.0f;
+    const int passage = PassageRoom(lip, nx, nz, cast, &ph);
+    if (passH) { *passH = ph; }
+    if (passage == kRoomNone) { return kRoomNone; }
     const float sx = -nz, sz = nx;   // along the edge
     const float cx = lip[0] + nx * kRoomSpotInM, cz = lip[2] + nz * kRoomSpotInM;
     const float hs[2] = { kStandRoomM, kCrouchRoomM };
@@ -812,9 +882,28 @@ inline int ClimbUpRoom(const float lip[3], const float into[3], CastFn&& cast, f
         for (int c = -1; c <= 1 && ok; ++c) {
             ok = RoomColumn(cx + sx * kRoomSideM * c, lip[1], cz + sz * kRoomSideM * c, hs[k], cast, hitY);
         }
-        if (ok) { return k == 0 ? kRoomStand : kRoomCrouch; }
+        if (ok) {
+            const int fit = k == 0 ? kRoomStand : kRoomCrouch;
+            return fit > passage ? fit : passage;
+        }
     }
     return kRoomNone;
+}
+// Log only (round 7): how far below the top the first floor under the spot is (m, > 0 = lower; 99 = none within kFloorProbeM). A
+// window's room has its floor ~1 m down, a ledge's top is level - so if a climb-up still goes through a window (a pane the casts do
+// not see), the next run's CLIMB-UP ROOM line tells it apart.
+constexpr float kFloorProbeM = 3.0f;
+template <class CastFn>
+inline float SpotFloorDrop(const float lip[3], const float into[3], CastFn&& cast)
+{
+    float nx = into[0], nz = into[2];
+    const float n = std::sqrt(nx * nx + nz * nz);
+    if (!(n > 1e-4f)) { return 99.0f; }
+    nx /= n; nz /= n;
+    const float a[3] = { lip[0] + nx * kRoomSpotInM, lip[1] + kRoomFromM, lip[2] + nz * kRoomSpotInM };
+    const float b[3] = { a[0], lip[1] - kFloorProbeM, a[2] };
+    float h[3] = {};
+    return cast(a, b, h) ? lip[1] - h[1] : 99.0f;
 }
 // The standing room over the feet (one column) - the held crouch after a crouched climb-up lets go once it is true.
 template <class CastFn>
@@ -1276,7 +1365,19 @@ constexpr unsigned long long kCarryArmMs     = 120;
 constexpr float              kCarryLandMps   = 1.5f;
 constexpr float              kCarryStillMps  = 0.3f;
 constexpr int                kCarryLandCalls = 3;
-enum CarryEnd : int { kCeNone = 0, kCeLanded, kCeTimeout, kCeCount };
+enum CarryEnd : int { kCeNone = 0, kCeLanded, kCeTimeout, kCeRamp, kCeCount };
+// RAMPS (round 9, tester 2026-11-28: "I didn't mean jumping from a ramp, I meant while I was mid air with some momentum, meeting a
+// ramp while I had that momentum would launch me (it isn't a huge launch, but still unrealistic)"). The carry hands the momentum to
+// the walk on every call; a ramp turns it upward and the walk keeps the rise - a launch nothing paid for. Round 8's energy budget read
+// plain jumps as ramps (run 21:22: "SURFACE PUSHED THE BODY UP" 125-203 ms into ordinary jumps - the game drives a jump's rise for a
+// while, it is not ballistic) and was reverted. The signal now: in the air nothing but a surface turns a FALL back into a RISE. Once
+// the carry has seen the feet fall faster than kRampFallMps, kRampRiseCalls calls in a row rising faster than kRampRiseMps end the
+// carry (kCeRamp): the momentum stops being handed, the game's own air movement has the body, nothing more drives it up the ramp.
+// A call with no physics step (the feet did not move) neither counts nor resets; a falling one resets. A jump rises FIRST, so it
+// never counts.
+constexpr float kRampFallMps   = 1.0f;
+constexpr float kRampRiseMps   = 0.3f;
+constexpr int   kRampRiseCalls = 2;
 struct Carry {
     bool               on = false;
     unsigned long long t0 = 0;
@@ -1297,6 +1398,10 @@ struct Carry {
     float              wh[kWin][2] = {};
     int                wn = 0;
     float              tacc = 0.0f;
+    int                surfCalls = 0;    // round 8: calls a surface slowed or turned the momentum (surface drag applied)
+    bool               fell = false;     // round 9: the feet have fallen faster than kRampFallMps in this carry
+    int                rise = 0;         // round 9: calls in a row rising faster than kRampRiseMps since
+    float              riseMps = 0.0f;   // round 9: the last such call's vertical speed (log)
 };
 // P4 round 10 (run 17, tester 2026-11-27: "now stick forward actually slows down air momentum considerably"): walk calls and physics
 // steps do not line up (a call 28 ms after the last can hold one 16 ms step), so the speed measured call to call swings above and
@@ -1323,6 +1428,10 @@ inline void StartCarry(Carry& c, const float v[3], unsigned long long nowMs, uns
     c.sawAir = false;
     c.wn = 0;
     c.tacc = 0.0f;
+    c.surfCalls = 0;
+    c.fell = false;
+    c.rise = 0;
+    c.riseMps = 0.0f;
 }
 // The windowed measurement (above): false while fewer than kMeasMinS of calls are held. m = the feet's horizontal velocity over the
 // window, a = the time-weighted mean of what was handed over it (a handed vector moves the body until the next call).
@@ -1347,6 +1456,11 @@ inline bool CarryWindow(const Carry& c, const float feet[3], float tNow, float m
     a[0] /= span; a[1] /= span;
     return true;
 }
+// ROUND 8 - SURFACES (tester 2026-11-28: "sliding on surfaces doesn't seem to slow the air momentum at all"): a wall the body slid
+// along kept the slide whole (round 6 only took away the part INTO it). Every call a surface slowed or turned the momentum (the
+// window test) now also loses surfDrag x h per second (climb_air_surface_drag).
+// (Round 8 also had an energy budget for ramps that cut the walk's vertical; run 21:22 showed it firing early in plain jumps -
+// "SURFACE PUSHED THE BODY UP ... 125-203 ms in" with no momentum - and the tester asked for it reverted. Removed in round 9.)
 // AIR CONTROL (P4 round 7, climb_air_control; tester 2026-11-27: "the stick should have a say, it's not realistic but it's been
 // established that games do need this ... 0 is the stick has no influence, and 1 is the game's default influence ... at most as much
 // as the original game does"). How the game does it [BIN, engine e9fbfc2c]: the gamedll reads LogicJumpAirControllFactor (property
@@ -1393,9 +1507,12 @@ inline void AirControlPush(const float h[2], const float w[3], float airControl,
 
 // air = the walk's own airborne flag this call: 1 in the air, 0 not, -1 unread. airK = the game's per-update air factor
 // (AirControlPush).
+// surfDrag = climb_air_surface_drag (round 8; momentum mode only).
 inline int CarryStep(Carry& c, const float feet[3], float dt, unsigned long long nowMs, const float gameW[3], bool momentum,
-                     float airDrag, float out[3], float airControl = 0.0f, float airK = kGameAirK, int air = -1)
+                     float airDrag, float out[3], float airControl = 0.0f, float airK = kGameAirK, int air = -1,
+                     float surfDrag = 0.0f)
 {
+    bool contact = false;   // round 8: a surface slowed or turned the momentum this call
     out[0] = gameW[0]; out[1] = gameW[1]; out[2] = gameW[2];
     if (!c.on) { return kCeNone; }
     if (nowMs - c.t0 > kCarryMaxMs) { c.on = false; return kCeTimeout; }
@@ -1414,6 +1531,14 @@ inline int CarryStep(Carry& c, const float feet[3], float dt, unsigned long long
         const bool landing = flagLanding && armed && expVy < -0.5f && vy > -kCarryStillMps && vy > expVy + kCarryLandMps;
         c.still = landing ? c.still + 1 : 0;
         if (c.still >= kCarryLandCalls) { c.on = false; return kCeLanded; }
+        if (moved && armed) {   // round 9: a fall turned back into a rise = a ramp under the body (above)
+            if (vy < -kRampFallMps) { c.fell = true; }
+            if (vy < -kRampRiseMps) { c.rise = 0; }
+            else if (c.fell && vy > kRampRiseMps) {
+                c.riseMps = vy;
+                if (++c.rise >= kRampRiseCalls) { c.on = false; return kCeRamp; }
+            }
+        }
         if (moved) {
             if (armed) {   // what the body really did: collisions taken
                 const float mx = dx / dt, mz = dz / dt;
@@ -1432,6 +1557,7 @@ inline int CarryStep(Carry& c, const float feet[3], float dt, unsigned long long
                             const float ll = c.haveLast ? std::sqrt(c.last[0] * c.last[0] + c.last[1] * c.last[1]) : ml;
                             const float sc = ml > ll && ml > 1e-6f ? ll / ml : 1.0f;
                             c.h[0] = m[0] * sc; c.h[1] = m[1] * sc;
+                            contact = true;
                         }
                     }
                 } else if (c.haveLast) {
@@ -1457,7 +1583,8 @@ inline int CarryStep(Carry& c, const float feet[3], float dt, unsigned long long
     }
     if (momentum) {
         const float dd = dt > 0.25f ? 0.25f : dt;
-        const float keep = airDrag > 0.0f && dd > 0.0f ? std::exp(-airDrag * dd) : 1.0f;
+        float keep = airDrag > 0.0f && dd > 0.0f ? std::exp(-airDrag * dd) : 1.0f;
+        if (contact && surfDrag > 0.0f && dd > 0.0f) { keep *= std::exp(-surfDrag * dd); ++c.surfCalls; }   // round 8
         c.h[0] *= keep; c.h[1] *= keep;
         AirControlPush(c.h, gameW, armed ? airControl : 0.0f, out, airK);
     } else {

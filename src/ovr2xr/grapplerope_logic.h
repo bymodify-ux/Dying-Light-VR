@@ -245,5 +245,65 @@ inline float PullThreshold(int grappleHand, int pullHand, bool holdMode)
     return holdMode && grappleHand == pullHand ? kPullSameHandThreshold : 0.5f;
 }
 
+// ROUND 5 - the throw waits for a target (tester 2026-11-28: "if the player has a grappling hook, and tries to shoot but there's
+// nowhere to hook it, the input is held (while they hold the trigger) for up to a configurable amount of time, by default 500ms").
+// The game throws on the press of its L2 and only when the rope controller holds a usable target at that moment: a press with nothing
+// to hook does nothing, and holding on while the aim reaches a hookable spot does not throw either. So a press with no target is kept
+// from the game (its L2 reads 0) while the trigger is held, and handed to it - a fresh press - the moment a target appears; after
+// holdMs with none it is handed on anyway (the game's own miss, as before). Pure: the glue feeds the pressed state, the target and
+// the clock, and zeroes the game's L2 while this says withhold.
+enum FireEvent { kFeNone, kFeWaiting, kFeFired, kFeTimedOut, kFeReleased, kFeDropped };
+struct FireBuf {
+    int                st = 0;      // 0 idle, 1 waiting for a target, 2 passing (the press is the game's until released)
+    unsigned long long t0 = 0;      // the press that is waiting (ms)
+};
+struct FireOut {
+    bool               withhold = false;   // the game's L2 reads 0 this poll
+    int                event = kFeNone;    // what changed (log)
+    unsigned long long waitedMs = 0;       // with kFeFired / kFeTimedOut / kFeReleased / kFeDropped: how long the press waited
+};
+// eligible = the hook is the selected item, no rope holds, the target is readable; holdMs 0 = off (every press passes at once).
+inline FireOut FireBufferStep(FireBuf& b, bool eligible, bool pressed, bool target, unsigned long long nowMs, unsigned holdMs)
+{
+    FireOut o;
+    const unsigned long long waited = b.st == 1 && nowMs > b.t0 ? nowMs - b.t0 : 0;
+    if (b.st == 1) {
+        if (!pressed) {
+            b.st = 0;
+            o.event = kFeReleased;
+        } else if (!eligible || holdMs == 0) {
+            b.st = 2;
+            o.event = kFeDropped;
+        } else if (target) {
+            b.st = 2;
+            o.event = kFeFired;
+        } else if (waited >= holdMs) {
+            b.st = 2;
+            o.event = kFeTimedOut;
+        } else {
+            o.withhold = true;
+        }
+        o.waitedMs = waited;
+        return o;
+    }
+    if (!pressed) {
+        b.st = 0;
+        return o;
+    }
+    if (b.st == 0) {   // a new press
+        if (eligible && holdMs > 0 && !target) {
+            b.st = 1;
+            b.t0 = nowMs;
+            o.withhold = true;
+            o.event = kFeWaiting;
+        } else {
+            b.st = 2;
+        }
+    }
+    return o;
+}
+// A pad trigger byte at or above this is a press (low: the game must not see a press begin before it is held back).
+constexpr unsigned char kFirePressByte = 8;
+
 }  // namespace grapplerope
 }  // namespace dlvr

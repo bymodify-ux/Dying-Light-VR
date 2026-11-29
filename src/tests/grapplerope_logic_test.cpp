@@ -244,8 +244,58 @@ static void hands()
     CHECK(PullThreshold(kHandLeft, kHandRight, true) == 0.5f);
 }
 
+// Round 5: a press with no target waits (L2 withheld) while held, up to holdMs; it reaches the game when a target appears.
+static void fire_waits_for_a_target()
+{
+    // a target at the press: passes at once, never withheld
+    FireBuf b;
+    FireOut o = FireBufferStep(b, true, true, true, 1000, 500);
+    CHECK(!o.withhold && o.event == kFeNone);
+    o = FireBufferStep(b, true, true, false, 1010, 500);   // the target lost while held: still the game's press
+    CHECK(!o.withhold);
+    FireBufferStep(b, true, false, false, 1020, 500);
+    // no target: waits, then fires when one appears
+    o = FireBufferStep(b, true, true, false, 2000, 500);
+    CHECK(o.withhold && o.event == kFeWaiting);
+    o = FireBufferStep(b, true, true, false, 2200, 500);
+    CHECK(o.withhold && o.event == kFeNone);
+    o = FireBufferStep(b, true, true, true, 2300, 500);
+    CHECK(!o.withhold && o.event == kFeFired && o.waitedMs == 300);
+    o = FireBufferStep(b, true, true, true, 2310, 500);
+    CHECK(!o.withhold && o.event == kFeNone);
+    FireBufferStep(b, true, false, true, 2400, 500);
+    // no target for holdMs: handed on (the game's miss)
+    o = FireBufferStep(b, true, true, false, 3000, 500);
+    CHECK(o.withhold);
+    o = FireBufferStep(b, true, true, false, 3499, 500);
+    CHECK(o.withhold);
+    o = FireBufferStep(b, true, true, false, 3500, 500);
+    CHECK(!o.withhold && o.event == kFeTimedOut);
+    o = FireBufferStep(b, true, true, true, 3600, 500);    // a target after the timeout: no second press (still held)
+    CHECK(!o.withhold && o.event == kFeNone);
+    FireBufferStep(b, true, false, false, 3700, 500);
+    // released while waiting: nothing reaches the game
+    FireBufferStep(b, true, true, false, 4000, 500);
+    o = FireBufferStep(b, true, false, false, 4100, 500);
+    CHECK(!o.withhold && o.event == kFeReleased);
+    // off (0 ms) or not eligible: every press passes
+    o = FireBufferStep(b, true, true, false, 5000, 0);
+    CHECK(!o.withhold);
+    FireBufferStep(b, true, false, false, 5100, 0);
+    o = FireBufferStep(b, false, true, false, 6000, 500);
+    CHECK(!o.withhold);
+    o = FireBufferStep(b, true, true, false, 6100, 500);   // eligible mid-press: not a new press, not withheld
+    CHECK(!o.withhold);
+    FireBufferStep(b, true, false, false, 6200, 500);
+    // the hook put away (or a rope caught) while waiting: handed on
+    FireBufferStep(b, true, true, false, 7000, 500);
+    o = FireBufferStep(b, false, true, false, 7100, 500);
+    CHECK(!o.withhold && o.event == kFeDropped);
+}
+
 int main()
 {
+    fire_waits_for_a_target();
     pendulum_keeps_length_and_energy();
     momentum_at_the_catch_is_kept();
     trigger_pull_closes_in_and_stops_at_its_speed();

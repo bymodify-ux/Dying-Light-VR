@@ -2269,6 +2269,9 @@ const Setting kSettings[] = {
     S_ENUM("grapple_pull_hand", dlvr::GrapplePullHand, "Pull hand", "Physical Parkour",
            "The trigger that pulls you along the rope (when pulling is on). If it is the grappling hand too: holding it part way "
            "swings, squeezing it all the way pulls.", kLeftRight),
+    S_INT("grapple_fire_hold_ms", dlvr::GrappleFireHoldMs, 0, 2000, "Throw waits for a target (ms)", "Physical Parkour",
+          "Press the grappling trigger with nothing to hook and keep holding it: the throw waits this long for the aim to reach a "
+          "spot it can hook, and goes the moment it does. 0 = off (a press with nothing to hook does nothing, as in the game)."),
     S_FLOAT("grapple_pull_mps", dlvr::GrapplePullMps, 3.0f, 30.0f, "Rope pull speed (m/s)", "Physical Parkour",
             "How fast holding the trigger pulls you toward the hook at most. It gets there in about half a second."),
     S_BOOL_R("grapple_unlock_skill", dlvr::GrappleUnlockSkill, "Grappling hook from the start", "Physical Parkour",
@@ -2323,6 +2326,9 @@ const Setting kSettings[] = {
     S_FLOAT("climb_air_drag", dlvr::ClimbAirDrag, 0.0f, 2.0f, "Air drag", "Physical Parkour",
             "How quickly a launch loses its sideways speed in the air, per second. 0 = none, 0.1 = about 10% in the first second. "
             "Only with 'Keep momentum in the air' on."),
+    S_FLOAT("climb_air_surface_drag", dlvr::ClimbAirSurfaceDrag, 0.0f, 5.0f, "Surface drag", "Physical Parkour",
+            "How quickly your air momentum slows while you slide along a wall, per second. 0 = only what the surface itself "
+            "stops; 1.5 = about 78% gone after a second of sliding. Only with 'Keep momentum in the air' on."),
     // REMOVED 2026-11-27 (tester: "remove the engine collision view and the raycast debug line draws ... delete the code that triggers
     // from them"): both features' code is gone. The keys stay LOCKED (AGENTS.md: a key is never dropped from the table) - never read
     // from the file, never drawn, pinned off; their variables (climbhand.cpp) are read by nothing.
@@ -6425,6 +6431,11 @@ const Setting kSettings[] = {
             "a real head does (about 15 cm at a steep look-down); lower values keep it higher, so the body stays "
             "clear of the view, without making you taller when you look level. Your hands stay on the "
             "controllers. Works live. 0.5 by default."),
+    S_BOOL("walk_view_steady", WalkViewSteady,
+           "Camera: steady view while walking", "Camera hook",
+           "When you walk or strafe, the game changes your character's pose and the view moved with it. ON: the view stays "
+           "where it is when you stand still; the pose itself is unchanged, so other players still see it. Crouching, "
+           "climbing, attacks and big animations such as a slide still move the view. Works live. On by default."),
     S_BOOL("anim_suppress_sway", AnimSuppressSway,
            "Anim: stop the game's movement sway on the arms", "Camera hook",
            "A/B test C, the control (INV-286). Skips the game's movement-driven arm sway "
@@ -13638,6 +13649,9 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // holds - FIRST of the trigger rules, so every rule below sees the bytes as the game will (L2 = throw, R2 = attack). COST: one bool
     // test + two volatile loads.
     dlvr::GrapplePadSwap(p);
+    // grapple_fire_hold_ms (climbhand.cpp round 5): a throw pressed with nothing to hook is held back (L2 = 0) until a target appears
+    // or the wait runs out - right after the swap, so L2 is the throw whichever hand throws, and before every rule below.
+    dlvr::GrappleFireHold(p);
     if (g_meleeR2Suppress) {
         MeleeR2Filter(p);
     }

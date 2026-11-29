@@ -210,6 +210,11 @@ bool  ClimbAirMomentum = true;
 // [DEP: climb_air_drag] required-for=how fast the air momentum fades (ClimbAirDrag, per second, linear: the speed x exp(-drag t)).
 //      0 = none. INERT while climb_air_momentum=0. DEFAULT 0.1 (10 % in the first second).
 float ClimbAirDrag = 0.1f;
+// [DEP: climb_air_surface_drag] required-for=a slide along a surface slowing the air momentum (ClimbAirSurfaceDrag; tester 2026-11-28:
+//      "sliding on surfaces doesn't seem to slow the air momentum at all"). Per second, like climb_air_drag, on the calls a surface
+//      slowed or turned the momentum (climbhand_logic.h CarryStep round 8). 0 = only what the surface itself took. INERT
+//      while climb_air_momentum=0. DEFAULT 1.5 (~78 % gone after a second of sliding).
+float ClimbAirSurfaceDrag = 1.5f;
 // [DEP: climb_air_control] required-for=the stick's say in the air while climb_air_momentum keeps the momentum (ClimbAirControl;
 //      tester 2026-11-27: "0 is the stick has no influence, and 1 is the game's default influence"). climbhand_logic.h
 //      AirControlPush: the walk is handed momentum + ClimbAirControl x the game's own per-update air step toward the stick (its
@@ -277,6 +282,14 @@ bool  GrappleHoldToSwing = true;
 //      DEFAULT left / right (round 2's layout).
 int   GrappleThrowHand = 0;
 int   GrapplePullHand = 1;
+// [DEP: grapple_fire_hold_ms] required-for=a grapple throw pressed with nothing to hook waiting for a target (GrappleFireHoldMs;
+//      round 5, tester 2026-11-28: "if the player has a grappling hook, and tries to shoot but there's nowhere to hook it, the input
+//      is held (while they hold the trigger) for up to a configurable amount of time, by default 500ms"). While the hook is the
+//      selected item and no rope holds, a press of the grappling trigger with no usable target (the rope controller's stored target,
+//      grappleaim's v3 read) is kept from the game (its L2 reads 0) while held; the moment a target appears the game gets the press
+//      and throws. After this many ms with none, the press goes to the game anyway. 0 = off. Independent of grapple_rope_swing; the
+//      "hook selected" signal comes from throwable.cpp (throwable_hand_enable). grapplerope_logic.h FireBufferStep. DEFAULT 500.
+int   GrappleFireHoldMs = 500;
 // [DEP: grapple_unlock_skill] required-for=the grappling hook skill from the start (GrappleUnlockSkill; tester 2026-11-28: "add a setting
 //      (off by default ...) to have the grappling gun skill from the game start"). The layer only holds the knob: the BOOTSTRAP reads
 //      grapple_unlock_skill=1 from ovr2xr.txt as text at launch (skillpatch.cpp), writes DW\dlvr_common_skills.xml - the game's own
@@ -322,6 +335,13 @@ constexpr uintptr_t kHangPointRva = 0xD16690;
 const unsigned char kHangPointBytes[17] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x70, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0xD9,
                                             0x0F, 0x29, 0x74, 0x24, 0x60 };
 constexpr uintptr_t kEgLedgeMid = 0x4C;   // the ledge grab's own copy of the ledge point (+D16690 writes it)
+// Climbing round 9 (mixed holds, climbhand_logic.h MixedHandOver): +D188E0, the ledge grab's "let go of the object under a hand"
+// (sends that object its let-go event, clears the handle, resets the slot - what the grab's end runs on both slots, +D09700). The two
+// slots are eg+0xD0 / +0x110 (+D12440 records them at a start; +D12990 drops the hang when one no longer matches the hand point).
+// push rsi | sub rsp,30h | cmp qword [rcx],0 | mov rsi,rcx (2026-11-28)
+constexpr uintptr_t kGripLetGoRva = 0xD188E0;
+const unsigned char kGripLetGoBytes[13] = { 0x40, 0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x83, 0x39, 0x00, 0x48, 0x8B, 0xF1 };
+constexpr uintptr_t kEgGripSlot0 = 0xD0, kEgGripSlotStride = 0x40;
 constexpr const char* kRayExport = "?Raytrace@IGSObject@@QEAAEEPEAUSCollision@@AEBVvec3@@AEAV3@GPEAVIControlObject@@IIH@Z";
 constexpr const char* kPosExport = "?GetWorldPosition@IControlObject@@QEBA?AVvec3@@XZ";
 // P3's launch: the ledge grab's own exit (+D11D90, its call at +D1204E) hands the walk body a velocity as
@@ -352,6 +372,7 @@ using SetGroupFn  = void(__fastcall*)(uintptr_t player, int group, bool flag, vo
 using SetStateFn  = void(__fastcall*)(uintptr_t edgeGrab, int state);
 using SetHookFn   = void(__fastcall*)(uintptr_t edgeGrab, uintptr_t hook);
 using HangPointFn = void(__fastcall*)(uintptr_t edgeGrab);
+using GripLetGoFn = void(__fastcall*)(uintptr_t slot);
 using SetTargetFn = void(__fastcall*)(uintptr_t player, const float* a, const float* b, const float* dir, unsigned short tag);
 using RayFn       = unsigned char(__fastcall*)(void* self, unsigned char kind, void* coll, const float* from, float* to,
                                                unsigned short flags, void* ignore, unsigned a8, unsigned a9, int a10);
@@ -567,6 +588,8 @@ SetGroupFn    g_setGroup = nullptr;
 SetStateFn    g_setState = nullptr;
 SetTargetFn   g_setTarget = nullptr;
 HangPointFn   g_hangPoint = nullptr;   // P4 round 14: +D16690 (null = bytes did not match: a re-target leaves the grab's own copy stale)
+GripLetGoFn   g_gripLetGo = nullptr;   // round 9: +D188E0 (null = bytes did not match: a re-target off a ladder still drops ~1 s later)
+volatile LONG64 g_wGripLetGo = 0;      // round 9: re-targets that let go of the recorded objects (5 s line)
 RayFn         g_ray = nullptr;
 PosFn         g_pos = nullptr;
 uintptr_t     g_gd = 0, g_typeRet = 0;
@@ -1061,6 +1084,17 @@ bool RetargetInPlace(uintptr_t player, uintptr_t eg, const float mid[3], const f
             return false;
         }
     }
+    // Round 9 (climbhand_logic.h MixedHandOver): the objects the start recorded under the hands (a ladder) are not under them on the
+    // new ledge - let go of them the game's own way, or its next check (+D12990) drops the hang (state 17) once the hands settle.
+    if (g_gripLetGo) {
+        __try {
+            for (uintptr_t s = 0; s < 2; ++s) { g_gripLetGo(eg + kEgGripSlot0 + s * kEgGripSlotStride); }
+            InterlockedIncrement64(&g_wGripLetGo);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            *why = "the let-go of the recorded objects (+D188E0) faulted - the game may drop the hang ~1 s later";
+            return false;
+        }
+    }
     return true;
 }
 
@@ -1255,6 +1289,24 @@ bool ServePole(int hand, const float pos[3], uintptr_t player, uintptr_t eg, uin
             haveP ? "" : " - its geometry is UNREADABLE (facing from the feet only)");
     }
     if (climbing) {
+        // round 9 (climbhand_logic.h MixedHandOver): from a ledge hang onto a ladder / pole - the hang goes over to it (its rules: hand
+        // over hand, the slide, no game shimmy / climb-up from a made-up ledge); the ledge hand stays anchored where it is
+        if (climbhand::MixedHandOver(climbing, g_poleOn, true) == climbhand::kKhToPole) {
+            const char* rwhy = "ok";
+            const bool moved = RetargetInPlace(player, eg, L.lip, L.into, &rwhy);
+            if (moved) {
+                g_poleOn = true;
+                g_poleStartMs = now;
+                g_pole = haveP ? P : climbhand::Pole();
+            }
+            if (Line()) {
+                // [PROBE: CLIMBHAND] gate=climb_ladder_by_hand  site=HEADSET  log-only=no
+                LOG("[CLIMBHAND] %s FROM THE LEDGE - %s hand on the %s's surface (at feet+%.2f m, %.2f m from the hand): the hang %s",
+                    !haveP || P.kind == 0 ? "LADDER" : "POLE", hand == 0 ? "left" : "right", what, L.lip[1] - feet[1], d,
+                    moved ? "is the climbable's now (hand over hand, the slide)" : "STAYS on the ledge - the re-target failed:");
+                if (!moved) { LOG("[CLIMBHAND]   %s", rwhy); }
+            }
+        }
         PublishFound(hand, now, L.lip, L.into);
         if (haveP) { g_pole = P; }
         g_poleObj = obj;
@@ -1397,7 +1449,8 @@ void ServeSearch(int hand, const float pos[3], uintptr_t player, uintptr_t eg, u
     // P5 round 2: on a ladder / pole (or before any climb), a real ledge comes first - the top of a ladder is climbed onto from it
     // (tester: "There is no way to mantle on top of ladders ... getting on top is critical"). But a "ledge" whose top is the
     // climbable's own collider (a rung, the ladder's top) is no ledge: one ray down just past the lip names it.
-    const bool poleMode = ClimbLadderByHand && (!climbing || g_poleOn);
+    // round 9: on a ledge hang too - a hand may reach for a ladder from a ledge (climbhand_logic.h MixedHandOver)
+    const bool poleMode = ClimbLadderByHand;
     bool ladderTop = false;
     if (why == climbhand::kLedgeOk && poleMode) {
         const float from[3] = { L.lip[0] + L.into[0] * 0.05f, L.lip[1] + 0.20f, L.lip[2] + L.into[2] * 0.05f };
@@ -1406,7 +1459,8 @@ void ServeSearch(int hand, const float pos[3], uintptr_t player, uintptr_t eg, u
         ladderTop = cast(from, to, h) && cast.lastLadder;
     }
     if (why == climbhand::kLedgeOk && climbing && !ladderTop) {
-        if (g_poleOn) {   // from the ladder / pole onto a real ledge: the hang goes over to it (climb-up, shimmies, the stick)
+        // from the ladder / pole onto a real ledge: the hang goes over to it (climb-up, shimmies, the stick)
+        if (climbhand::MixedHandOver(climbing, g_poleOn, false) == climbhand::kKhToLedge) {
             const char* rwhy = "ok";
             const bool moved = RetargetInPlace(player, eg, L.lip, L.into, &rwhy);
             if (moved) { g_poleOn = false; }
@@ -1621,21 +1675,32 @@ bool ClimbUpRoomOk(uintptr_t player, ULONGLONG now, const char* who)
     }
     // the game asks for the stick's climb-up every update while the stick is held: one test per ledge point per 300 ms
     static float s_cLip[3] = { NAN, NAN, NAN };
+    static float s_cDir[2] = { NAN, NAN };
     static ULONGLONG s_cMs = 0;
     static int s_cRoom = climbhand::kRoomStand;
-    static float s_cHit = 99.0f;
+    static float s_cHit = 99.0f, s_cPass = 99.0f, s_cFloor = 99.0f;
     int room;
-    float hitY = 99.0f;
+    float hitY = 99.0f, passH = 99.0f, floorDrop = 99.0f;
+    bool fresh = false;
     const float dl = std::fabs(lip[0] - s_cLip[0]) + std::fabs(lip[1] - s_cLip[1]) + std::fabs(lip[2] - s_cLip[2]);
-    if (now - s_cMs <= 300 && dl < 0.05f) {
+    const float intoLen = std::sqrt(into[0] * into[0] + into[2] * into[2]);
+    const float dirX = intoLen > 1e-4f ? into[0] / intoLen : 0.0f;
+    const float dirZ = intoLen > 1e-4f ? into[2] / intoLen : 0.0f;
+    const float dd = std::fabs(dirX - s_cDir[0]) + std::fabs(dirZ - s_cDir[1]);
+    if (now - s_cMs <= 300 && dl < 0.05f && dd < 0.05f) {
         room = s_cRoom;
         hitY = s_cHit;
+        passH = s_cPass;
+        floorDrop = s_cFloor;
     } else {
         Caster cast{ player };
-        room = climbhand::ClimbUpRoom(lip, into, cast, &hitY);
+        room = climbhand::ClimbUpRoom(lip, into, cast, &hitY, &passH);
+        floorDrop = climbhand::SpotFloorDrop(lip, into, cast);   // round 7: log only
         if (cast.fault) { InterlockedIncrement64(&g_wFaults); return true; }
         for (int i = 0; i < 3; ++i) { s_cLip[i] = lip[i]; }
-        s_cMs = now; s_cRoom = room; s_cHit = hitY;
+        s_cDir[0] = dirX; s_cDir[1] = dirZ;
+        s_cMs = now; s_cRoom = room; s_cHit = hitY; s_cPass = passH; s_cFloor = floorDrop;
+        fresh = true;
     }
     if (room == climbhand::kRoomCrouch) {
         g_crouchClimb = true;
@@ -1647,19 +1712,36 @@ bool ClimbUpRoomOk(uintptr_t player, ULONGLONG now, const char* who)
     else { InterlockedIncrement64(&g_wRoomRefused); }
     static ULONGLONG s_saidMs = 0;
     static int s_saidRoom = -1;
-    if ((room != climbhand::kRoomStand || s_saidRoom != room) && (room != s_saidRoom || now - s_saidMs > 3000) && Line()) {
+    // round 7: every fresh test is logged (a stand too - a climb-up that still goes through a window must show what was measured);
+    // the same verdict at most once a second
+    const bool wayShut = passH <= climbhand::kPassH[climbhand::kPassCrouchN - 1];   // the spot itself was then not tested
+    if (fresh && (room != s_saidRoom || now - s_saidMs > 1000) && Line()) {
         s_saidMs = now;
         s_saidRoom = room;
+        char spot[64], floorS[64], way[48];
+        if (passH >= 99.0f) { snprintf(way, sizeof(way), "clear"); }
+        else { snprintf(way, sizeof(way), "blocked at %.2f m", static_cast<double>(passH)); }
+        if (wayShut) { snprintf(spot, sizeof(spot), "not tested (the way in is shut)"); }
+        else if (hitY >= 99.0f) { snprintf(spot, sizeof(spot), "none"); }
+        else { snprintf(spot, sizeof(spot), "at %.2f m", static_cast<double>(hitY)); }
+        if (floorDrop >= 99.0f) { snprintf(floorS, sizeof(floorS), "none within %.1f m", static_cast<double>(climbhand::kFloorProbeM)); }
+        else { snprintf(floorS, sizeof(floorS), "%.2f m below the top", static_cast<double>(floorDrop)); }
         // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
-        LOG("[CLIMBHAND] CLIMB-UP ROOM (%s) - the spot %.2f m past the lip (%.2f, %.2f, %.2f): %s | the lowest thing over the top %s%.2f m "
-            "(stand needs %.2f, crouch %.2f, from %.2f up - lower debris ignored)", who, static_cast<double>(climbhand::kRoomSpotInM),
-            lip[0], lip[1], lip[2],
+        LOG("[CLIMBHAND] CLIMB-UP ROOM (%s) - the spot %.2f m past the lip (%.2f, %.2f, %.2f): %s | the way in (from %.2f m outside the "
+            "lip, at %.2f / %.2f / %.2f / %.2f m over the top; at the first two also a row across +-%.2f m, a ray every %.0f cm, for window "
+            "bars): %s | the lowest thing over the spot: %s (stand needs %.2f, crouch "
+            "%.2f, from %.2f up - lower debris ignored) | the floor under the spot (log only): %s",
+            who, static_cast<double>(climbhand::kRoomSpotInM), lip[0], lip[1], lip[2],
             room == climbhand::kRoomStand ? "room to STAND - the climb-up runs"
             : room == climbhand::kRoomCrouch ? "room to CROUCH only - the climb-up runs and the crouch is held until there is room to stand"
-                                             : "NO ROOM (not even crouched) - the climb-up is REFUSED, the hang stays",
-            hitY >= 99.0f ? "none, " : "at ", static_cast<double>(hitY >= 99.0f ? 0.0f : hitY),
-            static_cast<double>(climbhand::kStandRoomM), static_cast<double>(climbhand::kCrouchRoomM),
-            static_cast<double>(climbhand::kRoomFromM));
+            : wayShut ? "the WAY IN is BLOCKED (a window / wall between the lip and the spot) - the climb-up is REFUSED, the hang stays"
+                      : "NO ROOM (not even crouched) - the climb-up is REFUSED, the hang stays",
+            static_cast<double>(climbhand::kPassFrontM), static_cast<double>(climbhand::kPassH[0]),
+            static_cast<double>(climbhand::kPassH[1]), static_cast<double>(climbhand::kPassH[2]),
+            static_cast<double>(climbhand::kPassH[3]), static_cast<double>(climbhand::kPassSideM),
+            static_cast<double>(100.0f * 0.5f * climbhand::kPassBarStepM),
+            way, spot, static_cast<double>(climbhand::kStandRoomM), static_cast<double>(climbhand::kCrouchRoomM),
+            static_cast<double>(climbhand::kRoomFromM), floorS);
     }
     return room != climbhand::kRoomNone;
 }
@@ -2241,7 +2323,8 @@ void Window(ULONGLONG now)
                  rpc = InterlockedExchange64(&g_wRopeCalls, 0), rpp = InterlockedExchange64(&g_wRopePulling, 0),
                  rpw = InterlockedExchange64(&g_wRopeWalls, 0), rps = InterlockedExchange64(&g_wRopeStarts, 0),
                  rpe = InterlockedExchange64(&g_wRopeEnds, 0), rpv = InterlockedExchange64(&g_wRopeVertFail, 0),
-                 rpt = InterlockedExchange64(&g_wRopeTimeHeld, 0), rpl = InterlockedExchange64(&g_wRopeLookRefused, 0);
+                 rpt = InterlockedExchange64(&g_wRopeTimeHeld, 0), rpl = InterlockedExchange64(&g_wRopeLookRefused, 0),
+                 rgl = InterlockedExchange64(&g_wGripLetGo, 0);
     const float vsMax = g_wVsMaxCm, snpMax = g_wCamSnapMaxCm;   // (written on the game thread, as this runs)
     g_wVsMaxCm = 0.0f;
     g_wCamSnapMaxCm = 0.0f;
@@ -2277,12 +2360,13 @@ void Window(ULONGLONG now)
         "climb-up room tests (climb_room_check, one per ledge per 300 ms): fit %lld (of them crouched only %lld), refused %lld | "
         "P7 grappling rope (grapple_rope_swing): caught %lld, let go %lld, walk calls on the rope %lld (the trigger pulling %lld), "
         "sideways speed taken from a wall %lld, vertical speed calls refused %lld, the game's pull time limit held off %lld "
-        "(grapple_hold_to_swing), the hook's view turn refused %lld",
+        "(grapple_hold_to_swing), the hook's view turn refused %lld | re-targets that let go of the objects the start recorded "
+        "under the hands (+D188E0; a ladder left for a ledge) %lld",
         upd, skip, low, pass, su, casts, w[0], w[2], w[3], w[4], w[5], w[1], w[climbhand::kBackFace], w[climbhand::kBlocked],
         w[climbhand::kNoRoom], chr, st, hung, dr, ref, own, late, flt,
         static_cast<int>(g_m.phase), ClimbHandMotion ? 1 : 0, ovc, drv, maxSent, maxMeas, blk, one, two, rel, lref, man, stk, lau,
         ast, car, land, plain, gmr, rch, rtg, rtgf, rtgn, vsc, vsMax, snp, snpMax, lad, g_poleOn ? 1 : 0, xpa, xpf, jup, joff, sld, zst, zrf, zdr, zen, zla, zjr,
-        gas, gli, zts, rok, rcr, rrf, rps, rpe, rpc, rpp, rpw, rpv, rpt, rpl);
+        gas, gli, zts, rok, rcr, rrf, rps, rpe, rpc, rpp, rpw, rpv, rpt, rpl, rgl);
 }
 
 // P5's ladder prompt: the LadderDI vtable once a trigger named it (constant for the class), and per HUD thread the last vtables that
@@ -2416,6 +2500,15 @@ void ClimbHandTick()
             hpOk ? "bytes OK - a re-target also moves the grab's own copy of the ledge (its stick-up starts from it)"
                  : "*** bytes do NOT match - a re-target leaves the grab's own copy of the ledge stale (its stick-up may start from an "
                    "older ledge) ***");
+    }
+    {   // round 9: the grab's let-go of the object under a hand, called after a re-target. Optional: unmatched = mixed holds drop.
+        const uintptr_t letGo = g_gd + DLVR_CH_GD(kGripLetGoRva);
+        const bool lgOk = BytesMatch(letGo, kGripLetGoBytes, sizeof(kGripLetGoBytes));
+        g_gripLetGo = lgOk ? reinterpret_cast<GripLetGoFn>(letGo) : nullptr;
+        // [PROBE: CLIMBHAND] gate=climb_by_hand (install)  site=FLAT  log-only=no
+        LOG("[CLIMBHAND] the ledge grab's let-go of the object under a hand gamedll+%llX %s", static_cast<unsigned long long>(kGripLetGoRva),
+            lgOk ? "bytes OK - a re-target lets go of what the start recorded (a ladder), so a mixed ladder / ledge hold is not dropped"
+                 : "*** bytes do NOT match - a re-target keeps what the start recorded: a hang moved off a ladder is dropped ~1 s later ***");
     }
     {   // P6: the game's climb award, called for a launch caught by a new grab. Optional: unmatched = such catches pay no XP.
         const uintptr_t climbXp = g_gd + DLVR_CH_GD(kClimbXpRva);
@@ -2950,7 +3043,8 @@ static bool CarryOverride(uintptr_t player, const float in[3], float out[3], uin
     // round 16: the push's k is climb_air_control_pct (the game's own is kGameAirK, 1.06 %)
     const float liveK = WalkAirK(wi);
     const float airK = ClimbAirControlPct * 0.01f;
-    const int end = climbhand::CarryStep(g_carry, feet, dt, now, in, ClimbAirMomentum, ClimbAirDrag, out, 1.0f, airK, air);
+    const int end = climbhand::CarryStep(g_carry, feet, dt, now, in, ClimbAirMomentum, ClimbAirDrag, out, 1.0f, airK, air,
+                                         ClimbAirSurfaceDrag);
     if (g_traceOn && now - t0 <= (g_carryAir ? kTraceAirMs : kTraceLaunchMs) && InterlockedIncrement(&g_traceLines) <= kMaxTraceLines) {
         float mv[3] = { NAN, NAN, NAN };
         if (hadPrev && dt > 1e-4f) { for (int i = 0; i < 3; ++i) { mv[i] = (feet[i] - prevFeet[i]) / dt; } }
@@ -2981,16 +3075,25 @@ static bool CarryOverride(uintptr_t player, const float in[3], float out[3], uin
     if (end != climbhand::kCeNone) {
         if (end == climbhand::kCeLanded) { InterlockedIncrement64(&g_wLanded); }
         CarryEnded();
-        if ((!g_carryAir || g_airLines <= 10) && Line()) {
+        if ((!g_carryAir || g_airLines <= 10 || end == climbhand::kCeRamp) && Line()) {   // round 9: every ramp end is logged
+            char rampWhy[160] = "";
+            if (end == climbhand::kCeRamp) {
+                snprintf(rampWhy, sizeof(rampWhy), "a SURFACE TURNED THE FALL INTO A RISE (a ramp: rising %.2f m/s, %d calls in a row) - "
+                         "the momentum is no longer handed, the game's own air movement has the body",
+                         static_cast<double>(g_carry.riseMps), climbhand::kRampRiseCalls);
+            }
             // [PROBE: CLIMBHAND] gate=climb_air_momentum  site=HEADSET  log-only=no
             LOG("[CLIMBHAND] %s CARRY ended - %s after %llu ms | feet (%.2f, %.2f, %.2f) | horizontal momentum then %.2f m/s "
-                "(at the start %.2f; less = walls / drag%s)", g_carryAir ? "AIR" : "LAUNCH",
+                "(at the start %.2f; less = walls / drag%s) | surfaces (round 8): slowed by climb_air_surface_drag %.1f on %d call(s)",
+                g_carryAir ? "AIR" : "LAUNCH",
                 end == climbhand::kCeLanded ? (g_carry.sawAir ? "LANDED (the walk says it is down; the stick has the speed again)"
                                                               : "LANDED (seen from the feet; the stick has the speed again)")
+                : end == climbhand::kCeRamp ? rampWhy
                                             : "safety time out (no landing seen)",
                 static_cast<unsigned long long>(now - t0), feet[0], feet[1], feet[2],
                 std::sqrt(g_carry.h[0] * g_carry.h[0] + g_carry.h[1] * g_carry.h[1]),
-                std::sqrt(g_carry.v[0] * g_carry.v[0] + g_carry.v[2] * g_carry.v[2]), ClimbAirMomentum ? "" : " / the stick");
+                std::sqrt(g_carry.v[0] * g_carry.v[0] + g_carry.v[2] * g_carry.v[2]), ClimbAirMomentum ? "" : " / the stick",
+                static_cast<double>(ClimbAirSurfaceDrag), g_carry.surfCalls);
         }
         return false;
     }
@@ -3175,6 +3278,75 @@ void GrapplePadSwap(unsigned char* p)
         const unsigned char l2 = p[0x08];
         p[0x08] = p[0x09];
         p[0x09] = l2;
+    }
+}
+
+// Round 5 (grapple_fire_hold_ms, grapplerope_logic.h FireBufferStep): the rope controller's stored target as the game's HudRopeReticle
+// leaves it (the same reads as grappleaim.cpp's RopeReticleHook, v3): a point and a direction at +136..+159, both non-zero, and its
+// "refused" byte +193 clear = what a throw commits. 1 = a usable target, 0 = none (or refused), -1 = unreadable (no player / no rope
+// controller / the vtable check failed - the press then passes untouched). Pad thread: plain guarded reads, a torn read only delays
+// the throw by a poll.
+constexpr uintptr_t kRopeTargetOff = 136, kRopeRefusedOff = 193;
+static int RopeTargetNow()
+{
+    if (!g_gd) { return -1; }
+    const uintptr_t player = LocalPlayer();
+    const uintptr_t ctl = player ? RopeCtl(player) : 0;
+    if (!ctl) { return -1; }
+    float pt[3], dir[3];
+    unsigned char refused = 0;
+    if (!RdF3(ctl + kRopeTargetOff, pt) || !RdF3(ctl + kRopeTargetOff + 12, dir) || !RdB(ctl + kRopeRefusedOff, &refused)) { return -1; }
+    const bool stored = (pt[0] != 0.0f || pt[1] != 0.0f || pt[2] != 0.0f) && (dir[0] != 0.0f || dir[1] != 0.0f || dir[2] != 0.0f);
+    return stored && !refused ? 1 : 0;
+}
+
+void GrappleFireHold(unsigned char* p)
+{
+    static grapplerope::FireBuf s_fb;   // pad thread only
+    const unsigned holdMs = GrappleFireHoldMs > 0 ? static_cast<unsigned>(GrappleFireHoldMs) : 0u;
+    const bool pressed = p[0x08] >= grapplerope::kFirePressByte;
+    if (!holdMs && s_fb.st == 0) { return; }   // off: nothing held (a wait already running finishes through the step)
+    if (!pressed && s_fb.st == 0) { return; }  // idle and the trigger up: no reads
+    const bool hookSel = ThrowableHookSelected();
+    const int tgt = hookSel ? RopeTargetNow() : -1;
+    const bool eligible = hookSel && g_ropeOnPub == 0 && tgt >= 0;
+    const ULONGLONG now = GetTickCount64();
+    const grapplerope::FireOut o = grapplerope::FireBufferStep(s_fb, eligible, pressed, tgt == 1, now, holdMs);
+    if (o.withhold) { p[0x08] = 0; }
+    if (o.event == grapplerope::kFeNone) { return; }
+    // its own budget (pad thread, one line per event): a trigger pressed at the sky over and over must not use up the climb's lines
+    static volatile LONG s_lines = 0;
+    if (InterlockedIncrement(&s_lines) > 200) { return; }
+    const char* const hand = GrappleThrowHand == 1 ? "right" : "left";
+    switch (o.event) {
+    case grapplerope::kFeWaiting:
+        // [PROBE: CLIMBHAND] gate=grapple_fire_hold_ms  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] GRAPPLE THROW WAITING - the %s trigger pressed with NOTHING to hook (the rope controller has no usable target): "
+            "kept from the game while held, for up to %u ms", hand, holdMs);
+        break;
+    case grapplerope::kFeFired:
+        // [PROBE: CLIMBHAND] gate=grapple_fire_hold_ms  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] GRAPPLE THROW HANDED ON - a target appeared %llu ms into the wait: the game now gets the press",
+            static_cast<unsigned long long>(o.waitedMs));
+        break;
+    case grapplerope::kFeTimedOut:
+        // [PROBE: CLIMBHAND] gate=grapple_fire_hold_ms  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] GRAPPLE THROW WAIT TIMED OUT - no target in %llu ms: the press goes to the game anyway (its own miss)",
+            static_cast<unsigned long long>(o.waitedMs));
+        break;
+    case grapplerope::kFeReleased:
+        // [PROBE: CLIMBHAND] gate=grapple_fire_hold_ms  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] GRAPPLE THROW WAIT ENDED - the trigger released after %llu ms with no target: nothing thrown",
+            static_cast<unsigned long long>(o.waitedMs));
+        break;
+    case grapplerope::kFeDropped:
+        // [PROBE: CLIMBHAND] gate=grapple_fire_hold_ms  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] GRAPPLE THROW WAIT DROPPED after %llu ms - %s: the press goes to the game as it is",
+            static_cast<unsigned long long>(o.waitedMs), !hookSel ? "the hook is no longer the selected item" :
+            g_ropeOnPub != 0 ? "a rope holds" : tgt < 0 ? "the rope controller became unreadable" : "grapple_fire_hold_ms set to 0");
+        break;
+    default:
+        break;
     }
 }
 

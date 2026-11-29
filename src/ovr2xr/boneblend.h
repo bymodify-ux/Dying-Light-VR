@@ -708,6 +708,8 @@ extern bool  CamEyeArc;
 // The view lifted straight up (mm), and how much of the arc's DROP on a look-down is kept (0..1). Both live once installed.
 extern float CamEyeUpMm;
 extern float CamEyeArcDrop;
+// walk_view_steady (walkview_logic.h): the view keeps the standing camera base on foot - the walk / strafe pose stays off it. Live.
+extern bool  WalkViewSteady;
 // Poll thread, beside BonesAnimInstall. One-shot once gamedll is mapped; logs NOT ARMED when both settings are 0 at launch.
 void EyePointInstall();
 // INV-619 (dlgview.cpp): the WORLD offset the camera base received this update (d1 + d2, exactly as added to vis+4112) and the
