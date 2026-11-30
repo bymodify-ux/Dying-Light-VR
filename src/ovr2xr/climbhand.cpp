@@ -708,6 +708,42 @@ float         g_postVel[3] = {};
 int           g_postLeft = 0;           // SetLinearVel calls still to make once the ledge grab has ended
 ULONGLONG     g_postUntil = 0;
 bool          g_postStill = false;      // round 18: the post path sets the body still after a cut-short climb-up (not a launch)
+bool          g_postVault = false;      // round 12 (2026-11-30): the post path hands a window vault's velocity (not a launch)
+bool          g_carryVault = false;     // ...and the carry under way is that vault's (its log lines say VAULT, not LAUNCH)
+// Round 12 window vault (climbhand_logic.h ClimbUpSweep / VaultCutDue; round 13 the game's own vault): armed when the sweep says a
+// window - by the climb-up from a hang (ClimbUpRoomOk) or by a hand grab whose vault from the foot did not start (fromGrab). The Hook
+// cuts that grab's climb-up (8) at the sill and starts the game's vault (g_vaultPending -> StartGameVault). Game thread.
+struct VaultArm {
+    bool      on = false;
+    bool      fromGrab = false;
+    bool      seen8 = false;            // the climb-up has started (leaving 8 without the cut = the vault did not happen)
+    uintptr_t eg = 0;
+    float     lip[3] = {}, into[3] = {};
+    ULONGLONG ms = 0;
+};
+VaultArm      g_vault;
+// Round 13 (tester 2026-11-30 -> "Game's own vault"; climbhand_logic.h, the window vault): the game's own vault start, +D4D330
+// (walk, height, velocity, lockout, type 2 = JumpOverLow) on [PlayerDI+0xBA0]. Optional: unmatched bytes = no vault (the old climb-up).
+// +D4D330: push rbx | sub rsp,50h | mov dword [rcx+3E0h],-1.0 | mov rbx,rcx | movaps [rsp+40h],xmm6 | movaps xmm6,xmm1 (the height)
+// - 27 bytes, no RIP-relative (read from the Steam gamedll file 2026-11-30, Ghidra: stores height +0x98, velocity +0xEC, the lockout
+// end +0x1F4, then +D52590 SetJumpType and +D55B20 the clip).
+constexpr uintptr_t kVaultJumpRva = 0xD4D330;
+const unsigned char kVaultJumpBytes[27] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x50, 0xC7, 0x81, 0xE0, 0x03, 0x00, 0x00, 0x00, 0x00,
+                                            0x80, 0xBF, 0x48, 0x8B, 0xD9, 0x0F, 0x29, 0x74, 0x24, 0x40, 0x0F, 0x28, 0xF1 };
+constexpr int kVaultJumpType = 2;   // +D46A20: 2 = JumpOverLow
+using VaultJumpFn = void(__fastcall*)(uintptr_t walk, float height, const float* vel, float lockout, int type);
+VaultJumpFn   g_vaultJump = nullptr;
+// From a hang: the climb-up was cut at the sill (set-state 10); the vault starts once the walk has the body back (the Hook, !act).
+struct VaultPending {
+    bool      on = false;
+    ULONGLONG ms = 0;
+    float     lip[3] = {}, into[3] = {};
+    const char* who = "";
+};
+VaultPending  g_vaultPending;
+uintptr_t     g_lowCrouchEg = 0;      // round 12: a low hand grab's climb-over has room to crouch only - held once its 8 starts
+ULONGLONG     g_lowCrouchMs = 0;
+void LowGrabSweep(uintptr_t player, uintptr_t eg, const float lip[3], const float into[3], ULONGLONG now);   // (below ClimbUpRoomOk)
 ULONGLONG     g_fastUpStartMs = 0;      // round 18: when the Hook first saw this climb-up's state 8 (log)
 int           g_fastUpLines = 0;
 LARGE_INTEGER g_motionQpc = {};
@@ -941,9 +977,11 @@ void HandOffVelocity(const float lv[3], const float feet[3], bool haveFeet, ULON
     g_postLeft = 3;
     g_postUntil = now + 700;
     g_postStill = false;
+    g_postVault = false;   // (the vault sets both after this call)
     if (armXp) { climbhand::ArmLaunchXp(g_launchXp, now, feet, haveFeet); }
     climbhand::StartCarry(g_carry, lv, now);
     g_carryAir = false;
+    g_carryVault = false;
     g_carryFeet0Ms = 0;
     g_carrySaid = false;
     g_traceOn = g_traceLaunches < kTraceLaunches;
@@ -1453,6 +1491,141 @@ bool ServeZip(int hand, const float pos[3], uintptr_t player, const float feet[3
     return true;
 }
 
+// Round 13 window vault (climbhand_logic.h, the window vault): the game's own vault start (+D4D330 type 2, JumpOverLow) at a window,
+// and the Hook's watch of what it did (VaultWatchTick). Game thread.
+static void SweepText(const climbhand::ClimbSweep& sw, char* out, size_t n);   // (below)
+struct VaultWatch {
+    bool      on = false;
+    ULONGLONG ms = 0;
+    float     lip[3] = {}, into[3] = {};
+    float     feet0[3] = { NAN, NAN, NAN };
+    bool      sawGrab = false;    // a ledge grab ran inside the watch (the game climbed instead of jumping over)
+    float     maxUp = -99.0f;     // the feet's highest rise over the sill top seen (m)
+    const char* who = "";
+};
+VaultWatch g_vaultWatch;
+volatile LONG64 g_wVaults = 0, g_wVaultRefused = 0;
+constexpr ULONGLONG kVaultWatchMs = 1500;
+constexpr ULONGLONG kVaultRepeatMs = 1500;   // the hands keep searching through a vault: no grab at that opening for this long
+ULONGLONG g_vaultLastMs = 0;
+// The game's own vault, now: +D4D330(walk, height, velocity, 0, 2) on the walk controller [PlayerDI+0xBA0] (RTTI "MoveController" -
+// the class whose constructor +D47340 the jump fields belong to). feet = the body's origin now. False + why = not started.
+bool StartGameVault(uintptr_t player, const float lip[3], const float into[3], const float feet[3], const char* who, const char** why)
+{
+    *why = "";
+    if (!g_vaultJump) { *why = "the vault call site +D4D330 did not verify at install"; return false; }
+    uintptr_t walk = 0;
+    if (!RdQ(player + kWalkCtlSlot, &walk) || !walk) { *why = "no walk controller at [PlayerDI+0xBA0]"; return false; }
+    static uintptr_t s_okWalk = 0;   // the RTTI name read once per walk controller
+    if (walk != s_okWalk) {
+        char name[96] = {};
+        if (!RttiClassNameOf(walk, name, sizeof(name)) || std::strcmp(name, "MoveController") != 0) {
+            // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+            LOG("[CLIMBHAND] WINDOW VAULT REFUSED - [PlayerDI+0xBA0] %p is '%s', not MoveController: the vault start is not called",
+                reinterpret_cast<void*>(walk), name[0] ? name : "(unreadable)");
+            *why = "[PlayerDI+0xBA0] is not a MoveController";
+            return false;
+        }
+        s_okWalk = walk;
+    }
+    float vel[3];
+    if (!climbhand::VaultVelocity(into, vel)) { *why = "no direction into the opening"; return false; }
+    // round 14: the apex is aimed from the sweep's sill height and how far out the feet start (climbhand_logic.h VaultJumpHeight)
+    const float outM = climbhand::VaultOutM(feet, lip, into);
+    const float height = climbhand::VaultJumpHeight(lip[1], feet[1], outM);
+    __try {
+        g_vaultJump(walk, height, vel, 0.0f, kVaultJumpType);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *why = "the game call faulted";
+        return false;
+    }
+    int type = -1;
+    RdI(walk + 0x1C0, &type);   // +D52590 SetJumpType's field: 2 = it took
+    const ULONGLONG now = GetTickCount64();
+    g_vaultLastMs = now;
+    InterlockedIncrement64(&g_wVaults);
+    g_vaultWatch = VaultWatch{};
+    g_vaultWatch.on = true;
+    g_vaultWatch.ms = now;
+    g_vaultWatch.who = who;
+    for (int i = 0; i < 3; ++i) { g_vaultWatch.lip[i] = lip[i]; g_vaultWatch.into[i] = into[i]; }
+    if (Line()) {
+        // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] WINDOW VAULT started (%s) - the game's own vault: +D4D330(walk %p, height %.2f m = the sill %.2f m over the "
+            "feet + %.2f clearance + %.2f for starting %.2f m out (min %.2f), velocity (%.2f, %.2f, %.2f) = %.1f m/s into the opening, "
+            "lockout 0, type %d JumpOverLow) -> jump type now %d%s",
+            who, reinterpret_cast<void*>(walk), static_cast<double>(height), static_cast<double>(lip[1] - feet[1]),
+            static_cast<double>(climbhand::kVaultClearM),
+            static_cast<double>(outM > climbhand::kVaultNearM ? (outM - climbhand::kVaultNearM) * climbhand::kVaultPerOutM : 0.0f),
+            static_cast<double>(outM), static_cast<double>(climbhand::kVaultMinHeightM), vel[0], vel[1], vel[2],
+            static_cast<double>(climbhand::kVaultMps), kVaultJumpType, type,
+            type == kVaultJumpType ? "" : " *** (not 2 - the game did not take the vault) ***");
+    }
+    return true;
+}
+// At a window (ClimbUpSweep says kRoomVault) with the player on foot: the game's vault starts now and this returns true - the caller
+// starts no ledge grab. Inside kVaultRepeatMs after a vault at the same opening, true as well (the hands keep searching through the
+// vault: no grab may start mid-vault). False = not a window here, the check is off, or the vault could not start: the caller goes on
+// as before (the game's climb-over).
+bool WindowVaultFromFoot(uintptr_t player, const float lip[3], const float into[3], const float feet[3], ULONGLONG now,
+                         const char* who)
+{
+    if (!ClimbRoomCheck || !player || !g_vaultJump) { return false; }
+    if (g_vaultLastMs != 0 && now - g_vaultLastMs < kVaultRepeatMs &&
+        std::fabs(lip[0] - g_vaultWatch.lip[0]) + std::fabs(lip[2] - g_vaultWatch.lip[2]) < 1.5f) {
+        return true;   // this opening's vault is under way
+    }
+    climbhand::ClimbSweep sw;
+    Caster cast{ player };
+    climbhand::ClimbUpSweep(lip, into, cast, &sw);
+    if (cast.fault) { InterlockedIncrement64(&g_wFaults); return false; }
+    if (sw.room != climbhand::kRoomVault) { return false; }
+    if (Line()) {
+        char sweep[640];
+        SweepText(sw, sweep, sizeof(sweep));
+        // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] WINDOW at the hand grab - lip (%.2f, %.2f, %.2f) into (%.2f, %.2f), %.2f m over the feet: no ledge grab, the "
+            "game's own vault instead | %s", lip[0], lip[1], lip[2], into[0], into[2], static_cast<double>(lip[1] - feet[1]), sweep);
+    }
+    const char* why = "";
+    if (StartGameVault(player, lip, into, feet, who, &why)) { return true; }
+    InterlockedIncrement64(&g_wVaultRefused);
+    if (Line()) {
+        // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] WINDOW VAULT NOT started (%s): %s - the ledge grab goes on as before", who, why);
+    }
+    return false;
+}
+// Every Hook: what the game made of the press - the feet's path over the sill for kVaultWatchMs, logged once at its end.
+void VaultWatchTick(bool climbing, const float feet[3], bool haveFeet, ULONGLONG now)
+{
+    VaultWatch& w = g_vaultWatch;
+    if (!w.on) { return; }
+    if (climbing) { w.sawGrab = true; }
+    if (haveFeet) {
+        if (!(w.feet0[0] == w.feet0[0])) { for (int i = 0; i < 3; ++i) { w.feet0[i] = feet[i]; } }
+        const float up = feet[1] - w.lip[1];
+        if (up > w.maxUp) { w.maxUp = up; }
+    }
+    if (now - w.ms < kVaultWatchMs) { return; }
+    w.on = false;
+    if (!Line()) { return; }
+    const float il = std::sqrt(w.into[0] * w.into[0] + w.into[2] * w.into[2]);
+    float in = NAN, in0 = NAN;
+    if (il > 1e-3f && haveFeet && w.feet0[0] == w.feet0[0]) {
+        in = ((feet[0] - w.lip[0]) * w.into[0] + (feet[2] - w.lip[2]) * w.into[2]) / il;
+        in0 = ((w.feet0[0] - w.lip[0]) * w.into[0] + (w.feet0[2] - w.lip[2]) * w.into[2]) / il;
+    }
+    const bool through = in == in && in > 0.3f;
+    // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+    LOG("[CLIMBHAND] WINDOW VAULT result (%s, %llu ms after the start): %s | the feet %.2f -> %.2f m past the lip, highest %.2f m over "
+        "the sill top, now %.2f | a ledge grab ran: %s",
+        w.who, static_cast<unsigned long long>(now - w.ms),
+        through ? "THROUGH - the body is past the opening" : "*** NOT through - the vault did not carry the body in (see the numbers) ***",
+        static_cast<double>(in0), static_cast<double>(in), static_cast<double>(w.maxUp),
+        haveFeet ? static_cast<double>(feet[1] - w.lip[1]) : static_cast<double>(NAN), w.sawGrab ? "yes" : "no");
+}
+
 // One hand's search. climbing = the ledge grab already runs: a ledge in reach only JOINS this hand to the hold (no new start -
 // round 7: a hand holds only where a ledge is). Otherwise a ledge in reach starts the grab. Game thread, inside the start detour;
 // ServeSearches calls it for each searching hand.
@@ -1538,6 +1711,13 @@ void ServeSearch(int hand, const float pos[3], uintptr_t player, uintptr_t eg, u
     const char* whyNot = "ok";
     bool done = false;
     const bool hang = climbhand::ForceHang(ClimbAlwaysHang, L.lip[1], feet[1], ClimbHangMinM);
+    // Round 13 (tester 2026-11-30: "After the mantle ... I end up super high and my head clips through the ceiling" -> "Game's own
+    // vault"): a grab low enough for the game's own climb-over at a WINDOW starts no ledge grab - its climb-over (+D0AF40 type 3) ends
+    // standing on the sill. The game's own vault (+D4D330 type 2, JumpOverLow) starts instead.
+    if (!hang && !climbing && onFoot && WindowVaultFromFoot(player, L.lip, L.into, feet, now, "the hand grab")) {
+        g_lastWhy[hand] = 104;
+        return;
+    }
     if (!CallSetTarget(player, L)) {
         whyNot = "the set-target call faulted";
     } else {
@@ -1551,6 +1731,7 @@ void ServeSearch(int hand, const float pos[3], uintptr_t player, uintptr_t eg, u
     InterlockedIncrement64(done ? &g_wStarts : &g_wRefused);
     if (done) { PublishFound(hand, now, L.lip, L.into); }   // this hand holds the grab it started, at this ledge point
     if (done) { PayLaunchCatch(player, feet, now, "ledge grab"); }
+    if (done && !hang) { LowGrabSweep(player, eg, L.lip, L.into, now); }   // round 12: the game's own climb-over - a window / crouch?
     if (Line()) {
         // [PROBE: CLIMBHAND] gate=climb_by_hand  site=HEADSET  log-only=no
         LOG("[CLIMBHAND] GRAB %s - %s hand | lip at feet+%.2f m, %.2f m from the hand, %d rays | into wall (%.2f, %.2f) | %s | game's "
@@ -1679,9 +1860,45 @@ HeldVsGame ReadHeldVsGame(ULONGLONG now)
 // Round 4 climb_room_check: may this climb-up from a hang run (climbhand_logic.h ClimbUpRoom)? On the held ledge (else the game's own
 // ledge point). Room to crouch only arms the held crouch (g_crouchClimb; the Hook keeps it while there is no standing room over the
 // feet). who = what asked, for the log. Game thread.
+// Round 12 (tester 2026-11-30: "never the quick vault (windows) or crouching mantle"): the test is ClimbUpSweep - ClimbUpRoom plus the
+// floors beyond the lip, the opening's lintel and more stand columns. A window arms the vault (g_vault; the Hook ends the climb-up
+// over the sill and hands the body into the room).
 bool       g_crouchClimb = false;
 ULONGLONG  g_crouchClimbMs = 0;
 volatile LONG64 g_wRoomRefused = 0, g_wRoomCrouch = 0, g_wRoomOk = 0;
+static void FmtM(char* buf, size_t n, float v, const char* none)
+{
+    if (v >= 99.0f) { snprintf(buf, n, "%s", none); }
+    else { snprintf(buf, n, "%.2f", static_cast<double>(v)); }
+}
+// The sweep's part of a CLIMB-UP ROOM / CLIMB-OVER ROOM line (round 12).
+static void SweepText(const climbhand::ClimbSweep& sw, char* out, size_t n)
+{
+    char d0[16], d1[16], d2[16], lin[16], land[16], edge[16];
+    FmtM(d0, sizeof(d0), sw.drop[0], "none");
+    FmtM(d1, sizeof(d1), sw.drop[1], "none");
+    FmtM(d2, sizeof(d2), sw.drop[2], "none");
+    FmtM(lin, sizeof(lin), sw.lintelY, "none");
+    FmtM(land, sizeof(land), sw.landHitY, "none");
+    FmtM(edge, sizeof(edge), sw.edgeHitY, "none");
+    const bool windowTested = sw.base != climbhand::kRoomNone;
+    char win[160];
+    if (!windowTested) { snprintf(win, sizeof(win), "not tested (refused)"); }
+    else if (!sw.window) { snprintf(win, sizeof(win), "no"); }
+    else if (sw.room == climbhand::kRoomVault) { snprintf(win, sizeof(win), "yes, the room's floor has room to crouch"); }
+    else { snprintf(win, sizeof(win), "yes, but NO room to crouch on the room's floor (its lowest thing %s m over that floor)", land); }
+    snprintf(out, n, "the floor %.2f / %.2f / %.2f m past the lip: %s / %s / %s m below the top (none = not within %.1f m) | the "
+             "lowest thing over the opening (%.2f / %.2f m in, up to %.2f m): %s | WINDOW (the floor %.2f m in %.2f..%.2f m down + "
+             "something over the opening): %s | stand columns %.2f / %.2f m in, where the top is level: %s (lowest hit %s)",
+             static_cast<double>(climbhand::kSweepD[0]), static_cast<double>(climbhand::kSweepD[1]),
+             static_cast<double>(climbhand::kSweepD[2]), d0, d1, d2, static_cast<double>(climbhand::kFloorProbeM),
+             static_cast<double>(climbhand::kLintelD[0]), static_cast<double>(climbhand::kLintelD[1]),
+             static_cast<double>(climbhand::kLintelMaxM), windowTested ? lin : "not tested",
+             static_cast<double>(climbhand::kSweepD[climbhand::kSweepN - 1]), static_cast<double>(climbhand::kVaultDropM),
+             static_cast<double>(climbhand::kVaultMaxDropM), win,
+             static_cast<double>(climbhand::kSweepD[0]), static_cast<double>(climbhand::kSweepD[climbhand::kSweepN - 1]),
+             sw.edgeTested ? "tested" : "not tested", edge);
+}
 bool ClimbUpRoomOk(uintptr_t player, ULONGLONG now, const char* who)
 {
     if (!ClimbRoomCheck || !player) { return true; }
@@ -1698,10 +1915,8 @@ bool ClimbUpRoomOk(uintptr_t player, ULONGLONG now, const char* who)
     static float s_cLip[3] = { NAN, NAN, NAN };
     static float s_cDir[2] = { NAN, NAN };
     static ULONGLONG s_cMs = 0;
-    static int s_cRoom = climbhand::kRoomStand;
-    static float s_cHit = 99.0f, s_cPass = 99.0f, s_cFloor = 99.0f;
-    int room;
-    float hitY = 99.0f, passH = 99.0f, floorDrop = 99.0f;
+    static climbhand::ClimbSweep s_cSw;
+    climbhand::ClimbSweep sw;
     bool fresh = false;
     const float dl = std::fabs(lip[0] - s_cLip[0]) + std::fabs(lip[1] - s_cLip[1]) + std::fabs(lip[2] - s_cLip[2]);
     const float intoLen = std::sqrt(into[0] * into[0] + into[2] * into[2]);
@@ -1709,25 +1924,32 @@ bool ClimbUpRoomOk(uintptr_t player, ULONGLONG now, const char* who)
     const float dirZ = intoLen > 1e-4f ? into[2] / intoLen : 0.0f;
     const float dd = std::fabs(dirX - s_cDir[0]) + std::fabs(dirZ - s_cDir[1]);
     if (now - s_cMs <= 300 && dl < 0.05f && dd < 0.05f) {
-        room = s_cRoom;
-        hitY = s_cHit;
-        passH = s_cPass;
-        floorDrop = s_cFloor;
+        sw = s_cSw;
     } else {
         Caster cast{ player };
-        room = climbhand::ClimbUpRoom(lip, into, cast, &hitY, &passH);
-        floorDrop = climbhand::SpotFloorDrop(lip, into, cast);   // round 7: log only
+        climbhand::ClimbUpSweep(lip, into, cast, &sw);
         if (cast.fault) { InterlockedIncrement64(&g_wFaults); return true; }
         for (int i = 0; i < 3; ++i) { s_cLip[i] = lip[i]; }
         s_cDir[0] = dirX; s_cDir[1] = dirZ;
-        s_cMs = now; s_cRoom = room; s_cHit = hitY; s_cPass = passH; s_cFloor = floorDrop;
+        s_cMs = now; s_cSw = sw;
         fresh = true;
     }
+    const int room = sw.room;
     if (room == climbhand::kRoomCrouch) {
         g_crouchClimb = true;
         g_crouchClimbMs = now;
         PhysCrouchForceUntil(now + 1000);
         InterlockedIncrement64(&g_wRoomCrouch);
+    }
+    // round 12 / 13: the climb-up that follows this ask is cut at the sill and the game's own vault starts (the Hook). Without the
+    // vault call site it is the old climb-up (as before round 12).
+    if (room == climbhand::kRoomVault && g_vaultJump) {
+        g_vault.on = true;
+        g_vault.fromGrab = false;
+        g_vault.seen8 = false;
+        g_vault.eg = g_egPtr;
+        for (int i = 0; i < 3; ++i) { g_vault.lip[i] = lip[i]; g_vault.into[i] = into[i]; }
+        g_vault.ms = now;
     }
     if (room != climbhand::kRoomNone) { InterlockedIncrement64(&g_wRoomOk); }
     else { InterlockedIncrement64(&g_wRoomRefused); }
@@ -1735,26 +1957,31 @@ bool ClimbUpRoomOk(uintptr_t player, ULONGLONG now, const char* who)
     static int s_saidRoom = -1;
     // round 7: every fresh test is logged (a stand too - a climb-up that still goes through a window must show what was measured);
     // the same verdict at most once a second
+    const float passH = sw.passH, hitY = sw.hitY;
     const bool wayShut = passH <= climbhand::kPassH[climbhand::kPassCrouchN - 1];   // the spot itself was then not tested
     if (fresh && (room != s_saidRoom || now - s_saidMs > 1000) && Line()) {
         s_saidMs = now;
         s_saidRoom = room;
-        char spot[64], floorS[64], way[48];
+        char spot[64], way[48], sweep[640];
         if (passH >= 99.0f) { snprintf(way, sizeof(way), "clear"); }
         else { snprintf(way, sizeof(way), "blocked at %.2f m", static_cast<double>(passH)); }
         if (wayShut) { snprintf(spot, sizeof(spot), "not tested (the way in is shut)"); }
         else if (hitY >= 99.0f) { snprintf(spot, sizeof(spot), "none"); }
         else { snprintf(spot, sizeof(spot), "at %.2f m", static_cast<double>(hitY)); }
-        if (floorDrop >= 99.0f) { snprintf(floorS, sizeof(floorS), "none within %.1f m", static_cast<double>(climbhand::kFloorProbeM)); }
-        else { snprintf(floorS, sizeof(floorS), "%.2f m below the top", static_cast<double>(floorDrop)); }
+        SweepText(sw, sweep, sizeof(sweep));
         // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
         LOG("[CLIMBHAND] CLIMB-UP ROOM (%s) - the spot %.2f m past the lip (%.2f, %.2f, %.2f): %s | the way in (from %.2f m outside the "
             "lip, at %.2f / %.2f / %.2f / %.2f m over the top; at the first two also a row across +-%.2f m, a ray every %.0f cm, from "
             "%.2f m outside, for window bars): %s | the lowest thing over the spot: %s (stand needs %.2f, crouch "
-            "%.2f, from %.2f up - lower debris ignored) | the floor under the spot (log only): %s",
+            "%.2f, from %.2f up - lower debris ignored) | %s",
             who, static_cast<double>(climbhand::kRoomSpotInM), lip[0], lip[1], lip[2],
             room == climbhand::kRoomStand ? "room to STAND - the climb-up runs"
-            : room == climbhand::kRoomCrouch ? "room to CROUCH only - the climb-up runs and the crouch is held until there is room to stand"
+            : room == climbhand::kRoomVault ? "a WINDOW (a thin sill, something over the opening, a floor beyond with room) - the "
+                                              "climb-up runs and ends as a VAULT into the room once the body is over the sill"
+            : room == climbhand::kRoomCrouch ? (sw.base == climbhand::kRoomCrouch
+                  ? "room to CROUCH only - the climb-up runs and the crouch is held until there is room to stand"
+                  : "room to CROUCH only (the sweep: a low ceiling nearer the edge or deeper in) - the climb-up runs and the crouch is "
+                    "held until there is room to stand")
             : wayShut ? "the WAY IN is BLOCKED (a window / wall between the lip and the spot) - the climb-up is REFUSED, the hang stays"
                       : "NO ROOM (not even crouched) - the climb-up is REFUSED, the hang stays",
             static_cast<double>(climbhand::kPassFrontM), static_cast<double>(climbhand::kPassH[0]),
@@ -1762,9 +1989,50 @@ bool ClimbUpRoomOk(uintptr_t player, ULONGLONG now, const char* who)
             static_cast<double>(climbhand::kPassH[3]), static_cast<double>(climbhand::kPassSideM),
             static_cast<double>(100.0f * 0.5f * climbhand::kPassBarStepM), static_cast<double>(climbhand::kPassBarFrontM),
             way, spot, static_cast<double>(climbhand::kStandRoomM), static_cast<double>(climbhand::kCrouchRoomM),
-            static_cast<double>(climbhand::kRoomFromM), floorS);
+            static_cast<double>(climbhand::kRoomFromM), sweep);
     }
     return room != climbhand::kRoomNone;
+}
+
+// Round 12 (tester 2026-11-30): a hand grab low enough for the game's own climb-over (below climb_hang_min_m: its short climb, 0 > 8)
+// was never tested at all - a chest-high window sill always climbed up to stand on it. The same sweep runs once at the grab: a window
+// arms the vault, room to crouch only arms the held crouch (both start with that grab's climb-over, 8, and lapse if it hangs instead).
+// No room is only logged: the game's own climb-over is not refused (as before). Game thread.
+void LowGrabSweep(uintptr_t player, uintptr_t eg, const float lip[3], const float into[3], ULONGLONG now)
+{
+    if (!ClimbRoomCheck || !player || !eg) { return; }
+    climbhand::ClimbSweep sw;
+    Caster cast{ player };
+    climbhand::ClimbUpSweep(lip, into, cast, &sw);
+    if (cast.fault) { InterlockedIncrement64(&g_wFaults); return; }
+    const int room = sw.room;
+    if (room == climbhand::kRoomVault && g_vaultJump) {   // round 13: only when the vault from the foot did not start (logged there)
+        g_vault.on = true;
+        g_vault.fromGrab = true;
+        g_vault.seen8 = false;
+        g_vault.eg = eg;
+        for (int i = 0; i < 3; ++i) { g_vault.lip[i] = lip[i]; g_vault.into[i] = into[i]; }
+        g_vault.ms = now;
+    } else if (room == climbhand::kRoomCrouch) {
+        g_lowCrouchEg = eg;
+        g_lowCrouchMs = now;
+    }
+    if (Line()) {
+        char sweep[640], way[48];
+        if (sw.passH >= 99.0f) { snprintf(way, sizeof(way), "clear"); }
+        else { snprintf(way, sizeof(way), "blocked at %.2f m", static_cast<double>(sw.passH)); }
+        SweepText(sw, sweep, sizeof(sweep));
+        // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+        LOG("[CLIMBHAND] CLIMB-OVER ROOM (the hand grab, the game's own climb-over) - lip (%.2f, %.2f, %.2f): %s | the way in: %s | %s",
+            lip[0], lip[1], lip[2],
+            room == climbhand::kRoomVault ? "a WINDOW - if the game climbs over, it ends as a VAULT into the room once the body is "
+                                            "over the sill"
+            : room == climbhand::kRoomCrouch ? "room to CROUCH only - if the game climbs over, the crouch is held until there is room "
+                                               "to stand"
+            : room == climbhand::kRoomStand ? "room to STAND - the game's climb-over as it is"
+                                            : "NO ROOM - logged only: the game's own climb-over is not refused",
+            way, sweep);
+    }
 }
 
 // Every Hook: the crouch held after a crouched climb-up - renewed while the climb runs, then while the spot over the feet has no
@@ -1902,6 +2170,7 @@ void __fastcall Hook(uintptr_t player)
     // Round 7: the hands search whether or not a climb runs - a start when none does, a join (the hand holds too) when one does.
     ServeSearches(player, eg, hook, onFoot, feet, haveFeet);
     CrouchClimbTick(player, act != 0, onFoot, feet, haveFeet, now);   // round 4: the crouch held after a crouched climb-up
+    VaultWatchTick(act != 0, feet, haveFeet, now);                    // round 13: what the game made of a window vault's jump press
 
     if (!act) { g_climbUpAsked = false; g_wantClimbUp = false; }
     // P5: the pole hang is over once the grab is no longer active (after the start's own update or two)
@@ -2013,11 +2282,72 @@ void __fastcall Hook(uintptr_t player)
     // Round 18 (climb_fast_climb_up, climbhand_logic.h FastClimbUpDone): the game's climb-up from a hang ends once the body stands on
     // the top past the lip - the game's own set-state 10, whose first update leaves the climb (+BB2390). Its exit hands the walk the
     // climb-up's velocity (still rising there), so the post path below then sets the body still (no hop).
+    // Round 12 (tester 2026-11-30, climbhand_logic.h ClimbUpSweep): an armed window vault lapses when its grab is gone, the game hung
+    // from the sill instead of climbing over, its climb-up ended before the body was over the sill, or it never came.
+    if (g_vault.on) {
+        const char* lapse = nullptr;
+        if (eg != g_vault.eg) { lapse = "another ledge grab took over"; }
+        else if (g_vault.seen8 && !(act && state == 8)) { lapse = "the climb-up ended before the feet came up to the sill"; }
+        else if (g_vault.fromGrab && act && climbhand::IsHoldState(state)) { lapse = "the game hung from the sill instead of climbing over"; }
+        else if (now - g_vault.ms > climbhand::kVaultArmMs) { lapse = "no climb-up over the sill came in time"; }
+        if (lapse) {
+            g_vault.on = false;
+            if (Line()) {
+                // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+                LOG("[CLIMBHAND] WINDOW VAULT not done - %s (armed %llu ms ago by %s; the ledge grab state %d)", lapse,
+                    static_cast<unsigned long long>(now - g_vault.ms), g_vault.fromGrab ? "the hand grab" : "the climb-up from the hang",
+                    act ? state : -1);
+            }
+        }
+    }
+    if (g_lowCrouchEg != 0 && (g_lowCrouchEg != eg || now - g_lowCrouchMs > climbhand::kVaultArmMs ||
+                               (act && climbhand::IsHoldState(state)))) {
+        g_lowCrouchEg = 0;   // the climb-over it was for never came (a hang instead: the stick's climb-up tests again)
+    }
     if (act && state == 8) {
         if (g_fastUpStartMs == 0) { g_fastUpStartMs = now; }
+        if (g_lowCrouchEg != 0 && g_lowCrouchEg == eg) {   // round 12: a low grab's climb-over into room to crouch only
+            g_lowCrouchEg = 0;
+            g_crouchClimb = true;
+            g_crouchClimbMs = now;
+            PhysCrouchForceUntil(now + 1000);
+            if (Line()) {
+                // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+                LOG("[CLIMBHAND] CLIMB-OVER CROUCHED - the game's climb-over from the hand grab started: the crouch is held until "
+                    "there is room to stand over the feet");
+            }
+        }
+        bool vaultCut = false;   // (this update's set-state 10 was the vault's: the quick climb-up below must not redo it as still)
+        // Round 13 (tester 2026-11-30: "It should also do it when using the stick up or lowering the hands to mantle"): the window
+        // vault from a hang - the game's climb-up lifts the body until the feet are kVaultCutBelowM under the sill's top, ends there
+        // (set-state 10, before it stands the body on the sill) and the game's own vault starts once the walk has the body back.
+        if (g_vault.on && g_vault.eg == eg) {
+            g_vault.seen8 = true;
+            if (haveFeet && climbhand::VaultCutDue(state, feet, g_vault.lip)) {
+                const bool done = CallSetState(eg, 10);
+                int after = -1;
+                RdI(eg + kEgStateOff, &after);
+                if (done) {
+                    vaultCut = true;
+                    g_vaultPending.on = true;
+                    g_vaultPending.ms = now;
+                    g_vaultPending.who = g_vault.fromGrab ? "the climb-over from the hand grab" : "the climb-up from the hang";
+                    for (int i = 0; i < 3; ++i) { g_vaultPending.lip[i] = g_vault.lip[i]; g_vaultPending.into[i] = g_vault.into[i]; }
+                }
+                g_vault.on = false;
+                if (Line()) {
+                    // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+                    LOG("[CLIMBHAND] WINDOW: the climb-up CUT %llu ms in (%s) - the feet %.1f cm under the sill's top (cut at %.0f) - "
+                        "set-state 10 %s (state now %d)%s", static_cast<unsigned long long>(now - g_fastUpStartMs),
+                        g_vault.fromGrab ? "the climb-over from the hand grab" : "from the hang", 100.0f * (g_vault.lip[1] - feet[1]),
+                        100.0f * climbhand::kVaultCutBelowM, done ? "called" : "FAULTED", after,
+                        done ? "; the game's own vault starts once the walk has the body back" : " - no vault, the climb-up goes on");
+                }
+            }
+        }
         float mid[3] = { NAN, NAN, NAN }, dir[3] = {};
-        if (ClimbFastClimbUp && g_ol.climbing && haveFeet && RdF3(player + kHookMid, mid) && RdF3(player + kHookDir, dir) &&
-            climbhand::FastClimbUpDone(true, true, state, feet, mid, dir)) {
+        if (ClimbFastClimbUp && g_ol.climbing && !g_vault.on && !vaultCut && haveFeet && RdF3(player + kHookMid, mid) &&
+            RdF3(player + kHookDir, dir) && climbhand::FastClimbUpDone(true, true, state, feet, mid, dir)) {
             const bool done = CallSetState(eg, 10);
             int after = -1;
             RdI(eg + kEgStateOff, &after);
@@ -2027,6 +2357,7 @@ void __fastcall Hook(uintptr_t player)
                 g_postLeft = 3;
                 g_postUntil = now + 700;
                 g_postStill = true;
+                g_postVault = false;
             }
             if (g_fastUpLines < 40 && Line()) {
                 ++g_fastUpLines;
@@ -2042,6 +2373,29 @@ void __fastcall Hook(uintptr_t player)
     } else {
         g_fastUpStartMs = 0;
     }
+    // Round 13: the vault after a cut climb-up - once the ledge grab has let the body go (the walk has it again), within kVaultStartMs.
+    if (g_vaultPending.on) {
+        const char* why = nullptr;
+        if (now - g_vaultPending.ms > climbhand::kVaultStartMs) {
+            why = "the ledge grab still held the body when the wait ran out";
+        } else if (!act) {
+            if (!haveFeet) {
+                why = "the body's position did not read";
+            } else if (!StartGameVault(player, g_vaultPending.lip, g_vaultPending.into, feet, g_vaultPending.who, &why)) {
+                InterlockedIncrement64(&g_wVaultRefused);
+            } else {
+                why = "";
+            }
+        }
+        if (why) {
+            g_vaultPending.on = false;
+            if (why[0] && Line()) {
+                // [PROBE: CLIMBHAND] gate=climb_room_check  site=HEADSET  log-only=no
+                LOG("[CLIMBHAND] WINDOW VAULT NOT started after the cut climb-up (%s, %llu ms after the cut): %s",
+                    g_vaultPending.who, static_cast<unsigned long long>(now - g_vaultPending.ms), why);
+            }
+        }
+    }
     // After a launch's drop: once the ledge grab has handed back to the walk body, give it the launch velocity (its rise - the walk's
     // own update then overwrites the horizontal with its wanted vector, which the carry fills). A few updates in a row, as the
     // controller switch may reset the body once.
@@ -2050,11 +2404,13 @@ void __fastcall Hook(uintptr_t player)
             if (Line()) {
                 // [PROBE: CLIMBHAND] gate=climb_launch_min_mps  site=HEADSET  log-only=no
                 LOG("[CLIMBHAND] %s: %d of 3 call(s) made before the time ran out",
-                    g_postStill ? "setting the body still after the cut-short climb-up" : "launch velocity after the drop",
+                    g_postStill ? "setting the body still after the cut-short climb-up"
+                    : g_postVault ? "the window vault's velocity after the cut-short climb-up" : "launch velocity after the drop",
                     3 - g_postLeft);
             }
             g_postOn = false;
             g_postStill = false;
+            g_postVault = false;
         } else if (!act && g_postLeft > 0) {
             const char* why = "";
             const bool ok = ApplyBodyVel(player, g_postVel, &why);
@@ -2074,11 +2430,13 @@ void __fastcall Hook(uintptr_t player)
             } else if (Line()) {
                 // [PROBE: CLIMBHAND] gate=climb_launch_min_mps  site=HEADSET  log-only=no
                 LOG("[CLIMBHAND] %s NOT applied: %s",
-                    g_postStill ? "setting the body still after the cut-short climb-up" : "launch velocity after the drop", why);
+                    g_postStill ? "setting the body still after the cut-short climb-up"
+                    : g_postVault ? "the window vault's velocity after the cut-short climb-up" : "launch velocity after the drop", why);
             }
         } else if (g_postLeft == 0) {
             g_postOn = false;   // (the carry's line measures what the body did)
             g_postStill = false;
+            g_postVault = false;
         }
     }
 
@@ -2512,6 +2870,16 @@ void ClimbHandTick()
     const bool groupOk = BytesMatch(setGroup, kSetGroupBytes, sizeof(kSetGroupBytes));
     const bool stateOk = BytesMatch(setState, kSetStateBytes, sizeof(kSetStateBytes));
     const bool targetOk = BytesMatch(setTarget, kSetTargetBytes, sizeof(kSetTargetBytes));
+    {   // round 13: the game's own vault start (+D4D330 type 2). Optional: unmatched = no window vault (windows climb up as before).
+        const uintptr_t vj = g_gd + DLVR_CH_GD(kVaultJumpRva);
+        const bool vjOk = BytesMatch(vj, kVaultJumpBytes, sizeof(kVaultJumpBytes));
+        g_vaultJump = vjOk ? reinterpret_cast<VaultJumpFn>(vj) : nullptr;
+        // [PROBE: CLIMBHAND] gate=climb_room_check (install)  site=FLAT  log-only=no
+        LOG("[CLIMBHAND] the walk controller's jump start gamedll+%llX %s", static_cast<unsigned long long>(kVaultJumpRva),
+            vjOk ? "bytes OK - a window (climb_room_check) starts the game's own vault (JumpOverLow) from a grab, the stick or the "
+                   "hands' pull"
+                 : "*** bytes do NOT match - no window vault: windows climb up as before ***");
+    }
     {   // P4 round 14: the grab's own hang-point refresh, called after a re-target. Optional: unmatched = re-targets leave it stale.
         const uintptr_t hangPoint = g_gd + DLVR_CH_GD(kHangPointRva);
         const bool hpOk = BytesMatch(hangPoint, kHangPointBytes, sizeof(kHangPointBytes));
@@ -3044,6 +3412,8 @@ bool ClimbHandViewCorrection(const float eyeW[3], const float originW[3], float 
 // kTraceLaunches launches and kTraceAirs air carries are traced call by call (CARRY TRACE: the walk's flags, the feet's vertical
 // against the launch's ballistic one, the horizontal handed and measured) - run 15 needed exactly that to see where the rise went.
 // A launch's vertical speed (g_vertSet) is cleared when its carry ends.
+// What the carry under way is, for its log lines (round 12: a window vault's hand-over is carried like a launch's).
+static const char* CarryName() { return g_carryAir ? "AIR" : (g_carryVault ? "VAULT" : "LAUNCH"); }
 static void CarryEnded()
 {
     if (!g_vertSet) { return; }
@@ -3080,7 +3450,7 @@ static bool CarryOverride(uintptr_t player, const float in[3], float out[3], uin
         // [PROBE: CLIMBHAND] gate=climb_air_momentum  site=HEADSET  log-only=yes
         LOG("[CLIMBHAND] CARRY TRACE %s t+%llu | walk flags 0x%04X (air %d) | feet vy %.2f (ballistic %.2f) | horizontal handed "
             "(%.2f, %.2f) measured (%.2f, %.2f) stick (%.2f, %.2f) | air push %.1f %% of the gap per update (climb_air_control_pct; "
-            "the game's own %.2f %%, the walk's own factor^3 reads %.4f, unused) | %s", g_carryAir ? "AIR" : "LAUNCH",
+            "the game's own %.2f %%, the walk's own factor^3 reads %.4f, unused) | %s", CarryName(),
             static_cast<unsigned long long>(now - t0), WalkFlags(wi), air, mv[1], ball, out[0], out[2], mv[0], mv[2], in[0], in[2],
             100.0f * airK, 100.0f * climbhand::kGameAirK, liveK,
             end == climbhand::kCeNone ? "carrying" : (end == climbhand::kCeLanded ? "LANDED" : "timed out"));
@@ -3094,9 +3464,9 @@ static bool CarryOverride(uintptr_t player, const float in[3], float out[3], uin
         if (s > 0.02f && Line()) {
             const float mx = (feet[0] - g_carryFeet0[0]) / s, mz = (feet[2] - g_carryFeet0[2]) / s;
             // [PROBE: CLIMBHAND] gate=climb_launch_min_mps  site=HEADSET  log-only=no
-            LOG("[CLIMBHAND] LAUNCH CARRY - horizontal: launched (%.2f, %.2f) |%.2f| m/s, the feet moved (%.2f, %.2f) |%.2f| m/s over "
-                "%.0f ms; vertical %.2f m/s at the launch, the feet %.2f m/s (horizontal near the launch's = the carry works)",
-                g_carry.v[0], g_carry.v[2], std::sqrt(g_carry.v[0] * g_carry.v[0] + g_carry.v[2] * g_carry.v[2]), mx, mz,
+            LOG("[CLIMBHAND] %s CARRY - horizontal: handed (%.2f, %.2f) |%.2f| m/s, the feet moved (%.2f, %.2f) |%.2f| m/s over "
+                "%.0f ms; vertical %.2f m/s at the hand-over, the feet %.2f m/s (horizontal near the handed one = the carry works)",
+                CarryName(), g_carry.v[0], g_carry.v[2], std::sqrt(g_carry.v[0] * g_carry.v[0] + g_carry.v[2] * g_carry.v[2]), mx, mz,
                 std::sqrt(mx * mx + mz * mz), s * 1000.0f, g_carry.v[1], (feet[1] - g_carryFeet0[1]) / s);
         }
     }
@@ -3113,7 +3483,7 @@ static bool CarryOverride(uintptr_t player, const float in[3], float out[3], uin
             // [PROBE: CLIMBHAND] gate=climb_air_momentum  site=HEADSET  log-only=no
             LOG("[CLIMBHAND] %s CARRY ended - %s after %llu ms | feet (%.2f, %.2f, %.2f) | horizontal momentum then %.2f m/s "
                 "(at the start %.2f; less = walls / drag%s) | surfaces (round 8): slowed by climb_air_surface_drag %.1f on %d call(s)",
-                g_carryAir ? "AIR" : "LAUNCH",
+                CarryName(),
                 end == climbhand::kCeLanded ? (g_carry.sawAir ? "LANDED (the walk says it is down; the stick has the speed again)"
                                                               : "LANDED (seen from the feet; the stick has the speed again)")
                 : end == climbhand::kCeRamp ? rampWhy
@@ -3640,7 +4010,7 @@ bool ClimbHandWalkOverride(uintptr_t player, const float in[3], float out[3], bo
             if (ZipWalk(player, in, out)) { return true; }   // P6 round 3: the hands on a zipline's cable
             if (g_carry.on && Line()) {
                 // [PROBE: CLIMBHAND] gate=climb_air_momentum  site=HEADSET  log-only=no
-                LOG("[CLIMBHAND] %s CARRY ended - another controller took the player %llu ms in", g_carryAir ? "AIR" : "LAUNCH",
+                LOG("[CLIMBHAND] %s CARRY ended - another controller took the player %llu ms in", CarryName(),
                     static_cast<unsigned long long>(GetTickCount64() - g_carry.t0));
             }
             if (g_carry.on) { CarryEnded(); }
@@ -3670,6 +4040,7 @@ bool ClimbHandWalkOverride(uintptr_t player, const float in[3], float out[3], bo
             const ULONGLONG now = GetTickCount64();
             climbhand::StartCarry(g_carry, v, now, 0);   // the walk already holds the body: no arming wait
             g_carryAir = true;
+            g_carryVault = false;
             g_carryFeet0Ms = 0;
             g_carrySaid = true;   // (the measured line is a launch's)
             g_motionQpc = q;
@@ -3697,7 +4068,7 @@ bool ClimbHandWalkOverride(uintptr_t player, const float in[3], float out[3], bo
     climbhand::FeetVelReset(g_fv);
     if (g_carry.on && Line()) {
         // [PROBE: CLIMBHAND] gate=climb_air_momentum  site=HEADSET  log-only=no
-        LOG("[CLIMBHAND] %s CARRY ended - a ledge grab started (state %d) %llu ms in", g_carryAir ? "AIR" : "LAUNCH", state,
+        LOG("[CLIMBHAND] %s CARRY ended - a ledge grab started (state %d) %llu ms in", CarryName(), state,
             static_cast<unsigned long long>(GetTickCount64() - g_carry.t0));
     }
     if (g_carry.on) { CarryEnded(); }

@@ -14,6 +14,7 @@
 #include "../common/log.h"
 #include "aimhook.h"      // FireAimFromBarrel - gates PublishBarrelBore
 #include "animhold_logic.h"   // animhold::IdentityChanged - ANIMHOLD re-observes on a new map / pose state / matrix array (2026-11-29)
+#include "bodyhold_logic.h"   // bodyhold::RecordFaults / RootRefCheck / ShouldWriteStanding - the climb body hold's records (2026-11-30)
 #include "armfit.h"       // ArmFitWanted / ArmFitNote - the arm calibration (SPEC-ARM-FIT stage 1)
 #include "calibraw_logic.h"   // kRestAuthored - HandPostForSide's main-menu rest (trace 20261116_1126)
 #include "bodygrab.h"     // BodyGrabTick - grab bodies by hand, driven from HookTail (plan 2026-10-23-body-grab Task 3)
@@ -27973,6 +27974,7 @@ struct AnimHoldSlot {
     unsigned  flagsBefore = 0;      // the dword as we found it
     bool      cleared     = false;  // WE cleared bit 9 and must put it back
     float     q0[4]       = {};     // the held quaternion, read on the arming tick
+    float     rec0[12]    = {};     // the whole record as held (after a standing write) - what a heal puts back (2026-11-30)
     float     driftNow    = 0.0f;   // degrees, this tick
     float     driftMax    = 0.0f;   // degrees, since arming
     LONG64    rewrites    = 0;      // ticks on which bit 9 was found SET again after we cleared it
@@ -28053,6 +28055,38 @@ bool      g_ahThrSaidWait = false, g_ahThrSaidReady = false;
 LONG64    g_ahThrArms = 0, g_ahThrReleases = 0;
 ULONGLONG g_ahThrLastCheck = 0;
 
+// ---- the climb hold's STANDING references (tester 2026-11-30: "body poses after mantles are often bugged, especially after playing for
+// a long time"; bodyhold_logic.h). The climb arm froze "the pose it has now" - 17 of 112 grabs in the run armed < 1.5 s after the previous
+// hold let go (hold #55, 02:45:26.571: 0.14 s after CLIMB-UP #23), so the climb-up's / jump's bent spine was held through the next hang
+// and climb-up. Each held slot's pose-state record is latched here while the player STANDS STILL (bip01 at the standing record, every
+// slot record unchanged for 10 ticks, no hold of ours on any of them), per map; the climb arm writes it into a record that is more than
+// bodyhold::kWriteStandingDeg off it. Keyed by map + entry + element: a moved map, a rebuilt entry or another outfit's element numbers
+// never reuse it. COST: nothing unless standing still at the standing root; then 12 guarded 48-byte reads per AnimHoldTick call.
+float     g_stdRef[kAhThrCount][12] = {};
+float     g_stdPrev[kAhThrCount][12] = {};
+bool      g_stdHave[kAhThrCount] = {};
+int       g_stdEntry[kAhThrCount] = {};
+int       g_stdElem[kAhThrCount] = {};
+uintptr_t g_stdMap = 0;          // the map g_stdEntry / g_stdRef belong to (0 = nothing resolved)
+int       g_stdStill = 0;        // ticks in a row with every slot record unchanged while standing
+LONG64    g_stdLatches = 0, g_stdBadRecords = 0;
+LONG64    g_ahHeals = 0;         // held records put back by the 1 Hz check (run total)
+
+// A pose-state record write (layout: t 0..2, q 4..7, s 8..10 - INV-283 / INV-657): always q, t / s only when asked. Floats 3 and 11 are
+// never touched.
+bool AhRecWrite(uintptr_t at, const float* k12, bool withT, bool withS)
+{
+    __try {
+        volatile float* p = reinterpret_cast<volatile float*>(at);
+        if (withT) { p[0] = k12[0]; p[1] = k12[1]; p[2] = k12[2]; }
+        p[4] = k12[4]; p[5] = k12[5]; p[6] = k12[6]; p[7] = k12[7];
+        if (withS) { p[8] = k12[8]; p[9] = k12[9]; p[10] = k12[10]; }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 // Is a throwable out? 1 = yes, 0 = no, -1 = unreadable. ctrl = [player+0xC28] (INV-563), player = route 2 (SwPlayerObjNow,
 // INV-570 - equal to route 1 in every run that compared them). [ctrl+0x74] is QuickThrow's restore-owed byte (INV-573: set
 // BEFORE the hand change, so before the throw clip); +16 is the controller's active byte. Dword reads, low byte taken.
@@ -28112,12 +28146,16 @@ void AhThrRelease(uintptr_t pE, const char* why)
         reinterpret_cast<void*>(mapNow));
 }
 
-void AhThrArm(uintptr_t map, uintptr_t trs, int n, unsigned b74, unsigned b16)
+void AhThrArm(uintptr_t map, uintptr_t trs, int n, unsigned b74, unsigned b16, bool byClimb)
 {
     int held = 0;
     char buf[640];
     int w = 0;
     buf[0] = '\0';
+    // climb_hold_body (2026-11-30, bodyhold_logic.h): the standing write's tally for the ARMED line
+    int stdWritten = 0, stdKept = 0, stdNoRef = 0, stdFailed = 0;
+    float stdMaxOff = 0.0f;
+    const char* stdMaxName = "-";
     for (int s = 0; s < kAhThrCount; ++s) {
         AnimHoldSlot& h = g_ahThr[s];
         h = AnimHoldSlot{};
@@ -28165,11 +28203,34 @@ void AhThrArm(uintptr_t map, uintptr_t trs, int n, unsigned b74, unsigned b16)
                     unsigned before = 0;
                     if (SafeAnd32(fAt, ~mask, &before)) {
                         for (int i = 0; i < 4; ++i) { h.q0[i] = k[4 + i]; }
+                        for (int i = 0; i < 12; ++i) { h.rec0[i] = k[i]; }
                         h.flagsBefore = before;
                         h.cleared = true;
                         g_ahThrBits[s] = mask;
                         ++held;
                         res = tOnly ? "HELD T" : ((mask & kAhPosBit) ? "HELD R+T" : "HELD");
+                        // [LOADBEARING: climb_hold_body] tester 2026-11-30 ("body poses after mantles are often bugged"): a climb's hold
+                        //      freezes the STANDING pose, not whatever clip the grab met (a climb-up still blending out, the jump). Only
+                        //      the channels WE cleared are written - bit 9 always here, bit 8 when it is ours too; the engine keeps writing
+                        //      the rest. No reference latched on this map = held as found, as before.
+                        if (byClimb && (mask & kAhRotBit)) {
+                            const bool haveRef = g_stdMap == map && g_stdHave[s] && g_stdEntry[s] == h.entry && g_stdElem[s] == h.elem;
+                            float off = 0.0f;
+                            if (!haveRef) {
+                                ++stdNoRef;
+                            } else if (!bodyhold::ShouldWriteStanding(true, g_stdRef[s], k, &off)) {
+                                ++stdKept;
+                            } else if (AhRecWrite(trs + static_cast<uintptr_t>(h.entry) * 0x30, g_stdRef[s], (mask & kAhPosBit) != 0,
+                                                  false)) {
+                                ++stdWritten;
+                                for (int i = 0; i < 4; ++i) { h.q0[i] = g_stdRef[s][4 + i]; h.rec0[4 + i] = g_stdRef[s][4 + i]; }
+                                if (mask & kAhPosBit) { for (int i = 0; i < 3; ++i) { h.rec0[i] = g_stdRef[s][i]; } }
+                                if (off > stdMaxOff) { stdMaxOff = off; stdMaxName = nm; }
+                                res = (mask & kAhPosBit) ? "HELD R+T STANDING" : "HELD STANDING";
+                            } else {
+                                ++stdFailed;   // the bits stay cleared: held as found
+                            }
+                        }
                     } else {
                         res = "flags write FAULTED";
                     }
@@ -28181,11 +28242,77 @@ void AhThrArm(uintptr_t map, uintptr_t trs, int n, unsigned b74, unsigned b16)
     }
     g_ahThrHeld = held > 0;
     ++g_ahThrArms;
+    char climbBuf[320];
+    climbBuf[0] = '\0';
+    if (byClimb) {
+        _snprintf_s(climbBuf, sizeof(climbBuf), _TRUNCATE,
+                    " | CLIMB STANDING POSE (bodyhold_logic.h): written on %d slot(s) (largest arm-time offset %.1f deg, %s), already "
+                    "within %.0f deg %d, no standing reference latched on this map %d (held as found - stand still once), write "
+                    "FAULTED %d (held as found)",
+                    stdWritten, static_cast<double>(stdMaxOff), stdMaxName, static_cast<double>(bodyhold::kWriteStandingDeg), stdKept,
+                    stdNoRef, stdFailed);
+    }
     LOG("boneblend: [ANIMHOLD] THROWABLE HOLD ARMED #%lld - a throwable is out (restore-owed [ctrl+0x74] %u, active +16 %u): %d of %d "
         "body elements stop taking rotation from the animation (R+T = translation too; T = translation ONLY; the 11th, pelvis, "
-        "only with rig_throwable_hold_pelvis=%d; the 12th, l_clavicle, position only with rig_throwable_hold_lclavicle=%d):%s map %p.",
+        "only with rig_throwable_hold_pelvis=%d; the 12th, l_clavicle, position only with rig_throwable_hold_lclavicle=%d):%s map %p%s.",
         static_cast<long long>(g_ahThrArms), b74, b16, held, kAhThrCount, RigThrowableHoldPelvis ? 1 : 0,
-        RigThrowableHoldLClavicle ? 1 : 0, buf, reinterpret_cast<void*>(map));
+        RigThrowableHoldLClavicle ? 1 : 0, buf, reinterpret_cast<void*>(map), climbBuf);
+}
+
+// Once a second while held (2026-11-30, bodyhold_logic.h HealHeldRecord): a held record is frozen ONLY by its cleared write-enable bit -
+// nothing in the engine refreshes it any more, so whatever lands in it stays for the rest of the hold. Each channel WE hold (rotation;
+// translation where bit 8 is ours) is checked; a rotation that only lost its unit length is renormalised, anything else is put back to
+// the value the hold froze (rec0). Channels the engine still writes are not judged (it refreshes them every frame).
+// COST: per held slot one guarded 48-byte read; a write only on a fault.
+// [PROBE: ANIMHOLD] gate=rig_throwable_body_hold,climb_hold_body  site=HEADSET  log-only=no
+void AhThrHealHeld(uintptr_t pE)
+{
+    const uintptr_t trs = pE ? SafeReadPtr(pE + 0x1920) : 0;
+    if (!trs || trs != static_cast<uintptr_t>(g_ahTrs)) { return; }   // not the pose state the hold armed on: never written
+    for (int s = 0; s < kAhThrCount; ++s) {
+        AnimHoldSlot& h = g_ahThr[s];
+        if (!h.cleared || h.entry < 0 || !AhEntryStill(g_ahMap, h.entry, h.elem)) { continue; }
+        const unsigned bits = g_ahThrBits[s];
+        const bool ownR = (bits & kAhRotBit) != 0, ownT = (bits & kAhPosBit) != 0;
+        const uintptr_t at = trs + static_cast<uintptr_t>(h.entry) * 0x30;
+        float cur[12] = {};
+        if (!SafeReadMtx34(at, cur)) { continue; }
+        // judge only our channels: the others get neutral values (t 0, s 1) and the held rotation
+        float judge[12] = {};
+        for (int i = 0; i < 4; ++i) { judge[4 + i] = ownR ? cur[4 + i] : h.rec0[4 + i]; }
+        for (int i = 0; i < 3; ++i) { judge[i] = ownT ? cur[i] : 0.0f; judge[8 + i] = 1.0f; }
+        if (!ownR) { if (!bodyhold::QuatNormalize(judge + 4)) { judge[4] = judge[5] = judge[6] = 0.0f; judge[7] = 1.0f; } }
+        const unsigned faults = bodyhold::RecordFaults(judge);
+        const bodyhold::HealAction act = bodyhold::HealHeldRecord(judge);
+        if (act == bodyhold::kHealNone) { continue; }
+        float put[12] = {};
+        for (int i = 0; i < 12; ++i) { put[i] = cur[i]; }
+        const char* how = nullptr;
+        bool ok = false;
+        if (act == bodyhold::kHealRenormalize && ownR) {
+            ok = bodyhold::QuatNormalize(put + 4) && AhRecWrite(at, put, false, false);
+            how = "rotation renormalised";
+        } else {
+            for (int i = 0; i < 4; ++i) { put[4 + i] = h.rec0[4 + i]; }
+            for (int i = 0; i < 3; ++i) { put[i] = h.rec0[i]; }
+            const bool qOk = bodyhold::QuatNormalize(put + 4);
+            const bool tOk = bodyhold::Finite(put[0]) && bodyhold::Finite(put[1]) && bodyhold::Finite(put[2]);
+            ok = qOk && (!ownT || tOk) && AhRecWrite(at, put, ownT, false);
+            how = "the held value written back";
+        }
+        ++g_ahHeals;
+        if (g_ahHeals <= 40) {
+            // [PROBE: ANIMHOLD] gate=rig_throwable_body_hold,climb_hold_body  site=HEADSET  log-only=no
+            LOG("boneblend: [ANIMHOLD] HELD RECORD HEALED #%lld (%s hold #%lld) - %s (element %d, entry %d): %s (|q|^2 %.4f, t (%+.4f "
+                "%+.4f %+.4f)) -> %s: %s. Nothing refreshes a held record, so a fault here would have stayed for the rest of the hold.%s",
+                static_cast<long long>(g_ahHeals), g_ahThrByClimb ? "climb" : "throwable", static_cast<long long>(g_ahThrArms),
+                kP6Names[kAhThrP6[s]], h.elem, h.entry, bodyhold::RecordFaultWhat(faults),
+                static_cast<double>(cur[4] * cur[4] + cur[5] * cur[5] + cur[6] * cur[6] + cur[7] * cur[7]),
+                static_cast<double>(cur[0]), static_cast<double>(cur[1]), static_cast<double>(cur[2]), how,
+                ok ? "done" : "*** NOT WRITTEN (the held value is unusable or the write faulted) ***",
+                g_ahHeals == 40 ? " (line cap reached - further heals are counted only)" : "");
+        }
+    }
 }
 
 // Every AnimHoldTick call (the bone-blend tick, NOT the 1 Hz cadence - the hold must land before the throw clip blends in).
@@ -28241,7 +28368,7 @@ void AhThrStep(uintptr_t pE)
                 reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(trs), n);
             return;
         }
-        AhThrArm(map, trs, n, b74, b16);
+        AhThrArm(map, trs, n, b74, b16, byClimb);
     } else if (out != 1 && g_ahThrEpisode) {
         g_ahThrEpisode = false;
         AhThrRelease(pE, g_ahThrByClimb ? "the hand-climb ledge grab ended (climb_hold_body)"
@@ -28265,6 +28392,7 @@ void AhThrStep(uintptr_t pE)
                 LOG("boneblend: [ANIMHOLD] THROWABLE HOLD REWRITTEN - bit 9 was set again on %d element(s) by something other than "
                     "us while a throwable was out. Re-cleared.", rew);
             }
+            AhThrHealHeld(pE);
         }
     }
 }
@@ -28609,6 +28737,84 @@ void RootRelease(uintptr_t pE, const char* why)
 //      The hold is keyed kRtClimbKey instead of an item pointer (never a real object's address).
 constexpr uintptr_t kRtClimbKey = 1;
 
+// The climb hold's standing references (see g_stdRef): called from RootPaStep's not-held branch on every call. standing = bip01's record
+// has been static for 10 ticks AND passes bodyhold::RootRefCheck (the standing t and rotation). Latches every held slot's record once all
+// of them have stayed SETTLED (bodyhold::SlotSettled - the idle's breathing passes, a standing swing / throw does not) for
+// kSettleTicks; re-latched on every such still stand (the newest standing pose wins), never while any hold of ours has a bit cleared
+// (those records are ours, not the animation's). A record that is not a sane TRS key is never latched.
+// [PROBE: ANIMHOLD] gate=climb_hold_body  site=HEADSET  log-only=no
+void StdRefTick(uintptr_t map, uintptr_t trs, int n, bool standing)
+{
+    if (!standing || g_ahThrHeld || g_epaHeld || g_rtHeld || g_ahArmed) { g_stdStill = 0; return; }
+    const bool newMap = map != g_stdMap;
+    if (newMap) { g_stdMap = map; g_stdStill = 0; }
+    for (int s = 0; s < kAhThrCount; ++s) {
+        // (re)resolve on a new map, or when this model's element number for the slot is not the one resolved (the element map was not
+        // ready at the map change, or another outfit numbers it differently - U-50)
+        if (!newMap && g_stdElem[s] == E6(kAhThrP6[s])) { continue; }
+        g_stdHave[s] = false;
+        g_stdElem[s] = E6(kAhThrP6[s]);
+        g_stdEntry[s] = -1;
+        if (g_stdElem[s] < 0) { continue; }
+        for (int i = 0; i < n; ++i) {
+            bool ok = false;
+            const int dst = SafeRead32(map + static_cast<uintptr_t>(i) * 0x10 + 4, &ok);
+            if (ok && dst == g_stdElem[s]) { g_stdEntry[s] = i; break; }
+        }
+    }
+    bool allSettled = true;
+    int used = 0;
+    float cur[kAhThrCount][12] = {};
+    for (int s = 0; s < kAhThrCount; ++s) {
+        if (g_stdEntry[s] < 0 || g_stdElem[s] != E6(kAhThrP6[s]) || !AhEntryStill(map, g_stdEntry[s], g_stdElem[s])) { continue; }
+        const bool rOk = SafeReadMtx34(trs + static_cast<uintptr_t>(g_stdEntry[s]) * 0x30, cur[s]);
+        const unsigned rf = rOk ? bodyhold::RecordFaults(cur[s]) : bodyhold::kRecNotFinite;
+        if (rf != bodyhold::kRecOk) {
+            // a record the engine keeps for a standing player that is not a TRS key: THIS slot is not latched from this stand (its
+            // last good reference, if any, stays); the other slots go on
+            ++g_stdBadRecords;
+            if (g_stdBadRecords <= 5 || g_stdBadRecords % 1000 == 0) {
+                // [PROBE: ANIMHOLD] gate=climb_hold_body  site=HEADSET  log-only=yes
+                LOG("boneblend: [ANIMHOLD] STANDING REFERENCE REFUSED for %s (%lld times this run) - its pose record %s while standing "
+                    "(map %p, entry %d); that slot keeps its last good reference (if any).", kP6Names[kAhThrP6[s]],
+                    static_cast<long long>(g_stdBadRecords), rOk ? bodyhold::RecordFaultWhat(rf) : "did not read",
+                    reinterpret_cast<void*>(map), g_stdEntry[s]);
+            }
+            for (int i = 0; i < 12; ++i) { cur[s][i] = 0.0f; }   // never latched below (scale 0 = a fault)
+            continue;
+        }
+        ++used;
+        // g_stdPrev = the record that opened this settle window (taken when the count is 0)
+        if (g_stdStill == 0) { for (int i = 0; i < 12; ++i) { g_stdPrev[s][i] = cur[s][i]; } }
+        else if (!bodyhold::SlotSettled(cur[s], g_stdPrev[s])) { allSettled = false; }
+    }
+    g_stdStill = (allSettled && used > 0) ? g_stdStill + 1 : 0;
+    if (g_stdStill < bodyhold::kSettleTicks) { return; }
+    g_stdStill = 0;   // the next window opens on the next call: a long stand keeps re-latching, ~every 0.3 s
+    bool first = false;
+    for (int s = 0; s < kAhThrCount; ++s) {
+        if (g_stdEntry[s] < 0 || g_stdElem[s] != E6(kAhThrP6[s]) ||
+            bodyhold::RecordFaults(cur[s]) != bodyhold::kRecOk) { continue; }
+        if (!g_stdHave[s]) { first = true; }
+        for (int i = 0; i < 12; ++i) { g_stdRef[s][i] = cur[s][i]; }
+        g_stdHave[s] = true;
+    }
+    if (first) {
+        ++g_stdLatches;
+        char nb[400];
+        int w = 0;
+        nb[0] = '\0';
+        for (int s = 0; s < kAhThrCount; ++s) {
+            const int m = _snprintf_s(nb + w, sizeof(nb) - w, _TRUNCATE, " %s%s", kP6Names[kAhThrP6[s]],
+                                      g_stdHave[s] ? "" : "(not latched)");
+            if (m > 0) { w += m; }
+        }
+        LOG("boneblend: [ANIMHOLD] STANDING REFERENCE LATCHED #%lld (map %p, %d of %d slots):%s - a hand-climb ledge grab now holds THIS "
+            "pose (climb_hold_body), not the clip the grab meets. Re-taken on every still stand, never while a hold of ours is on.",
+            static_cast<long long>(g_stdLatches), reinterpret_cast<void*>(map), used, kAhThrCount, nb);
+    }
+}
+
 // Every AnimHoldTick call, right after EyePaStep.
 void RootPaStep(uintptr_t pE)
 {
@@ -28701,7 +28907,29 @@ void RootPaStep(uintptr_t pE)
         for (int i = 0; i < 12 && same; ++i) { if (k[i] - g_rtPrev[i] > 1.0e-4f || g_rtPrev[i] - k[i] > 1.0e-4f) { same = false; } }
         for (int i = 0; i < 12; ++i) { g_rtPrev[i] = k[i]; }
         g_rtStill = same ? g_rtStill + 1 : 0;
-        if (kOk && g_rtStill >= 10 && VecLen(k[0] - kRootRefT[0], k[1] - kRootRefT[1], k[2] - kRootRefT[2]) <= kRootRefTolM) {
+        // 2026-11-30 (tester: "body poses after mantles are often bugged, especially after playing for a long time"): this latch is
+        //      re-taken on EVERY still stand of the session and tested t only, so one still record with the standing t and another
+        //      rotation / scale (a turn clip frozen by a pause, a bad record) became the climb's root for every later climb - the longer
+        //      the session, the likelier. bodyhold::RootRefCheck now also wants the standing rotation (kRootRefQ +- 2 deg) and a sane
+        //      key; a refused record leaves the last good reference in place.
+        const bodyhold::RootRefVerdict rv = (kOk && g_rtStill >= 10) ? bodyhold::RootRefCheck(k, kRootRefT, kRootRefQ, kRootRefTolM)
+                                                                     : bodyhold::kRootRefOffT;
+        if (kOk && g_rtStill >= 10 && rv != bodyhold::kRootRefOk && rv != bodyhold::kRootRefOffT) {
+            static LONG64 s_rtRefRefused = 0;
+            static uintptr_t s_rtRefRefusedMap = 0;
+            ++s_rtRefRefused;
+            if (s_rtRefRefusedMap != map) {
+                s_rtRefRefusedMap = map;
+                // [PROBE: EYEPA] gate=climb_hold_body  site=HEADSET  log-only=no
+                LOG("boneblend: [EYEPA] ROOT REFERENCE REFUSED (first on map %p; %lld this run) - a still bip01 record at the standing t "
+                    "but %s: q (%+.4f %+.4f %+.4f %+.4f) = %.1f deg off the standing one, s (%+.3f %+.3f %+.3f). Not latched; the climb "
+                    "keeps the last good reference (%s).", reinterpret_cast<void*>(map), static_cast<long long>(s_rtRefRefused),
+                    bodyhold::RootRefWhat(rv), k[4], k[5], k[6], k[7], static_cast<double>(bodyhold::QuatAngleDeg(k + 4, kRootRefQ)),
+                    k[8], k[9], k[10], g_rtHaveRef && g_rtRefMap == map ? "latched earlier on this map" : "the default standing record");
+            }
+        }
+        StdRefTick(map, trs, n, rv == bodyhold::kRootRefOk);
+        if (rv == bodyhold::kRootRefOk) {
             if (!g_rtHaveRef || g_rtRefMap != map) {
                 ++g_rtLatches;
                 // [PROBE: EYEPA] gate=rig_throwable_body_hold,diag_bone_blend_probe,diag_bone_dump  site=HEADSET  log-only=no
@@ -28747,6 +28975,24 @@ void RootPaStep(uintptr_t pE)
             LOG("boneblend: [EYEPA] ROOT REFERENCE DEFAULTED for the climb (nothing latched on this map yet) - t (%+.4f %+.4f %+.4f) q "
                 "(%+.4f %+.4f %+.4f %+.4f) s 1, the record every earlier run latched standing; map %p.", kRootRefT[0], kRootRefT[1],
                 kRootRefT[2], kRootRefQ[0], kRootRefQ[1], kRootRefQ[2], kRootRefQ[3], reinterpret_cast<void*>(map));
+        }
+        // 2026-11-30 SELF-HEAL: the reference is checked again before it is written into bip01 (it is the session's memory, kept across
+        //      every climb). One that fails is replaced by the default standing record (as round 15's default), never written as it is.
+        if (climb && g_rtHaveRef && g_rtRefMap == map) {
+            const bodyhold::RootRefVerdict hv = bodyhold::RootRefCheck(g_rtRef, kRootRefT, kRootRefQ, kRootRefTolM);
+            if (hv != bodyhold::kRootRefOk) {
+                const float bad[8] = { g_rtRef[0], g_rtRef[1], g_rtRef[2], g_rtRef[4], g_rtRef[5], g_rtRef[6], g_rtRef[7], g_rtRef[8] };
+                for (int i = 0; i < 3; ++i) { g_rtRef[i] = kRootRefT[i]; }
+                for (int i = 0; i < 4; ++i) { g_rtRef[4 + i] = kRootRefQ[i]; }
+                g_rtRef[8] = g_rtRef[9] = g_rtRef[10] = 1.0f;
+                static LONG64 s_rtHeals = 0;
+                ++s_rtHeals;
+                // [PROBE: EYEPA] gate=climb_hold_body  site=HEADSET  log-only=no
+                LOG("boneblend: [EYEPA] ROOT REFERENCE HEALED #%lld - the latched reference was %s (t (%+.4f %+.4f %+.4f) q (%+.4f %+.4f "
+                    "%+.4f %+.4f) s0 %+.3f); replaced by the default standing record before this climb's hold writes it (map %p).",
+                    static_cast<long long>(s_rtHeals), bodyhold::RootRefWhat(hv), bad[0], bad[1], bad[2], bad[3], bad[4], bad[5],
+                    bad[6], bad[7], reinterpret_cast<void*>(map));
+            }
         }
         if (!g_rtHaveRef || g_rtRefMap != map) {
             res = "no standing root reference latched on this map yet (stand still once, any item but a pump-type shotgun)";
@@ -28930,6 +29176,19 @@ void AnimHoldTick(uintptr_t pE)
                 reinterpret_cast<void*>(mats), reinterpret_cast<void*>(g_ahTrs), reinterpret_cast<void*>(trs),
                 g_ahRefused ? " (REFUSED)" : g_ahProved ? " (passed)" : " (not yet decided)");
         }
+        // 2026-11-30 (tester: "body poses after mantles are often bugged, especially after playing for a long time"): the write-enable
+        //      bits live in the MAP (map + entry * 0x10 + 8). Since 1.1.2 a new pose state / matrix array on the SAME map also lands
+        //      here (an outfit change), and dropping our cleared bits "without writing" then left them cleared on a map that is still
+        //      live and still the player's: the spine / neck / head (and bip01 / eyecamera translation) stayed frozen in the held pose
+        //      until the next map move, and the next hold read "bit already clear - not ours". On the same map the bits are PUT BACK
+        //      (each entry re-checked to still map to its element, U-50); only a moved map is dropped without writing.
+        const bool sameMap = g_ahMap != 0 && (idChg & animhold::kIdMap) == 0;
+        if (sameMap && g_ahThrHeld) {
+            AhThrRelease(pE, "the job data changed on the same map (outfit change) - our bits are put back, the map is still live");
+        }
+        if (sameMap && g_ahArmed) {
+            AnimHoldRestore("the job data changed on the same map (outfit change) - our bits are put back, the map is still live");
+        }
         if (g_ahArmed) {
             LOG("boneblend: [ANIMHOLD] the job data CHANGED (%p -> %p) - %s. The old entries are "
                 "DROPPED WITHOUT WRITING (that allocation may already be freed). Re-observing.",
@@ -28937,6 +29196,7 @@ void AnimHoldTick(uintptr_t pE)
             for (int s = 0; s < kAhCount; ++s) { g_ahSlot[s] = AnimHoldSlot{}; }
             g_ahArmed = false;
         }
+        g_stdMap = 0;   // the standing references are re-resolved (and re-latched) against the new job data
         if (g_ahThrHeld) {
             LOG("boneblend: [ANIMHOLD] THROWABLE HOLD DROPPED WITHOUT WRITING - the job data changed while a throwable was out (map %p "
                 "-> %p; %s).", reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(map), animhold::IdentityWhat(idChg));

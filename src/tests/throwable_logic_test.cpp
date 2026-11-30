@@ -917,8 +917,29 @@ static void case27_unsettled_switch_times_out()
     CHECK(s.state == State::Idle);
 }
 
+// 2026-11-30 (co-op client report): the local player - route 2 whenever it reads, route 1 the fallback.
+static void case32_local_player_routes()
+{
+    const std::uintptr_t a = 0x1000, b = 0x2000;
+    CHECK(RouteAgreement(a, a) == Route::Equal);
+    CHECK(RouteAgreement(a, b) == Route::Differ);
+    CHECK(RouteAgreement(0, b) == Route::OnlyRoute2);
+    CHECK(RouteAgreement(a, 0) == Route::OnlyRoute1);
+    CHECK(RouteAgreement(0, 0) == Route::None);
+    CHECK(PickLocalPlayer(a, a) == a);   // host / single player: the same object, nothing changes
+    CHECK(PickLocalPlayer(a, b) == b);   // they differ: the game's own local-player chain (DropByActor's test) wins
+    CHECK(PickLocalPlayer(0, b) == b);   // route 1 null: route 2
+    CHECK(PickLocalPlayer(a, 0) == a);   // route 2 null: route 1, as before
+    CHECK(PickLocalPlayer(0, 0) == 0);
+    for (int r = 0; r <= static_cast<int>(Route::None); ++r) {
+        const char* n = RouteName(static_cast<Route>(r));
+        CHECK(n != nullptr && n[0] != '\0' && n[0] != '?');
+    }
+}
+
 int main()
 {
+    case32_local_player_routes();
     case1_nothing_selected();
     case2_lt_away_from_hip_is_withheld();
     case3_lt_in_hip_readies();

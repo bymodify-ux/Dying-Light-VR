@@ -1072,6 +1072,114 @@ static void climb_up_rejects_blocked_passage()
     CHECK(Near(SpotFloorDrop(lip, noDirection, floorAt(0.0f)), 99.0f, 1e-4f));
 }
 
+// Round 12 (tester 2026-11-30: "it always does the standing mantle and never the quick vault (windows) or crouching mantle"): the
+// sweep tells a window (thin sill, a lintel over it, a room's floor beyond) from a wall top and a top under a low ceiling.
+// The lip at (0, 1, 0), into +Z; a wall 0.3 m thick (z 0..0.3) whose top is the sill.
+static World WindowWorld(bool lintel, bool roomCeiling, float roomFloorY, bool pane = false)
+{
+    World w;
+    w.boxes.push_back({ { -3.0f, -1.0f, -4.0f }, { 3.0f, 0.0f, 0.0f } });          // the ground outside
+    w.boxes.push_back({ { -2.0f, 0.0f, 0.0f }, { 2.0f, 1.0f, 0.3f } });            // the wall under the sill (its top = the lip)
+    if (lintel) {
+        w.boxes.push_back({ { -2.0f, 2.2f, 0.0f }, { 2.0f, 3.5f, 0.3f } });        // over the opening: 1.2 m over the sill
+        w.boxes.push_back({ { -2.0f, 1.0f, 0.0f }, { -0.5f, 2.2f, 0.3f } });       // the jambs: an opening 1 m wide
+        w.boxes.push_back({ { 0.5f, 1.0f, 0.0f }, { 2.0f, 2.2f, 0.3f } });
+    }
+    w.boxes.push_back({ { -3.0f, roomFloorY - 0.5f, 0.3f }, { 3.0f, roomFloorY, 4.0f } });   // the room's floor
+    if (roomCeiling) { w.boxes.push_back({ { -3.0f, 2.7f, 0.3f }, { 3.0f, 3.0f, 4.0f } }); }
+    if (pane) { w.boxes.push_back({ { -0.5f, 1.0f, 0.14f }, { 0.5f, 2.2f, 0.16f } }); }   // a closed window
+    return w;
+}
+static void climb_up_sweep_window_crouch_stand()
+{
+    const float lip[3] = { 0.0f, 1.0f, 0.0f }, into[3] = { 0.0f, 0.0f, 1.0f };
+    float hy = 0.0f, ph = 0.0f;
+    ClimbSweep s;
+    // an open window, the room's floor 1 m under the sill: the old test only said crouch (the lintel at a standing height) - a vault
+    {
+        World w = WindowWorld(true, true, 0.0f);
+        CHECK(ClimbUpRoom(lip, into, w, &hy, &ph) == kRoomCrouch);
+        CHECK(ClimbUpSweep(lip, into, w, &s) == kRoomVault);
+        CHECK(s.base == kRoomCrouch && s.window);
+        CHECK(Near(s.drop[0], 0.0f, 1e-3f) && Near(s.drop[1], 1.0f, 1e-3f) && Near(s.drop[2], 1.0f, 1e-3f));
+        CHECK(Near(s.lintelY, 1.2f, 1e-3f));
+        CHECK(s.landHitY >= 99.0f);
+    }
+    // the same window with a pane: the way in is shut - no vault, refused as before
+    {
+        World w = WindowWorld(true, true, 0.0f, true);
+        CHECK(ClimbUpSweep(lip, into, w, &s) == kRoomNone);
+        CHECK(s.base == kRoomNone && !s.window);
+    }
+    // the room's floor 4 m down (no floor within kFloorProbeM): no vault - the old crouch verdict stays
+    {
+        World w = WindowWorld(true, false, -4.0f);
+        CHECK(ClimbUpSweep(lip, into, w, &s) == kRoomCrouch);
+        CHECK(!s.window && s.drop[2] >= 99.0f);
+    }
+    // a wall top (nothing over it) with a drop behind: no window - the climb-up stands on it
+    {
+        World w = WindowWorld(false, false, 0.0f);
+        CHECK(ClimbUpSweep(lip, into, w, &s) == kRoomStand);
+        CHECK(!s.window && s.lintelY >= 99.0f && s.edgeTested);
+    }
+    // a level top under a ceiling that starts 0.65 m in (past the old spot): crouch, not stand
+    {
+        World w;
+        w.boxes.push_back({ { -3.0f, 0.0f, 0.0f }, { 3.0f, 1.0f, 3.0f } });     // the top, 3 m deep
+        w.boxes.push_back({ { -3.0f, 2.4f, 0.65f }, { 3.0f, 2.6f, 3.0f } });    // 1.4 m over it
+        CHECK(ClimbUpRoom(lip, into, w, &hy, &ph) == kRoomStand);              // the old test missed it
+        CHECK(ClimbUpSweep(lip, into, w, &s) == kRoomCrouch);
+        CHECK(Near(s.edgeHitY, 1.4f, 1e-3f) && !s.window);
+    }
+    // a level top with open sky: stand
+    {
+        World w;
+        w.boxes.push_back({ { -3.0f, 0.0f, 0.0f }, { 3.0f, 1.0f, 3.0f } });
+        CHECK(ClimbUpSweep(lip, into, w, &s) == kRoomStand);
+        CHECK(s.edgeTested && s.edgeHitY >= 99.0f);
+    }
+    // a level top in front of a tall wall 0.6 m in (the far columns are inside it and see nothing): still stand
+    {
+        World w;
+        w.boxes.push_back({ { -3.0f, 0.0f, 0.0f }, { 3.0f, 1.0f, 3.0f } });
+        w.boxes.push_back({ { -3.0f, 1.0f, 0.6f }, { 3.0f, 5.0f, 3.0f } });
+        CHECK(ClimbUpSweep(lip, into, w, &s) == kRoomStand);
+    }
+    // no direction: untestable, the game decides
+    {
+        const float none[3] = { 0.0f, 0.0f, 0.0f };
+        World w = WindowWorld(true, true, 0.0f);
+        CHECK(ClimbUpSweep(lip, none, w, &s) == kRoomStand);
+    }
+
+    // round 13: from a hang the climb-up is cut once the feet are kVaultCutBelowM under the sill's top (lip y 1.0), then the game's
+    // own vault (+D4D330 type 2) starts with the sill's height + 0.15 and 6 m/s along the opening
+    const float hang[3] = { 0.0f, -0.3f, -0.3f }, near[3] = { 0.0f, 1.0f - kVaultCutBelowM + 0.01f, -0.2f };
+    CHECK(!VaultCutDue(8, hang, lip));
+    CHECK(VaultCutDue(8, near, lip));
+    CHECK(!VaultCutDue(10, near, lip));             // not the climb-up
+    const float nanO[3] = { 0.0f, NAN, 0.2f };
+    CHECK(!VaultCutDue(8, nanO, lip));
+    // round 14: the apex is aimed from the sill's height, with more for a start further out
+    CHECK(Near(VaultJumpHeight(1.0f, 0.0f, 0.0f), 1.0f + kVaultClearM, 1e-5f));                  // at the wall: sill + clearance
+    CHECK(Near(VaultJumpHeight(1.0f, 0.0f, kVaultNearM), 1.0f + kVaultClearM, 1e-5f));           // near: no extra yet
+    CHECK(Near(VaultJumpHeight(1.0f, 0.0f, kVaultNearM + 1.0f), 1.0f + kVaultClearM + kVaultPerOutM, 1e-5f));
+    CHECK(VaultJumpHeight(1.0f, 0.0f, 0.96f) > VaultJumpHeight(1.0f, 0.0f, 0.5f));               // run 16:16: 0.96 m out needs more
+    CHECK(Near(VaultJumpHeight(1.0f, 0.97f, 0.0f), kVaultMinHeightM, 1e-5f));                   // cut at the sill: the minimum hop
+    CHECK(Near(VaultJumpHeight(1.0f, 1.2f, 0.0f), kVaultMinHeightM, 1e-5f));                    // already over it: never under it
+    const float out1[3] = { 0.0f, 0.0f, -0.6f }, in1[3] = { 0.0f, 0.0f, 0.4f };
+    CHECK(Near(VaultOutM(out1, lip, into), 0.6f, 1e-5f));
+    CHECK(VaultOutM(in1, lip, into) == 0.0f);                                                   // inside the opening: 0
+    const float noDir[3] = { 0.0f, 0.0f, 0.0f };
+    CHECK(VaultOutM(out1, lip, noDir) == 0.0f);
+    const float none[3] = { 0.0f, 0.0f, 0.0f };
+    float v[3] = {};
+    const float slant[3] = { 3.0f, 0.4f, 4.0f };
+    CHECK(VaultVelocity(slant, v) && Near(v[0], 0.6f * kVaultMps, 1e-4f) && Near(v[2], 0.8f * kVaultMps, 1e-4f) && v[1] == 0.0f);
+    CHECK(!VaultVelocity(none, v) && v[0] == 0.0f && v[1] == 0.0f && v[2] == 0.0f);
+}
+
 // P6 round 3: hands on the zipline - anchors ride with the cable, the other hand joins near it, letting go ends the ride.
 static void zipline_hands_on_the_cable()
 {
@@ -2120,6 +2228,7 @@ int main()
     grab_skips_the_animation_and_glides();
     climb_up_room_stand_crouch_none();
     climb_up_rejects_blocked_passage();
+    climb_up_sweep_window_crouch_stand();
     jump_button_aims_by_look();
     pole_slide_light_grip();
     pin_shift_draws_the_hand_on_its_point();

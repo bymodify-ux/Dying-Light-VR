@@ -918,6 +918,165 @@ inline bool StandRoomAt(const float feet[3], CastFn&& cast)
     return RoomColumn(feet[0], feet[1], feet[2], kStandRoomM, cast, &hy);
 }
 
+// WINDOW VAULT AND CROUCHED CLIMB-UP (round 12, tester 2026-11-30: "vaulting over windows is bugged, it always does the standing
+// mantle and never the quick vault (windows) or crouching mantle, do a better raycast sweep"). The run before it (02:10-02:45): all 58
+// CLIMB-UP ROOM lines said STAND or WAY IN BLOCKED, never CROUCH - ClimbUpRoom looks at one spot (kRoomSpotInM) and the way to it, so a
+// low ceiling nearer the edge or deeper in, or the stand heights the passage rays skip (1.70-1.80), never made it crouch. And the
+// grabs of chest-high window sills (lip below climb_hang_min_m: the game's own short climb-over, type 3, 0 > 8) were never tested at
+// all. Hand climbing only ever asks the ledge grab, whose climb-ups end standing on the top; the game's quick window vault is not a
+// ledge-grab state this mod can ask for [UNKNOWN which game call plays it - design doc §2.3: vaults are MoveController jump clips]. So
+// the vault is OURS on top of the game's climb-up: once the body is over the sill the climb-up ends (its own set-state 10, as
+// climb_fast_climb_up does) and the body is handed a velocity into the room (the launch's hand-over) - it drops onto the room's floor
+// instead of standing up on the sill.
+// ClimbUpSweep: ClimbUpRoom first (its way in and spot; a shut way stays shut - no vault through glass or bars), then
+//   - the floor under kSweepD[] past the lip (one ray down each);
+//   - a WINDOW = the top is thin (the floor kSweepD[last] in is kVaultDropM..kVaultMaxDropM below the top) AND something is over the
+//     opening within kLintelMaxM (up rays at kLintelD[], and the passage's own standing-height hit) AND the room's floor there has
+//     room to crouch -> kRoomVault. A wall top with nothing over it is no window: the climb-up stands on it, as before;
+//   - otherwise, a STAND verdict is checked at kSweepD[0] and kSweepD[last] too, three columns each, where the top is level there
+//     (|drop| <= kLevelM; a column that starts inside a wall standing on the top sees nothing - one-sided casts): no standing room =
+//     CROUCH (never NONE - only the original spot can refuse).
+constexpr int   kRoomVault     = 3;   // (ClimbRoom's 4th verdict - ClimbUpSweep only)
+constexpr int   kSweepN        = 3;
+constexpr float kSweepD[kSweepN] = { 0.25f, 0.50f, 0.80f };
+constexpr float kLevelM        = 0.30f;
+constexpr float kVaultDropM    = 0.50f;
+constexpr float kVaultMaxDropM = 2.50f;
+constexpr int   kLintelN       = 2;
+constexpr float kLintelD[kLintelN] = { 0.10f, 0.25f };
+constexpr float kLintelMaxM    = 2.20f;
+struct ClimbSweep {
+    int   room = kRoomStand;               // the verdict (kRoomStand / kRoomCrouch / kRoomNone / kRoomVault)
+    int   base = kRoomStand;               // ClimbUpRoom's own verdict
+    float hitY = 99.0f, passH = 99.0f;     // ClimbUpRoom's (m over the top; 99 = none)
+    float drop[kSweepN] = { 99.0f, 99.0f, 99.0f };   // the floor under kSweepD[k], m below the top (< 0 = higher; 99 = none)
+    float lintelY = 99.0f;                 // the lowest thing over the opening, m over the top (99 = none within kLintelMaxM)
+    float landHitY = 99.0f;                // a vault's landing: the lowest thing over the room's floor, m over that floor
+    float edgeHitY = 99.0f;                // the extra stand columns' lowest hit, m over the top
+    bool  window = false;                  // thin top + lintel (the landing may still have failed)
+    bool  edgeTested = false;              // the extra stand columns ran
+};
+template <class CastFn>
+inline float FloorDropAt(const float lip[3], float nx, float nz, float d, CastFn&& cast)
+{
+    const float a[3] = { lip[0] + nx * d, lip[1] + kRoomFromM, lip[2] + nz * d };
+    const float b[3] = { a[0], lip[1] - kFloorProbeM, a[2] };
+    float h[3] = {};
+    return cast(a, b, h) ? lip[1] - h[1] : 99.0f;
+}
+template <class CastFn>
+inline int ClimbUpSweep(const float lip[3], const float into[3], CastFn&& cast, ClimbSweep* s)
+{
+    *s = ClimbSweep{};
+    s->base = ClimbUpRoom(lip, into, cast, &s->hitY, &s->passH);
+    s->room = s->base;
+    float nx = into[0], nz = into[2];
+    const float n = std::sqrt(nx * nx + nz * nz);
+    if (!(n > 1e-4f)) { return s->room; }   // untestable: the game decides
+    nx /= n; nz /= n;
+    const float sx = -nz, sz = nx;   // along the edge
+    for (int k = 0; k < kSweepN; ++k) { s->drop[k] = FloorDropAt(lip, nx, nz, kSweepD[k], cast); }   // (measured for the log too)
+    if (s->base == kRoomNone) { return s->room; }   // refused as before: no vault through a shut way either
+    // the opening's lintel: up from over the top (debris ignored) and back down (one-sided casts)
+    for (int k = 0; k < kLintelN; ++k) {
+        const float x = lip[0] + nx * kLintelD[k], z = lip[2] + nz * kLintelD[k];
+        const float lo[3] = { x, lip[1] + kRoomFromM, z }, hi[3] = { x, lip[1] + kLintelMaxM, z };
+        float h[3] = {};
+        if (cast(lo, hi, h) && h[1] - lip[1] < s->lintelY) { s->lintelY = h[1] - lip[1]; }
+        if (cast(hi, lo, h) && h[1] - lip[1] < s->lintelY) { s->lintelY = h[1] - lip[1]; }
+    }
+    if (s->passH < 99.0f && s->passH < s->lintelY) { s->lintelY = s->passH; }   // the way in met it at a standing height
+    const float far = s->drop[kSweepN - 1];
+    s->window = far >= kVaultDropM && far <= kVaultMaxDropM && s->lintelY <= kLintelMaxM;
+    if (s->window) {
+        const float d = kSweepD[kSweepN - 1];
+        if (RoomColumn(lip[0] + nx * d, lip[1] - far, lip[2] + nz * d, kCrouchRoomM, cast, &s->landHitY)) {
+            s->room = kRoomVault;
+            return s->room;
+        }
+    }
+    if (s->room == kRoomStand) {
+        const int ks[2] = { 0, kSweepN - 1 };
+        for (int j = 0; j < 2 && s->room == kRoomStand; ++j) {
+            const int k = ks[j];
+            if (!(std::fabs(s->drop[k]) <= kLevelM)) { continue; }   // no level top there (a drop, a step, or inside a wall)
+            s->edgeTested = true;
+            const float cx = lip[0] + nx * kSweepD[k], cz = lip[2] + nz * kSweepD[k];
+            for (int c = -1; c <= 1; ++c) {
+                if (!RoomColumn(cx + sx * kRoomSideM * c, lip[1], cz + sz * kRoomSideM * c, kStandRoomM, cast, &s->edgeHitY)) {
+                    s->room = kRoomCrouch;
+                }
+            }
+        }
+    }
+    return s->room;
+}
+
+// ===== The window vault (round 12, redone round 13: tester 2026-11-30 "the window vault is still broken ... After the mantle (which
+// it still does) I end up super high and my head clips through the ceiling" -> "Game's own vault"; "It should also do it when using
+// the stick up or lowering the hands to mantle") =====
+// Read in Ghidra 2026-11-30 (Steam gamedll): the ledge grab has NO vault - +D0AF40 picks its climb by height only (3 = the short
+// climb-up for a ledge <= 0.5 m over bone 0, every window sill) and that climb-up ends standing on the sill (run 12:07-12:10: the
+// type-3 climb-over left the origin 1 cm over the sill and 4 cm past it, the head through the lintel). The game's vault is the walk
+// controller's jump type 2, JumpOverLow (+D46A20 names: 1 JumpOnLowStand, 2 JumpOverLow), started by +D4D330(walk, height, velocity,
+// lockout, type) on [PlayerDI+0xBA0] - the call the game's own jump makes after its chooser +D51540, and the one its ledge-grab
+// launches use (type 0x18). Pressing jump is NOT enough: +D51540 gives type 2 only after >= 0.15 s at running speed with the stick
+// forward; a VR player standing at a sill gets JumpOnLowStand (= standing on the sill again). So the mod makes the call itself, with
+// what +D51540 would hand it: height = the sill's height over the feet + 0.15 m, velocity 6 m/s along the opening, lockout 0.
+//   - on foot (a hand grab low enough for the game's climb-over): the vault starts at once, no ledge grab;
+//   - from a hang (the stick's climb-up, climb_mantle_auto): the game's climb-up (8) lifts the body until the feet are kVaultCutBelowM
+//     under the sill's top, the climb-up ends there (set-state 10) and the vault starts once the walk has the body back.
+// Round 14 (tester 2026-11-30: "there were a couple instances where the initial 'mantle' didn't lift me enough for the vault to be
+// able to go through the window. could it be possible to determine the target height from the known window sill height?"): the run
+// 16:16-16:18 shows the jump's apex lands at about the height asked (the sill + 0.15) and that is too thin for us - the same window
+// (sill 1.35 m over the feet, 0.5 m out) went through with the feet peaking 0.14 m over the sill and stuck at 0.07; a start 0.96 m out
+// peaked 0.14 m over it and came down before the wall. +D51540's 0.15 is for a RUNNING vault, whose clip carries the body; ours starts
+// still. So the apex is aimed from the sweep's sill height: kVaultClearM over the sill, plus kVaultPerOutM for every metre the feet
+// start further out than kVaultNearM (the arc drops before it reaches the opening).
+constexpr float kVaultClearM     = 0.30f;   // the apex this far over the sill's top (the game's own running vault: 0.15)
+constexpr float kVaultNearM      = 0.30f;   // feet within this of the lip: no extra for the distance
+constexpr float kVaultPerOutM    = 0.25f;   // ...beyond it, this much more apex per metre out
+constexpr float kVaultMinHeightM = 0.35f;   // a vault never asks a lower apex than this (a sill at the feet still hops over)
+constexpr float kVaultMps        = 6.0f;    // +D51540: 6 m/s along the jump's yaw
+// From a hang (round 14, the same run: cut 24 cm under the sill's top, the feet 3 cm out, it peaked 0.17 m over the sill and stuck
+// against it - the push into the room started while the feet were still under the edge): the climb-up now carries the feet to just
+// under the sill's top before it is cut.
+constexpr float kVaultCutBelowM  = 0.05f;   // from a hang: the climb-up ends once the feet are this far under the sill's top
+constexpr unsigned long long kVaultArmMs = 4000;    // an armed vault whose climb-up never came (or never reached the sill) lapses
+constexpr unsigned long long kVaultStartMs = 500;   // after the cut: the walk must have the body back within this, else no vault
+// The feet's horizontal distance OUT from the lip (m, >= 0; inside the opening = 0). NaN in = 0.
+inline float VaultOutM(const float feet[3], const float lip[3], const float into[3])
+{
+    const float il = std::sqrt(into[0] * into[0] + into[2] * into[2]);
+    if (!(il > 1e-3f)) { return 0.0f; }
+    const float in = ((feet[0] - lip[0]) * into[0] + (feet[2] - lip[2]) * into[2]) / il;
+    return in == in && in < 0.0f ? -in : 0.0f;
+}
+// +D4D330's height (the apex over the feet now): the sill's height over the feet + kVaultClearM + the distance's extra.
+inline float VaultJumpHeight(float lipY, float feetY, float outM)
+{
+    const float extra = outM > kVaultNearM ? (outM - kVaultNearM) * kVaultPerOutM : 0.0f;
+    const float h = lipY - feetY + kVaultClearM + extra;
+    return h > kVaultMinHeightM ? h : kVaultMinHeightM;
+}
+inline bool VaultVelocity(const float into[3], float v[3])
+{
+    const float il = std::sqrt(into[0] * into[0] + into[2] * into[2]);
+    if (!(il > 1e-3f)) { v[0] = v[1] = v[2] = 0.0f; return false; }
+    v[0] = into[0] / il * kVaultMps;
+    v[1] = 0.0f;   // the rise is the jump's height (+D4D330's 2nd argument), not a velocity
+    v[2] = into[2] / il * kVaultMps;
+    return true;
+}
+// From a hang: the game's climb-up (8) has lifted the feet to within kVaultCutBelowM of the sill's top - end it here, before it
+// stands the body on the sill.
+inline bool VaultCutDue(int state, const float feet[3], const float lip[3])
+{
+    if (state != 8) { return false; }
+    if (!(feet[1] == feet[1]) || !(lip[1] == lip[1])) { return false; }
+    return feet[1] >= lip[1] - kVaultCutBelowM;
+}
+
 template <class CastFn>
 inline int FindLedge(const float hand[3], const float feet[3], float reachM, CastFn&& cast, Ledge* out)
 {

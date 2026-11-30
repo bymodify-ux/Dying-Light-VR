@@ -6,6 +6,7 @@
 #include "bodygrab.h"       // BodyGrabHandActive - no melee throw while the right hand holds a body
 #include "breakout.h"       // BreakoutPlayerGrabbed - no melee throw while a zombie holds the player
 #include "calibscreen.h"    // CalibScreenActive - no melee throw while the calibration screen is up
+#include "climbhand.h"      // grapple_hand / the rope: the right trigger may be the grapple's (RightTriggerIsGrapple)
 #include "overlay.h"        // OverlayVisible - no melee throw while the settings menu is up
 #include "boneblend.h"
 #include "controllers.h"
@@ -92,6 +93,7 @@ long g_muteFrames = 0;             // frames the swing was muted since the last 
 mthrow::FastTracker g_fast;        // fast release: armed by a THROW the game accepted
 double g_fastLetGoMs = 0.0;        // tMs of that THROW
 long   g_fastN = 0;                // THROWs the fast release was armed for
+bool   g_flagAfterSend = false;    // +788 as read right after the READYING presses (the REFUSED line names which refusal it was)
 
 // Read by ThrowViewPhase on the render thread.
 volatile LONG      g_viewPhase = 0;          // 0 none, 1 ready, 2 release
@@ -123,6 +125,34 @@ int SendReady(void* self)
         ++sent;
     }
     return sent;
+}
+
+// The controller's player: [self+8] (the vfunc +32 = gamedll+0x144470 `return *(this+8)`, swing.cpp U-60 /
+// ida/bow2_ours_out.txt:1590). 0 = a fault.
+uintptr_t CtrlPlayer(void* self)
+{
+    __try {
+        return *reinterpret_cast<const volatile uintptr_t*>(static_cast<const char*>(self) + 8);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// 2026-11-30 (tester: "clients can't use some throwables, including weapons, it does work on their own singleplayer game, but
+// not when they join a session"): the co-op facts for a [THROW] event line - whose controller this is against the game's local
+// player (the route 2 chain swing.cpp's U-60 test uses, and the throwable decision's player), and the session as read. Events
+// only (human rate): a few guarded reads.
+void CoopDiag(void* self, char* buf, size_t n)
+{
+    int why = 0;
+    const uintptr_t local = RigGamePlayerObject(&why);
+    const uintptr_t mine = CtrlPlayer(self);
+    char ses[128];
+    ThrowableDescribeSession(ses, sizeof(ses));
+    std::snprintf(buf, n, "controller's player [+8] %p vs local player %p%s (throwable's %p) | session %s",
+                  reinterpret_cast<void*>(mine), reinterpret_cast<void*>(local),
+                  why != 0 ? " (chain NOT read)" : (mine == local ? " SAME" : " *** NOT THE SAME ***"), ThrowableLocalPlayer(),
+                  ses);
 }
 
 void SetViewPhase(LONG ph)
@@ -192,12 +222,18 @@ void FastFrame(void* self, double tMs)
     const mthrow::FastStep st = g_fast.Step(tMs, o);
     if (st.writeRelease) { Field<unsigned char>(self, kReleaseByteOff) = 1; }
     if (st.ev == mthrow::FastEv::None) { return; }
+    // 2026-11-30 (co-op client report): an outcome where the throw never ran (DROPPED / TIMEOUT / NOT A THROW) carries the
+    // session, so a client's run shows whether the game dropped the queued throw only in co-op.
+    char ses[128];
+    ses[0] = '\0';
+    const bool bad = st.ev == mthrow::FastEv::Dropped || st.ev == mthrow::FastEv::Timeout || st.ev == mthrow::FastEv::NotThrow;
+    if (bad) { ThrowableDescribeSession(ses, sizeof(ses)); }
     // [PROBE: THROWFAST] gate=throw_enable  site=HEADSET  log-only=no
     LOG("meleethrow: [THROWFAST] #%ld %s | %.0f ms after the let-go | state %d next hit %d | +1608 %d +1626 %d | launch "
-        "point %s%s",
+        "point %s%s%s%s",
         g_fastN, mthrow::FastEvName(st.ev), tMs - g_fastLetGoMs,
         o.state, o.nextHit, o.count1608, o.rel1626 ? 1 : 0, o.launchSet ? "set" : "not set",
-        st.writeRelease ? " | RELEASE BYTE SET - the game releases on its next update" : "");
+        st.writeRelease ? " | RELEASE BYTE SET - the game releases on its next update" : "", bad ? " | session " : "", ses);
 }
 
 }  // namespace
@@ -246,6 +282,29 @@ bool ThrowFrame(void* self, const float gripPos[3], const float headPos[3], cons
     // melee in hand", as above, so a READY already open ends as the machine's own CANCEL (no melee). COST: two calls, two loads
     // (OverlayVisible's g.visible is a plain bool, CalibScreenActive's g_open a volatile).
     if (OverlayVisible() || CalibScreenActive()) { in.meleeInHand = false; }
+    // The right trigger is the grappling hook's (meleethrow_logic.h RightTriggerIsGrapple; the 2026-11-30 run's four REFUSED lines
+    // were each a grapple press with grapple_hand=1): fed as "no melee in hand", as above, so it never readies and a READY already
+    // open ends as the machine's own CANCEL (no melee). ropeOn is GrappleRopeDrives (the rope's catch through its free flight) -
+    // a little wider than GrapplePadSwap's own rope test, so a melee throw cannot ready in that flight either.
+    // COST: four volatile / plain loads.
+    {
+        static bool s_grappleSaid = false;
+        const bool grapple = mthrow::RightTriggerIsGrapple(GrappleRopeSwing && ClimbByHand, GrappleThrowHand,
+                                                           ThrowableHookSelected(), GrappleRopeDrives(), GrappleRopeHoldsR2());
+        if (grapple && in.meleeInHand) {
+            in.meleeInHand = false;
+            if (!s_grappleSaid) {
+                s_grappleSaid = true;
+                // [PROBE: THROW] gate=throw_enable  site=HEADSET  log-only=no
+                LOG("meleethrow: [THROW] SUPPRESSED - the right trigger is the grappling hook's (grapple_hand %d, hook selected %d, "
+                    "rope %d, rope pull on R2 %d): the melee throw is held off | logged once per spell",
+                    GrappleThrowHand, ThrowableHookSelected() ? 1 : 0, GrappleRopeDrives() ? 1 : 0,
+                    GrappleRopeHoldsR2() ? 1 : 0);
+            }
+        } else if (!grapple) {
+            s_grappleSaid = false;
+        }
+    }
     float trig = 0.0f;
     in.triggerOk = GetControllerTrigger(kRightHand, trig);
     in.trigger = trig;
@@ -280,6 +339,7 @@ bool ThrowFrame(void* self, const float gripPos[3], const float headPos[3], cons
     case mthrow::Event::Readying: {
         g_muteFrames = 1;
         const int sent = SendReady(self);
+        g_flagAfterSend = FlagOf(self);
         // [PROBE: THROW] gate=throw_enable  site=HEADSET  log-only=no
         LOG("meleethrow: [THROW] READYING | hand y %.3f m (line %.3f) | trigger %.2f | 276 presses sent %d | +788 now "
             "%d",
@@ -295,21 +355,38 @@ bool ThrowFrame(void* self, const float gripPos[3], const float headPos[3], cons
             st.readyMs,
             st.ev == mthrow::Event::AlreadyReady ? " | +788 was ALREADY 1 on entry - nothing sent" : "");
         break;
-    case mthrow::Event::Refused:
+    case mthrow::Event::Refused: {
         ++g_nRefused;
+        // 2026-11-30: the old text said "+788 still 0 after the 276 presses" even when the READYING line had just read +788 1 -
+        // the 2026-11-30 run's four refusals were all SET by the presses and CLEARED by the game before the next frame. Named
+        // apart now; CanReadRightInput is asked again (only from an idle controller, as the THROW path does) for the record.
+        const int stateNow = StateOf(self);
+        const int nextHit = NextHitOf(self);
+        const int canNow = (stateNow == -1 && nextHit == -1) ? (g_canRead(self) ? 1 : 0) : -1;
+        char co[384];
+        CoopDiag(self, co, sizeof(co));
         // [PROBE: THROW] gate=throw_enable  site=HEADSET  log-only=no
-        LOG("meleethrow: [THROW] REFUSED #%ld - +788 still 0 after the 276 presses (the game's CanReadRightInput or "
-            "UpdateThrowInput said no, INV-313) | +0x110 %d | %s",
-            g_nRefused, StateOf(self),
+        LOG("meleethrow: [THROW] REFUSED #%ld - %s | +0x110 %d +284 %d | CanReadRightInput now %d (-1 = not asked, controller "
+            "busy) | %s | %s",
+            g_nRefused,
+            g_flagAfterSend ? "+788 went to 1 on the 276 presses and the game CLEARED it before the next frame "
+                              "(UpdateThrowInput's conditions, INV-313)"
+                            : "+788 never went to 1 on the 276 presses (the input handler refused them - CanReadRightInput, "
+                              "INV-313)",
+            stateNow, nextHit, canNow, co,
             st.state == mthrow::State::WaitRelease ? "trigger held - waiting for it to be let go" : "trigger up");
         break;
-    case mthrow::Event::Lost:
+    }
+    case mthrow::Event::Lost: {
         ++g_nLost;
+        char co[384];
+        CoopDiag(self, co, sizeof(co));
         // [PROBE: THROW] gate=throw_enable  site=HEADSET  log-only=no
         LOG("meleethrow: [THROW] LOST #%ld - the game cleared +788 %.0f ms into READY (UpdateThrowInput's conditions, "
-            "INV-313) | nothing sent | +0x110 %d | swing muted %ld frame(s)",
-            g_nLost, st.readyMs, StateOf(self), g_muteFrames);
+            "INV-313) | nothing sent | +0x110 %d | swing muted %ld frame(s) | %s",
+            g_nLost, st.readyMs, StateOf(self), g_muteFrames, co);
         break;
+    }
     case mthrow::Event::Throw: {
         ++g_nThrow;
         const int before = FlagOf(self) ? 1 : 0;
@@ -341,13 +418,15 @@ bool ThrowFrame(void* self, const float gripPos[3], const float headPos[3], cons
             InterlockedExchange(&g_viewPhase, 2);
         }
         const bool fastArm = idle && can && !after;   // armed AFTER the THROW line below, so the log reads in order
+        char co[384];
+        CoopDiag(self, co, sizeof(co));   // 2026-11-30 co-op client report: whose controller, which session
         // [PROBE: THROW] gate=throw_enable  site=HEADSET  log-only=no
         LOG("meleethrow: [THROW] THROW #%ld | forward %.2f m/s (threshold %.2f, age %.0f ms) | %.0f ms in READY | "
             "+0x110 %d +284 %d before | CanReadRightInput %d | OnRightAttack %s (ret %d) | +788 before %d after %d | "
-            "cancel 276 sent %d, +788 now %d | +0x110 after %d | swing muted %ld frame(s) | ms to EMPTY = the next "
-            "[ITEM] RIGHT hand EMPTY line's timestamp minus this one",
+            "cancel 276 sent %d, +788 now %d | +0x110 after %d +284 after %d | swing muted %ld frame(s) | %s | ms to EMPTY = "
+            "the next [ITEM] RIGHT hand EMPTY line's timestamp minus this one",
             g_nThrow, st.relSpeed, ThrowReleaseSpeed, st.relAgeMs, st.readyMs, stateNow, nextHit, can ? 1 : 0, outcome,
-            ret, before, after, cancelSent, FlagOf(self) ? 1 : 0, StateOf(self), g_muteFrames);
+            ret, before, after, cancelSent, FlagOf(self) ? 1 : 0, StateOf(self), NextHitOf(self), g_muteFrames, co);
         if (fastArm) { FastArm(self, tMs); }
         break;
     }

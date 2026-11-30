@@ -261,6 +261,30 @@ void OutOfOrderSampleDropped()
     NEAR(m.head[0], 50.0f, 1e-5f);
 }
 
+// 2026-11-30: a partner who restarts the game sends seq 1.. again. Within the timeout a low seq is still a late packet (dropped - the
+// miss on purpose); after a silence longer than the timeout it starts the buffer over and the new run plays (before: dropped for as
+// long as the old run had lasted - the body stayed on the game's animation).
+void SequenceRestartAfterSilence()
+{
+    JitterBuffer jb;
+    jb.SetParams(500.0f, 150.0f, 0.0f);
+    for (int i = 0; i < 20; ++i) {
+        CHECK(!jb.Push(MakeSample(static_cast<uint32_t>(5000 + i), 10.0 * i, 1.0f), 10.0 * i));
+    }
+    const double lastArrive = 190.0;
+    CHECK(!jb.Push(MakeSample(3, 50000.0, 9.0f), lastArrive + 100.0));   // inside the timeout: a straggler, dropped
+    CHECK(jb.Count() == 20);
+    CHECK(jb.Push(MakeSample(1, 50000.0, 9.0f), lastArrive + 600.0));    // a new run after the silence: restarted
+    CHECK(jb.Count() == 1);
+    CHECK(!jb.Push(MakeSample(2, 50011.0, 9.0f), lastArrive + 611.0));   // and it carries on normally
+    CHECK(jb.Count() == 2);
+    PoseSample o{};
+    float w = 0.0f;
+    CHECK(jb.Sample(lastArrive + 611.0, &o, &w));
+    NEAR(o.head[0], 9.0f, 1e-5f);                                         // the new run's pose plays, not the old run's
+    CHECK(o.seq == 1 || o.seq == 2);
+}
+
 void BurstThenGapHoldsLastThenEases()
 {
     JitterBuffer jb;
@@ -710,6 +734,7 @@ int main()
     RUN(PlaysBehindNewestByAdaptiveDelay);
     RUN(InterpolatesBetweenBracketingSamples);
     RUN(OutOfOrderSampleDropped);
+    RUN(SequenceRestartAfterSilence);
     RUN(BurstThenGapHoldsLastThenEases);
     RUN(DataReturnEasesBackIn);
     RUN(RootPosTravels);

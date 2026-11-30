@@ -158,6 +158,20 @@ private:
     double holdEndMs_ = 0.0;
 };
 
+// ---- THE RIGHT TRIGGER IS THE GRAPPLE'S (2026-11-30) ----
+// Tester 2026-11-30 ("clients can't use some throwables, including weapons"): the run's four [THROW] REFUSED lines (dlvr_ovr2xr.log
+// 02:28:13 / 02:29:52 / 02:30:13 / 02:30:24, the HOST's log) each sit right after "[CLIMBHAND] GRAPPLE THROW WAITING - the right
+// trigger pressed" - with grapple_hand=1 (right) and the hook selected, climbhand's GrapplePadSwap puts the right trigger on the
+// game's L2 (the hook's throw), yet the melee throw read the same VR trigger, readied (+788 1 after the 276 presses) and the game
+// cleared +788 the next frame. That press was the grapple's, never a melee throw. Same rule as grapplerope_logic.h TriggersSwapped
+// (grapple_hand right while the hook is selected or a rope holds), plus the rope's pull on R2 (GrappleRopeHoldsR2). ropeLayoutOn =
+// grapple_rope_swing && climb_by_hand (GrapplePadSwap's own gate: without it nothing is swapped). grappleHand: 0 left, 1 right.
+inline bool RightTriggerIsGrapple(bool ropeLayoutOn, int grappleHand, bool hookSelected, bool ropeOn, bool ropeHoldsR2)
+{
+    if (ropeHoldsR2) { return true; }   // the rope's pull is on the right trigger: never a melee throw
+    return ropeLayoutOn && grappleHand == 1 && (hookSelected || ropeOn);
+}
+
 // ---- FAST RELEASE (Jay 2026-11-11: "a - release on let go, every weapon") ----
 // OUR gamedll 97046bba, re_analysis/throw7_delay_ours.c + throw4 / throw5. After OnRightAttack the throw waits twice:
 //   (1) START: sub_180DC3650 starts the queued hit +284 only once  now - +716 > sub_180DBDC80  (= float +904[type] while

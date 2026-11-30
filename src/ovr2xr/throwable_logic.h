@@ -315,6 +315,40 @@ private:
     double reReadyAtMs_ = 0;                     // when the switch passed; a re-ready is dropped after readyTimeoutMs
 };
 
+// ---- THE LOCAL PLAYER: route 1 vs route 2 (INV-570; tester 2026-11-30 "clients can't use some throwables, including weapons,
+// it does work on their own singleplayer game, but not when they join a session") ----
+// Route 1 = the HUD manager's player [[gd+0x1C16358]+1920]; route 2 = [[[gd+0x1C16348]+1344]+184]+88 (with +80 set) - the game's
+// own local-player test in DropByActor, the chain swing.cpp (U-60) and boneblend's SwPlayerObjNow already use to tell the local
+// player's controllers from a co-op partner's. Every compared run so far was single player or the co-op HOST (EQUAL, e.g. the
+// 2026-11-30 host log's four IN LEVEL lines); a joining CLIENT was never compared. So route 2 is preferred whenever it reads, and
+// route 1 is only the fallback - on a host / single player they are the same object, so nothing changes there.
+enum class Route { Equal, Differ, OnlyRoute2, OnlyRoute1, None };
+
+inline Route RouteAgreement(std::uintptr_t route1, std::uintptr_t route2)
+{
+    if (route1 && route2) { return route1 == route2 ? Route::Equal : Route::Differ; }
+    if (route2) { return Route::OnlyRoute2; }
+    if (route1) { return Route::OnlyRoute1; }
+    return Route::None;
+}
+
+inline std::uintptr_t PickLocalPlayer(std::uintptr_t route1, std::uintptr_t route2)
+{
+    return route2 ? route2 : route1;
+}
+
+inline const char* RouteName(Route r)
+{
+    switch (r) {
+    case Route::Equal:      return "EQUAL";
+    case Route::Differ:     return "*** DIFFER *** (route 2 used)";
+    case Route::OnlyRoute2: return "route 1 null - route 2 used";
+    case Route::OnlyRoute1: return "route 2 null - route 1 used";
+    case Route::None:       return "both null";
+    }
+    return "?";
+}
+
 // Velocity: positions are WORLD (already mapped). Ring of the last 128 samples.
 class HandHistory {
 public:

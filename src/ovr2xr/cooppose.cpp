@@ -451,7 +451,13 @@ struct Body {
     int       shiftWhy = 0;            // BodyShiftStep's last reason (an edge is logged)
     long long shiftN = 0, shiftKept = 0;   // updates shifted / root locals found un-re-animated (restored before the read)
     float     shiftMax = 0.0f;         // the largest shift applied, m
+    // ---- 2026-11-30 the torso write guard (coopik_logic.h LocalGuard - the spinning arms; reset by Bind's `b = Body{}`) ----
+    coopik::LocalGuard torsoGuard;     // spine / spine1 / spine2 / neck: the game's locals + what we wrote, last update
+    long long torsoKept = 0;           // updates where >= 1 of those was found un-re-animated (the game's put back before the turn)
+    long long torsoKeptLocals = 0;     // locals put back, summed
+    bool      saidTorsoKept = false;   // the first trip is logged once per body
 };
+constexpr double kStaleBodyMs = 5000.0;   // 2026-11-30: a body the game has not updated this long is forgotten (my value, logged at use)
 constexpr float kTorsoCapRad = 1.0471976f;   // 60 deg: the most of the drawn-body lag the torso takes out (my value, logged at bind)
 constexpr int   kChkEvery    = 16;           // the sampled checks: every 16th update of a body (my value, logged at bind)
 constexpr float kRbBadMm     = 5.0f;         // the per-bone rebuild "first bad bone" threshold (my value)
@@ -689,6 +695,44 @@ bool PoseArm(Body& b, const Api& a, const coop::PoseSample& ps, int s, float w, 
 // the already-turned parent; spine3 / hspine1 carried. The neck's world BEFORE is then restored against hspine1 AFTER, so neck1 / head
 // (carried) keep the game's world (Jay: "Keep the head where the game puts it"). *hs1Out = hspine1's world after (= before when no turn).
 // False = a read / write failed (nothing more of this body is posed on the full path this update).
+// 2026-11-30 the torso write guard, run BEFORE anything of this body is read this update (beside the protocol 6 root anti-drift): the
+// spine / spine1 / spine2 / neck locals still bit-identical to our last write were not re-animated by the game, so its own are put back
+// (coopik::GuardRestore) - PoseTorso's turn is relative and would otherwise stack on our previous one (co-op run 2026-11-30: "other
+// player's hands sometimes start going around very fast and won't show movements"). Returns how many were put back.
+int TorsoRestore(Body& b, const Api& a)
+{
+    if (!b.torsoGuard.wrote) { return 0; }
+    const int el[coopik::kGuardLocals] = { b.sp[kSpSpine], b.sp[kSpSpine1], b.sp[kSpSpine2], b.el[kNeck] };
+    float cur[coopik::kGuardLocals][12];
+    for (int k = 0; k < coopik::kGuardLocals; ++k) {
+        if (!SafeMtx(a.local, b.model, el[k], cur[k])) {
+            b.torsoGuard.wrote = false;   // nothing to compare against: the next turn starts from whatever the engine holds
+            InterlockedIncrement64(&g_readFail);
+            return 0;
+        }
+    }
+    bool restored[coopik::kGuardLocals];
+    const int n = coopik::GuardRestore(b.torsoGuard, cur, restored);
+    for (int k = 0; k < coopik::kGuardLocals; ++k) {
+        if (restored[k] && !SafeSet(a.set, b.model, el[k], cur[k])) { InterlockedIncrement64(&g_readFail); }
+    }
+    if (n > 0) {
+        ++b.torsoKept;
+        b.torsoKeptLocals += n;
+        if (!b.saidTorsoKept) {
+            b.saidTorsoKept = true;
+            // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
+            LOG("cooppose: [COOPPOSE] TORSO GUARD model %p bind #%d: %d of %d torso locals still held our last turn - the game did NOT "
+                "re-animate them since (spine %d spine1 %d spine2 %d neck %d); the game's own were put back before turning again (without "
+                "this the turn stacks every such update and the arms spin - co-op run 2026-11-30). Counted in CHECK FULL; logged once per "
+                "body",
+                reinterpret_cast<void*>(b.model), b.bindSeq, n, coopik::kGuardLocals, restored[0] ? 1 : 0, restored[1] ? 1 : 0,
+                restored[2] ? 1 : 0, restored[3] ? 1 : 0);
+        }
+    }
+    return n;
+}
+
 bool PoseTorso(Body& b, const Api& a, float gapRaw, float w, float hs1Out[12], float* gapDeg, float* appliedDeg, bool* capped)
 {
     float Whs[12], L[5][12], Ln[12];
@@ -706,12 +750,30 @@ bool PoseTorso(Body& b, const Api& a, float gapRaw, float w, float hs1Out[12], f
     if (!coopik::TorsoTurn(Whs, L, Ln, g, nL, nNeck, P)) { InterlockedIncrement64(&g_ikFail); return false; }
     std::memcpy(hs1Out, P, sizeof(P));   // g ~ 0: the game's own hspine1 world
     if (!(std::fabs(g) > 1e-5f)) { return true; }   // nothing to turn: no write
-    // [LOADBEARING: coop_pose receiver] the partner's torso turn + kept neck (trace 20261117_1905) - locals only, re-animated by the game
-    // every update (never accumulates).
+    // [LOADBEARING: coop_pose receiver] the partner's torso turn + kept neck (trace 20261117_1905) - locals only. The game does NOT
+    // re-animate them before every update (2026-11-30: the root anti-drift's "un-re-animated" counts), so the turn is guarded: the
+    // game's locals it started from + what the engine then holds are kept, and TorsoRestore puts the game's back before the next read.
+    const int el[coopik::kGuardLocals] = { b.sp[kSpSpine], b.sp[kSpSpine1], b.sp[kSpSpine2], b.el[kNeck] };
+    float base[coopik::kGuardLocals][12], ours[coopik::kGuardLocals][12];
     for (int i = 0; i < 3; ++i) {
-        if (!SafeSet(a.set, b.model, b.sp[kSpSpine + i], nL[i])) { InterlockedIncrement64(&g_readFail); return false; }
+        std::memcpy(base[i], L[i], sizeof(base[i]));
+        std::memcpy(ours[i], nL[i], sizeof(ours[i]));
     }
-    if (!SafeSet(a.set, b.model, b.el[kNeck], nNeck)) { InterlockedIncrement64(&g_readFail); return false; }
+    std::memcpy(base[3], Ln, sizeof(base[3]));
+    std::memcpy(ours[3], nNeck, sizeof(ours[3]));
+    for (int k = 0; k < coopik::kGuardLocals; ++k) {
+        if (!SafeSet(a.set, b.model, el[k], ours[k])) {
+            InterlockedIncrement64(&g_readFail);
+            // what was written so far still holds our turn: arm the guard with the written ones only (a local never written can
+            // never match `ours` by chance - an unwritten slot gets a NaN key)
+            for (int j = k; j < coopik::kGuardLocals; ++j) { for (float& v : ours[j]) { v = std::nanf(""); } }
+            coopik::GuardArm(b.torsoGuard, base, ours);
+            return false;
+        }
+        float back[12];   // what the engine now holds (its copy may differ in the last bit from ours) - the guard's compare key
+        if (SafeMtx(a.local, b.model, el[k], back)) { std::memcpy(ours[k], back, sizeof(back)); }
+    }
+    coopik::GuardArm(b.torsoGuard, base, ours);
     return true;
 }
 
@@ -899,13 +961,14 @@ void CheckLines(double now)
             "| wrist correction L mean %.1f max %.1f, R mean %.1f max %.1f deg | sampled checks %lld: rebuild max clav %.1f up %.1f fore %.1f "
             "hand %.1f mm, first bone over %.0f mm: clav %lld up %lld fore %lld hand %lld none %lld | sent vs written max %.2f deg | head "
             "moved (n %lld) max %.1f mm %.2f deg | protocol 6 placement: shifted %lld updates, max %.2f m, root local found "
-            "un-re-animated %lld",
+            "un-re-animated %lld | torso guard (2026-11-30): updates whose torso locals still held our last turn %lld (%lld locals put "
+            "back to the game's)",
             i, b.mesh, b.spineOk ? "ON" : "OFF", b.fullN[0], b.fullN[1], b.oldN[0], b.oldN[1], b.torsoN,
             b.torsoN ? b.torsoGapSum / static_cast<float>(b.torsoN) : 0.0f, b.torsoN ? b.torsoAppSum / static_cast<float>(b.torsoN) : 0.0f,
             b.torsoAppMax, b.torsoCapped, kTorsoCapRad * 57.2957795f, b.fullN[0] ? b.corrSum[0] / static_cast<float>(b.fullN[0]) : 0.0f,
             b.corrMax[0], b.fullN[1] ? b.corrSum[1] / static_cast<float>(b.fullN[1]) : 0.0f, b.corrMax[1], b.chkN, b.rbMax[0], b.rbMax[1],
             b.rbMax[2], b.rbMax[3], kRbBadMm, b.rbFirst[0], b.rbFirst[1], b.rbFirst[2], b.rbFirst[3], b.rbFirst[4], b.swMax, b.headN,
-            b.headMmMax, b.headDegMax, b.shiftN, b.shiftMax, b.shiftKept);
+            b.headMmMax, b.headDegMax, b.shiftN, b.shiftMax, b.shiftKept, b.torsoKept, b.torsoKeptLocals);
     }
 }
 
@@ -1050,12 +1113,24 @@ void CoopPoseApplyRemote(void* vis)
     const double now = CoopNetNowMs();
 
     AcquireSRWLockExclusive(&rx::g_rxLock);
-    int slot = -1, oldest = 0;
+    // 2026-11-30 (co-op run: "3 of 3 body slot(s) hold a partner model" with one peer, two not updated for 700+ s, one still "peer #0"):
+    // a body the game stopped updating is forgotten - a new model at the same address after a reload is then bound afresh
+    // (coopik::BodyGone / PickBodySlot)
     for (int i = 0; i < rx::kMaxBodies; ++i) {
-        if (rx::g_body[i].model == model) { slot = i; break; }
-        if (rx::g_body[i].lastMs < rx::g_body[oldest].lastMs) { oldest = i; }
+        rx::Body& o = rx::g_body[i];
+        if (!o.model || !coopik::BodyGone(now, o.lastMs, rx::kStaleBodyMs)) { continue; }
+        // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
+        LOG("cooppose: [COOPPOSE] STALE BODY DROPPED slot %d model %p mesh '%s' (bind #%d, peer #%d, posed %lld) - not updated by the game "
+            "for %.1f s (> %.0f s: a death / reload / scene change replaced it); the slot is free, a model at that address is bound afresh",
+            i, reinterpret_cast<void*>(o.model), o.mesh, o.bindSeq, o.peer, o.posed, (now - o.lastMs) / 1000.0, rx::kStaleBodyMs / 1000.0);
+        o = rx::Body{};
     }
-    if (slot < 0) { slot = oldest; rx::Bind(rx::g_body[slot], model, a); }
+    uintptr_t models[rx::kMaxBodies];
+    double seen[rx::kMaxBodies];
+    for (int i = 0; i < rx::kMaxBodies; ++i) { models[i] = rx::g_body[i].model; seen[i] = rx::g_body[i].lastMs; }
+    bool bindNew = false;
+    const int slot = coopik::PickBodySlot(models, seen, rx::kMaxBodies, model, &bindNew);
+    if (bindNew) { rx::Bind(rx::g_body[slot], model, a); }
     rx::Body& b = rx::g_body[slot];
     const double dtMs = b.lastMs > 0.0 ? now - b.lastMs : 0.0;
     b.lastMs = now;
@@ -1071,6 +1146,8 @@ void CoopPoseApplyRemote(void* vis)
             ++b.shiftKept;
         }
     }
+    // 2026-11-30: the same for the torso turn's locals (rx::TorsoRestore) - before the hspine / spine reads below
+    rx::TorsoRestore(b, a);
     // THE POSITION KEY (after RUN CO1, trace 20261113_2035): the peer whose sent body root is nearest this body's root.
     float rootW[12];
     if (!rx::SafeMtx(a.world, model, b.el[rx::kRoot], rootW)) {

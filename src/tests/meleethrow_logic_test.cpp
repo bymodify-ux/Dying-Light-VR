@@ -351,8 +351,36 @@ static void fast_idle_does_nothing()
     CHECK(s.ev == FastEv::None && !s.writeRelease);
 }
 
+// 2026-11-30: the right trigger is the grapple's (the host run's four REFUSED lines were grapple presses with grapple_hand=1).
+static void grapple_owns_right_trigger()
+{
+    // grapple_hand right with the hook selected (GrapplePadSwap swaps L2 / R2): the grapple's.
+    CHECK(RightTriggerIsGrapple(true, 1, true, false, false));
+    // ... or while a rope holds.
+    CHECK(RightTriggerIsGrapple(true, 1, false, true, false));
+    // grapple_hand LEFT (default): the right trigger stays R2 - the melee throw may ready, hook selected or not.
+    CHECK(!RightTriggerIsGrapple(true, 0, true, false, false));
+    CHECK(!RightTriggerIsGrapple(true, 0, true, true, false));
+    // The rope layout off (grapple_rope_swing or climb_by_hand off): nothing is swapped.
+    CHECK(!RightTriggerIsGrapple(false, 1, true, true, false));
+    // Right hand, but neither the hook selected nor a rope: an ordinary right trigger.
+    CHECK(!RightTriggerIsGrapple(true, 1, false, false, false));
+    // The rope's pull withheld from R2 (GrappleRopeHoldsR2): always the grapple's, whatever the hand.
+    CHECK(RightTriggerIsGrapple(false, 0, false, false, true));
+    CHECK(RightTriggerIsGrapple(true, 0, false, true, true));
+
+    // Fed as "no melee in hand" (meleethrow.cpp): a grapple press with the hand high never readies.
+    Machine m;
+    const Params p = P();
+    Input i = In(0.0, 0.9f, kHigh, false);
+    i.meleeInHand = !RightTriggerIsGrapple(true, 1, true, false, false);
+    const Step s = m.Update(i, p);
+    CHECK(s.ev == Event::None && !s.sendReady && m.state() == State::Idle);
+}
+
 int main()
 {
+    grapple_owns_right_trigger();
     fast_backdate();
     fast_waits_for_start_then_launch_then_releases();
     fast_start_and_release_same_frame();

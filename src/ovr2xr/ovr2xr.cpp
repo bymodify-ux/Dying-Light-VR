@@ -2241,9 +2241,10 @@ const Setting kSettings[] = {
            "Ladders, pipes and poles are solid things you grab anywhere and climb by pulling, like ledges - walking into one or "
            "pressing use no longer starts the game's ladder climb. OFF: ladders, pipes and poles are the game's own."),
     S_BOOL("climb_room_check", dlvr::ClimbRoomCheck, "Climb up only where you fit", "Physical Parkour",
-           "Before climbing up from a hang, checks there is room for you on top. Room to stand: the normal climb-up. Room only to "
-           "crouch: you climb up and stay crouched until there is room to stand. No room: you keep hanging. Small debris lying on "
-           "the top does not count. OFF: the climb-up always runs, wherever it puts you."),
+           "Before climbing up from a hang or over a low ledge you grabbed, checks the space past the edge. Room to stand: the "
+           "normal climb-up. Room only to crouch: you climb up and stay crouched until there is room to stand. An open window "
+           "(something over the opening, a floor below on the far side): you vault through and drop into the room. No room: you "
+           "keep hanging. Small debris lying on the top does not count. OFF: the climb-up always runs, wherever it puts you."),
     S_BOOL("climb_skip_grab_anim", dlvr::ClimbSkipGrabAnim, "No grab animation", "Physical Parkour",
            "When a hand grabs a ledge, ladder or pole, the game's grab animation (which swings your body onto the ledge, sometimes "
            "through the wall) is skipped: you hang at once, and your body glides until your hand is on the spot it grabbed, at the "

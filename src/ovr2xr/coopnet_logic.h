@@ -468,10 +468,23 @@ public:
         m_delayMinMs = delayMinMs;
     }
 
-    // A sample with a seq not newer than the newest kept is dropped (late / duplicate).
-    void Push(const PoseSample& s, double arriveMs)
+    // A sample with a seq not newer than the newest kept is dropped (late / duplicate) - unless nothing arrived for the timeout first:
+    // then it is a NEW sender session (2026-11-30, co-op run "won't show movements ... fixes or breaks with reloads": the sender's seq is
+    // a per-process counter, so a partner who restarts the game and rejoins starts again at 1 while this buffer still holds their old
+    // run's newest - every packet was dropped until the new count passed it - as long again as the old run had lasted; and their clock
+    // offsets / playback time belonged to the old run). The buffer restarts on that sample; the ease weight carries on. Returns true
+    // when it restarted (coopnet.cpp logs it).
+    bool Push(const PoseSample& s, double arriveMs)
     {
-        if (m_n > 0 && s.seq <= m_s[(m_head + m_n - 1) % kCap].seq) { return; }
+        bool restarted = false;
+        if (m_n > 0 && s.seq <= m_s[(m_head + m_n - 1) % kCap].seq) {
+            if (!(arriveMs - m_lastArriveMs > m_timeoutMs)) { return false; }
+            m_head = 0;
+            m_n = 0;
+            m_offN = 0;
+            m_havePlay = false;
+            restarted = true;
+        }
         if (m_n == kCap) { m_head = (m_head + 1) % kCap; --m_n; }
         m_s[(m_head + m_n) % kCap] = s;
         ++m_n;
@@ -479,6 +492,7 @@ public:
         ++m_offN;
         m_lastArriveMs = arriveMs;
         m_have = true;
+        return restarted;
     }
 
     int Count() const { return m_n; }
