@@ -513,6 +513,156 @@ void TorsoTurnKeepsNeckTurnsChest()
     NEAR(PosDist(hs1New, hs1Old), 0.0f, 1e-4f);
 }
 
+// ===== 2026-11-30 the torso write guard (co-op run: "other player's hands sometimes start going around very fast") =====
+// A toy engine holding spine / spine1 / spine2 / neck locals; spine3 / hspine1 fixed. One receiver update = what cooppose.cpp does:
+// TorsoRestore (if guarded), TorsoTurn from the engine's locals, write, GuardArm. Returns hspine1's world yaw after the update.
+struct ToyTorso {
+    float Whs[12];
+    float game[kGuardLocals][12];     // the game's animated locals (spine, spine1, spine2, neck)
+    float eng[kGuardLocals][12];      // what the engine holds now
+    float L34[2][12];                 // spine3, hspine1 (never written)
+};
+float ToyUpdate(ToyTorso& t, LocalGuard* guard, float g, int* restoredN)
+{
+    float cur[kGuardLocals][12];
+    std::memcpy(cur, t.eng, sizeof(cur));
+    *restoredN = 0;
+    if (guard) {
+        bool r[kGuardLocals];
+        *restoredN = GuardRestore(*guard, cur, r);
+        for (int k = 0; k < kGuardLocals; ++k) { if (r[k]) { std::memcpy(t.eng[k], cur[k], sizeof(cur[k])); } }
+    }
+    float L[5][12];
+    std::memcpy(L[0], cur[0], sizeof(L[0])); std::memcpy(L[1], cur[1], sizeof(L[1])); std::memcpy(L[2], cur[2], sizeof(L[2]));
+    std::memcpy(L[3], t.L34[0], sizeof(L[3])); std::memcpy(L[4], t.L34[1], sizeof(L[4]));
+    float nL[3][12], nNeck[12], hs1[12];
+    CHECK(TorsoTurn(t.Whs, L, cur[3], g, nL, nNeck, hs1));
+    float ours[kGuardLocals][12];
+    for (int i = 0; i < 3; ++i) { std::memcpy(ours[i], nL[i], sizeof(ours[i])); }
+    std::memcpy(ours[3], nNeck, sizeof(ours[3]));
+    std::memcpy(t.eng, ours, sizeof(t.eng));
+    if (guard) { GuardArm(*guard, cur, ours); }
+    return YawOf(hs1);
+}
+void ToyInit(ToyTorso& t)
+{
+    const float ax1[3] = { 0.0f, 0.0f, 1.0f }, ax2[3] = { 1.0f, 0.0f, 0.0f };
+    float R0[9];
+    const float up[3] = { 0.0f, 1.0f, 0.0f };
+    AxisAngle(up, 0.3f, R0);
+    Compose34(R0, 5.0f, 1.0f, -2.0f, t.Whs);
+    for (int i = 0; i < kGuardLocals; ++i) {
+        float Ri[9];
+        AxisAngle(i % 2 ? ax1 : ax2, 0.05f * static_cast<float>(i + 1), Ri);
+        Compose34(Ri, 0.0f, 0.12f, 0.01f * static_cast<float>(i), t.game[i]);
+    }
+    for (int i = 0; i < 2; ++i) {
+        float Ri[9];
+        AxisAngle(ax2, 0.02f * static_cast<float>(i + 1), Ri);
+        Compose34(Ri, 0.0f, 0.1f, 0.0f, t.L34[i]);
+    }
+    std::memcpy(t.eng, t.game, sizeof(t.eng));
+}
+float ToyGameYaw(const ToyTorso& t)
+{
+    float P[12];
+    std::memcpy(P, t.Whs, sizeof(P));
+    for (int i = 0; i < 3; ++i) { WorldFromLocal(P, t.game[i], P); }
+    WorldFromLocal(P, t.L34[0], P);
+    WorldFromLocal(P, t.L34[1], P);
+    return YawOf(P);
+}
+
+// The bug, then the guard. A body the game stops re-animating: unguarded, every update turns the already-turned torso again (the chest
+// - and the arms hung off it - spin by g per update); guarded, the chest holds at the game's yaw + g on every update.
+void TorsoGuardStopsTheSpin()
+{
+    const float g = 0.5f;   // ~29 deg - inside the 60 deg cap, a typical drawn-body lag
+    ToyTorso t;
+    ToyInit(t);
+    const float y0 = ToyGameYaw(t);
+    int n = 0;
+    // the miss on purpose: no guard, the game never re-animates -> +g per update
+    for (int u = 1; u <= 4; ++u) {
+        const float y = ToyUpdate(t, nullptr, g, &n);
+        NEAR(WrapPi(y - y0), WrapPi(g * static_cast<float>(u)), 1e-3f);
+    }
+    // guarded: the same frozen body holds still
+    ToyInit(t);
+    LocalGuard guard;
+    for (int u = 1; u <= 20; ++u) {
+        const float y = ToyUpdate(t, &guard, g, &n);
+        NEAR(WrapPi(y - y0), g, 1e-3f);
+        CHECK(n == (u == 1 ? 0 : kGuardLocals));   // from the 2nd update on, all four still held our write
+    }
+}
+
+// The game re-animates every update: the guard never trips (nothing restored), the turn is the same as unguarded.
+void TorsoGuardIdleWhenReanimated()
+{
+    const float g = -0.4f;
+    ToyTorso t;
+    ToyInit(t);
+    const float y0 = ToyGameYaw(t);
+    LocalGuard guard;
+    for (int u = 1; u <= 10; ++u) {
+        std::memcpy(t.eng, t.game, sizeof(t.eng));   // the game's animation overwrote our write
+        int n = -1;
+        const float y = ToyUpdate(t, &guard, g, &n);
+        CHECK(n == 0);
+        NEAR(WrapPi(y - y0), g, 1e-3f);
+    }
+}
+
+// Per local: one re-animated, three not -> only the three come back; an unarmed guard restores nothing; restoring disarms it.
+void TorsoGuardPerLocal()
+{
+    LocalGuard guard;
+    float base[kGuardLocals][12], ours[kGuardLocals][12], cur[kGuardLocals][12];
+    for (int k = 0; k < kGuardLocals; ++k) {
+        for (int i = 0; i < 12; ++i) {
+            base[k][i] = static_cast<float>(k * 100 + i);
+            ours[k][i] = static_cast<float>(k * 100 + i) + 0.5f;
+        }
+    }
+    bool r[kGuardLocals];
+    std::memcpy(cur, ours, sizeof(cur));
+    CHECK(GuardRestore(guard, cur, r) == 0);                     // never armed
+    CHECK(!r[0] && !r[1] && !r[2] && !r[3]);
+    GuardArm(guard, base, ours);
+    std::memcpy(cur, ours, sizeof(cur));
+    cur[1][5] = 7.0f;                                            // the game wrote spine1
+    CHECK(GuardRestore(guard, cur, r) == 3);
+    CHECK(r[0] && !r[1] && r[2] && r[3]);
+    CHECK(std::memcmp(cur[0], base[0], sizeof(cur[0])) == 0);
+    NEAR(cur[1][5], 7.0f, 0.0f);                                 // the game's fresh value kept
+    CHECK(!guard.wrote);
+    std::memcpy(cur, ours, sizeof(cur));
+    CHECK(GuardRestore(guard, cur, r) == 0);                     // disarmed until the next write
+}
+
+// The slots: a stale body is gone (an empty slot never is); the model's own slot is kept, else an empty one, else the oldest.
+void BodySlotsForgetStaleBodies()
+{
+    CHECK(BodyGone(10000.0, 4000.0, 5000.0));
+    CHECK(!BodyGone(10000.0, 6000.0, 5000.0));
+    CHECK(!BodyGone(10000.0, 0.0, 5000.0));                      // never seen = empty, not stale
+    uintptr_t m[3] = { 0x100, 0x200, 0x300 };
+    double seen[3] = { 50.0, 10.0, 30.0 };
+    bool bind = true;
+    CHECK(PickBodySlot(m, seen, 3, 0x300, &bind) == 2);
+    CHECK(!bind);
+    CHECK(PickBodySlot(m, seen, 3, 0x400, &bind) == 1);           // full: the least recently seen
+    CHECK(bind);
+    m[2] = 0; seen[2] = 0.0;                                     // a slot freed by the stale sweep
+    CHECK(PickBodySlot(m, seen, 3, 0x400, &bind) == 2);
+    CHECK(bind);
+    // the reload case: the stale body at 0x200 is forgotten, a new model reusing 0x200 is bound afresh, not inherited
+    m[1] = 0; seen[1] = 0.0;
+    CHECK(PickBodySlot(m, seen, 3, 0x200, &bind) == 1);
+    CHECK(bind);
+}
+
 // A sent rotation + the game's translation; RotSane passes a rotation and refuses a stale / scaled / NaN matrix.
 void LocalFromQAndRotSane()
 {
@@ -563,6 +713,10 @@ int main()
     RUN(TurnWorldYRaisesYaw);
     RUN(TorsoTurnKeepsNeckTurnsChest);
     RUN(LocalFromQAndRotSane);
+    RUN(TorsoGuardStopsTheSpin);
+    RUN(TorsoGuardIdleWhenReanimated);
+    RUN(TorsoGuardPerLocal);
+    RUN(BodySlotsForgetStaleBodies);
     std::printf("%d failure(s)\n", g_fail);
     return g_fail;
 }

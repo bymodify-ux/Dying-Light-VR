@@ -13,6 +13,8 @@
 #include "../common/buildrva.h"   // Steam / EGL build and the allowlisted EGL rvas (InstallDetour, camyaw chain)
 #include "../common/log.h"
 #include "aimhook.h"      // FireAimFromBarrel - gates PublishBarrelBore
+#include "animhold_logic.h"   // animhold::IdentityChanged - ANIMHOLD re-observes on a new map / pose state / matrix array (2026-11-29)
+#include "bodyhold_logic.h"   // bodyhold::RecordFaults / RootRefCheck / ShouldWriteStanding - the climb body hold's records (2026-11-30)
 #include "armfit.h"       // ArmFitWanted / ArmFitNote - the arm calibration (SPEC-ARM-FIT stage 1)
 #include "calibraw_logic.h"   // kRestAuthored - HandPostForSide's main-menu rest (trace 20261116_1126)
 #include "bodygrab.h"     // BodyGrabTick - grab bodies by hand, driven from HookTail (plan 2026-10-23-body-grab Task 3)
@@ -33,8 +35,11 @@
 #include "reload_hands.h"          // reload::PumpAnimFrame (inline kPumpAnim) - PumpFingersApply, the pump's C13 fingers (pump plan Task 4)
 #include "dbarrel_hands.h"         // reload::DbFrameAt (inline kDbOpen / kDbPull / kDbLoad) - DbFingersApply, the double-barrel (2026-11-07)
 #include "roomscale.h"    // RoomscaleProbeTick - roomscale Task 7a's log-only probe, driven from HookTail (plan 2026-10-27)
+#include "climbprobe.h"   // ClimbProbeTick - climbing P0's log-only probe, driven from HookTail (docs/design_climbing_overhaul.md §6)
+#include "climbhand.h"    // ClimbHandTick - hand climbing P1's detour install + 5 s line, driven from HookTail (same doc §6)
 #include "rootyaw_logic.h"   // walk root + spine-top yaw hold math (trace 20261117_1730_root_yaw_hold; BETA port 20261117_1600)
 #include "physcrouch.h"   // physical crouch (plan 2026-10-27 Task 9): EyePointApply publishes the duck factor
+#include "walkview_logic.h"   // walk_view_steady - the walk / strafe pose kept off the view (EyePointApply, 2026-11-28)
 #include "bownock.h"      // BowNockTick / BowNockNoBow - the bow's manual nock (bow_manual_nock), called from BowDrawTick
 #include "lidhand.h"      // LidHandTick - hand-open lids (spec 2026-11-18-hand-open-lids-design), called from BowDrawTick
 #include "grappleaim.h"   // BowReticle3d - gates PublishBowRay
@@ -1568,6 +1573,12 @@ float CamEyeUpMm = 0.0f;
 //      the DOWNWARD part of the arc; the removed part is handed to the hand anchor too (the rig subtracts the full arc).
 //      SHIPPED 0.5 since 2026-10-02 = Jay's disk (INV-348).
 float CamEyeArcDrop = 0.5f;
+// [DEP: walk_view_steady] required-for=the view not riding the walk / strafe pose (tester 2026-11-28: "When walking sideways the
+//      character changes pose and the view shifts a bit, which is uncomfortable in multiplayer, can we make it so that the view
+//      doesn't shift without disabling the pose"). (WalkViewSteady) tree=LOADBEARING. DEFAULT ON. On foot, standing, the camera base
+//      is pulled to the one remembered while standing still (walkview_logic.h); the pose itself is untouched, so other players see
+//      it as before. The hand anchor gets the same shift. Live; arms the +C75380 hook at launch like the cam_eye_ switches.
+bool  WalkViewSteady = true;
 // [DEP: anim_suppress_sway] required-for=A/B "C" of INV-286 - the CONTROL: gamedll C04A30 (UpdateBodyModyfication's
 //      velocity/turn-rate sway) is not called. (AnimSuppressSway) tree=INERT. DEFAULT OFF. INV-286 predicts NO visible
 //      change (its shoulder displacement never reached the drawn arm; its hand rotation is overwritten by our tail write).
@@ -13276,6 +13287,16 @@ bool SolveArmIk(const ArmSide& side)
         }
     }
 
+    // [LOADBEARING: climb_pin_hands] hand climbing P4 (docs/design_climbing_overhaul.md §4.8): a hand holding a ledge is DRAWN on the
+    // ledge point it holds - T moves by (that point - the hand), the pad thread's own measure (climbhand.cpp ClimbHandPinShift). After
+    // the collision stops (the ledge wins), before the reach clamp (the arm still cannot stretch). COST off / not holding: one bool
+    // test + a shared lock.
+    {
+        float pin[3];
+        if (ClimbHandPinShift(aidx == 0 ? 1 : 0, pin)) {   // arm 0 = right = climbing hand 1
+            T[0] += pin[0]; T[1] += pin[1]; T[2] += pin[2];
+        }
+    }
     float v[3] = { T[0]-S[0], T[1]-S[1], T[2]-S[2] };
     float d = VecLen(v[0], v[1], v[2]);
     // [PROBE: HEADTURN] gate=diag_head_turn  site=HEADSET  log-only=yes
@@ -20691,6 +20712,12 @@ void __fastcall HookTail(void* ent)
     // diag_roomscale_probe (plan 2026-10-27-roomscale-physical-crouch Task 7a): log-only, after the frame's physics step, so the
     // control object's world position is this update's. Off: one bool test; on: roomscale.cpp's 0.5 s cost.
     RoomscaleProbeTick();
+    // diag_climb_probe (docs/design_climbing_overhaul.md §6 P0): log-only, right after the roomscale probe for the same reason (this
+    // update's world position). Off: one bool test; on: climbprobe.cpp's per-update cost (table reads; more only inside a climb).
+    ClimbProbeTick();
+    // climb_by_hand (docs/design_climbing_overhaul.md §6 P1): installs the ledge-grab start detour the first time the switch is on, and
+    // writes the 5 s [CLIMBHAND] line. Off and not installed: one bool test.
+    ClimbHandTick();
     // breakout_physical (plan 2026-10-24-physical-breakout Task 3): after this frame's grab update (RESEARCH-BREAKOUT "Build
     // constants" (a): OnFrame :250 updates the GrabController, OnPostUpdate :430 runs this tail, one thread). Off: one bool test;
     // on: breakout.cpp BreakoutTick's cost (guarded reads; a game call only once per shove).
@@ -21921,7 +21948,11 @@ void Before(uintptr_t a1, float h, float dt)
     const bool on = ComfortBodyFollowsHead;
     uintptr_t vt = 0;
     bool fault = false;
-    const bool owned = on && snap::LookOwned(a1, vt, fault);
+    // [LOADBEARING: climb_by_hand head-follow pause] (hand climbing P2 round 4, docs/design_climbing_overhaul.md §8.13; tester
+    //      2026-11-26: "it snaps my eyes back ... the snapping should go"): while the ledge grab runs with hands climbing, the fold is
+    //      paused as if another controller owned the look - turning the hanging body with the head swings the head bone the camera
+    //      sits on. The outstanding yaw folds in when the climb ends (the paused path's own resume). COST: two bool tests + one read.
+    const bool owned = on && !ClimbHandFreezesBody() && snap::LookOwned(a1, vt, fault);
     const float prevFolded = g_s.folded;
     const unsigned long long prevObj = g_s.obj;
     headfollow::Step st = headfollow::Update(g_s, a1, h, owned);
@@ -22790,13 +22821,35 @@ Reason Decide(uintptr_t a1, const float* w, float* send)
     return kFixed;
 }
 
+// MoveController is the player's active controller (walking / jumping / falling - not a ladder, rope, zipline, vehicle, climb).
+bool MoveCtlActive(uintptr_t a1)
+{
+    __try {
+        const uintptr_t mc = g_supplier(a1);
+        return mc != 0 && *reinterpret_cast<const uintptr_t*>(mc) == g_moveVt;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void* __fastcall Hook(uintptr_t a1, float* w)
 {
     if (reinterpret_cast<uintptr_t>(_ReturnAddress()) != g_ret || !w) { return g_true(a1, w); }   // other callers: untouched
     float send[3];
+    // [LOADBEARING: climb_hand_motion] hand climbing P2 (docs/design_climbing_overhaul.md §8.1 (b), §8.4): while the ledge grab
+    //      hangs, the body moves at the velocity this call hands the physics; the hands' velocity replaces the game's zero. The
+    //      active controller is then EdgeGrab, never MoveController, so the look-turn below passes it through anyway.
+    //      P4 round 5: after a launch the override also adds the launch's horizontal speed to the walk's own vector (the carry), so
+    //      it runs AFTER the look-turn and takes its result. COST off / not climbing: two bool tests.
     const Reason r = Decide(a1, w, send);
     InterlockedIncrement64(&g_win[r]);
     Window(GetTickCount64());
+    float climb[3];
+    // [LOADBEARING: grapple_rope_swing] P7 (design §8.21): while the grappling hook's rope holds the player, the rope's velocity
+    //      replaces the game's pull (and any climb override - a climb that starts lets the rope go first). COST no rope: a few reads.
+    const bool moveCtl = MoveCtlActive(a1);
+    if (ClimbByHand && GrappleRopeWalk(a1, send, climb, moveCtl)) { return g_true(a1, climb); }
+    if (ClimbByHand && ClimbHandWalkOverride(a1, send, climb, moveCtl)) { return g_true(a1, climb); }
     return g_true(a1, send);
 }
 
@@ -22805,11 +22858,12 @@ void* __fastcall Hook(uintptr_t a1, float* w)
 void Install()
 {
     if (g_installed) { return; }
-    if (!ComfortBodyFollowsHead) {
+    // (+ climb_by_hand: hand climbing P2 sends its velocity through this detour - ClimbHandWalkOverride)
+    if (!ComfortBodyFollowsHead && !ClimbByHand) {
         if (InterlockedCompareExchange(&g_saidOff, 1, 0) == 0) {
             // [PROBE: WALKLOOK] gate=comfort_body_follows_head (install)  site=HEADSET  log-only=no
-            LOG("boneblend: [WALKLOOK] NOT INSTALLED - comfort_body_follows_head=0 (walking is the game's own; switching it on "
-                "installs the hook on the next rig tick)");
+            LOG("boneblend: [WALKLOOK] NOT INSTALLED - comfort_body_follows_head=0 and climb_by_hand=0 (walking is the game's own; "
+                "switching either on installs the hook on the next rig tick)");
         }
         return;
     }
@@ -22841,8 +22895,9 @@ void Install()
         static_cast<unsigned long long>(kRva), ::dlvr::buildrva::BuildName(::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll)),
         g_xform ? "resolved" : "*** NOT RESOLVED ***", ok ? "OK" : "FAILED", committed ? "yes" : "NO", attempts,
         reinterpret_cast<void*>(g_ret), reinterpret_cast<void*>(g_moveVt), reinterpret_cast<void*>(g_supplier),
-        (ok && committed) ? " - LIVE: walking follows the look while body-follows-head folds"
-                          : " - *** NOT LIVE: a held-out arm steers walking this session ***");
+        (ok && committed) ? " - LIVE: walking follows the look while body-follows-head folds; hand climbing moves the hanging body"
+                          : " - *** NOT LIVE: a held-out arm steers walking, and hand climbing cannot move a hanging body, this "
+                            "session ***");
 }
 
 }  // namespace walklook
@@ -24926,6 +24981,37 @@ int SnapTurnStatus(const char** why)
                           "which needs diag_bone_blend_probe=1 and the game module loaded";
     }
     return live == 1 ? 1 : (live < 0 ? -1 : 0);
+}
+
+// Hand climbing P4 (log-only probe, climbhand.cpp): the look as the game holds it this update - LookController's own look window
+// (ILookController slots +64 max / +72 min, (yaw, pitch) each - the getters +BA1350 clamps with, read as lookpitch::ReadPitchLimits
+// does) and the player's camera yaw +4460, look yaw +4468 and look pitch +4472. out = { maxYaw, maxPitch, minYaw, minPitch, camYaw,
+// lookYaw, lookPitch }. *isLook = LookController owns the look (the window is only read then). False = not resolved / a fault.
+// Game thread.
+bool HangLookSample(uintptr_t player, float out[7], bool* isLook)
+{
+    *isLook = false;
+    if (!camyaw::lookpitch::g_select || !player) { return false; }
+    uintptr_t iface = 0, vt = 0;
+    if (!camyaw::lookpitch::ActiveIface(player, iface, vt)) { return false; }
+    __try {
+        out[4] = *reinterpret_cast<const float*>(player + 4460);
+        out[5] = *reinterpret_cast<const float*>(player + 4468);
+        out[6] = *reinterpret_cast<const float*>(player + 4472);
+        out[0] = out[1] = out[2] = out[3] = NAN;
+        if (iface && vt - camyaw::lookpitch::g_gd == camyaw::lookpitch::LookVt()) {
+            *isLook = true;
+            const uintptr_t* tbl = *reinterpret_cast<uintptr_t* const*>(iface);
+            alignas(16) unsigned char bmax[16] = {};
+            alignas(16) unsigned char bmin[16] = {};
+            const float* mx = reinterpret_cast<camyaw::lookpitch::PairFn>(tbl[64 / 8])(iface, bmax);
+            const float* mn = reinterpret_cast<camyaw::lookpitch::PairFn>(tbl[72 / 8])(iface, bmin);
+            if (mx && mn) { out[0] = mx[0]; out[1] = mx[1]; out[2] = mn[0]; out[3] = mn[1]; }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
 }
 
 // comfort_body_follows_head's status, by NAME, outside the rig: camyaw::follow only runs inside the detour, so a run
@@ -27888,6 +27974,7 @@ struct AnimHoldSlot {
     unsigned  flagsBefore = 0;      // the dword as we found it
     bool      cleared     = false;  // WE cleared bit 9 and must put it back
     float     q0[4]       = {};     // the held quaternion, read on the arming tick
+    float     rec0[12]    = {};     // the whole record as held (after a standing write) - what a heal puts back (2026-11-30)
     float     driftNow    = 0.0f;   // degrees, this tick
     float     driftMax    = 0.0f;   // degrees, since arming
     LONG64    rewrites    = 0;      // ticks on which bit 9 was found SET again after we cleared it
@@ -27962,10 +28049,43 @@ unsigned  g_ahThrBits[kAhThrCount] = {};
 bool AhThrHoldsT(int p6) { return p6 == 2 || p6 == 5 || p6 == 7 || p6 == 8; }   // hspine, spine2, hspine1, eyecamera
 bool      g_ahThrHeld    = false;   // some of OUR bits are cleared now
 bool      g_ahThrEpisode = false;   // a throwable-out episode is being handled (armed once per episode, never re-armed per poll)
+bool      g_ahThrByClimb = false;   // P4 round 12: this episode was armed by a hand-climb ledge grab (climb_hold_body), not a throwable
 bool      g_ahProved     = false;   // the current g_ahMap passed ANIMHOLD's proof
 bool      g_ahThrSaidWait = false, g_ahThrSaidReady = false;
 LONG64    g_ahThrArms = 0, g_ahThrReleases = 0;
 ULONGLONG g_ahThrLastCheck = 0;
+
+// ---- the climb hold's STANDING references (tester 2026-11-30: "body poses after mantles are often bugged, especially after playing for
+// a long time"; bodyhold_logic.h). The climb arm froze "the pose it has now" - 17 of 112 grabs in the run armed < 1.5 s after the previous
+// hold let go (hold #55, 02:45:26.571: 0.14 s after CLIMB-UP #23), so the climb-up's / jump's bent spine was held through the next hang
+// and climb-up. Each held slot's pose-state record is latched here while the player STANDS STILL (bip01 at the standing record, every
+// slot record unchanged for 10 ticks, no hold of ours on any of them), per map; the climb arm writes it into a record that is more than
+// bodyhold::kWriteStandingDeg off it. Keyed by map + entry + element: a moved map, a rebuilt entry or another outfit's element numbers
+// never reuse it. COST: nothing unless standing still at the standing root; then 12 guarded 48-byte reads per AnimHoldTick call.
+float     g_stdRef[kAhThrCount][12] = {};
+float     g_stdPrev[kAhThrCount][12] = {};
+bool      g_stdHave[kAhThrCount] = {};
+int       g_stdEntry[kAhThrCount] = {};
+int       g_stdElem[kAhThrCount] = {};
+uintptr_t g_stdMap = 0;          // the map g_stdEntry / g_stdRef belong to (0 = nothing resolved)
+int       g_stdStill = 0;        // ticks in a row with every slot record unchanged while standing
+LONG64    g_stdLatches = 0, g_stdBadRecords = 0;
+LONG64    g_ahHeals = 0;         // held records put back by the 1 Hz check (run total)
+
+// A pose-state record write (layout: t 0..2, q 4..7, s 8..10 - INV-283 / INV-657): always q, t / s only when asked. Floats 3 and 11 are
+// never touched.
+bool AhRecWrite(uintptr_t at, const float* k12, bool withT, bool withS)
+{
+    __try {
+        volatile float* p = reinterpret_cast<volatile float*>(at);
+        if (withT) { p[0] = k12[0]; p[1] = k12[1]; p[2] = k12[2]; }
+        p[4] = k12[4]; p[5] = k12[5]; p[6] = k12[6]; p[7] = k12[7];
+        if (withS) { p[8] = k12[8]; p[9] = k12[9]; p[10] = k12[10]; }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 
 // Is a throwable out? 1 = yes, 0 = no, -1 = unreadable. ctrl = [player+0xC28] (INV-563), player = route 2 (SwPlayerObjNow,
 // INV-570 - equal to route 1 in every run that compared them). [ctrl+0x74] is QuickThrow's restore-owed byte (INV-573: set
@@ -28026,12 +28146,16 @@ void AhThrRelease(uintptr_t pE, const char* why)
         reinterpret_cast<void*>(mapNow));
 }
 
-void AhThrArm(uintptr_t map, uintptr_t trs, int n, unsigned b74, unsigned b16)
+void AhThrArm(uintptr_t map, uintptr_t trs, int n, unsigned b74, unsigned b16, bool byClimb)
 {
     int held = 0;
     char buf[640];
     int w = 0;
     buf[0] = '\0';
+    // climb_hold_body (2026-11-30, bodyhold_logic.h): the standing write's tally for the ARMED line
+    int stdWritten = 0, stdKept = 0, stdNoRef = 0, stdFailed = 0;
+    float stdMaxOff = 0.0f;
+    const char* stdMaxName = "-";
     for (int s = 0; s < kAhThrCount; ++s) {
         AnimHoldSlot& h = g_ahThr[s];
         h = AnimHoldSlot{};
@@ -28079,11 +28203,34 @@ void AhThrArm(uintptr_t map, uintptr_t trs, int n, unsigned b74, unsigned b16)
                     unsigned before = 0;
                     if (SafeAnd32(fAt, ~mask, &before)) {
                         for (int i = 0; i < 4; ++i) { h.q0[i] = k[4 + i]; }
+                        for (int i = 0; i < 12; ++i) { h.rec0[i] = k[i]; }
                         h.flagsBefore = before;
                         h.cleared = true;
                         g_ahThrBits[s] = mask;
                         ++held;
                         res = tOnly ? "HELD T" : ((mask & kAhPosBit) ? "HELD R+T" : "HELD");
+                        // [LOADBEARING: climb_hold_body] tester 2026-11-30 ("body poses after mantles are often bugged"): a climb's hold
+                        //      freezes the STANDING pose, not whatever clip the grab met (a climb-up still blending out, the jump). Only
+                        //      the channels WE cleared are written - bit 9 always here, bit 8 when it is ours too; the engine keeps writing
+                        //      the rest. No reference latched on this map = held as found, as before.
+                        if (byClimb && (mask & kAhRotBit)) {
+                            const bool haveRef = g_stdMap == map && g_stdHave[s] && g_stdEntry[s] == h.entry && g_stdElem[s] == h.elem;
+                            float off = 0.0f;
+                            if (!haveRef) {
+                                ++stdNoRef;
+                            } else if (!bodyhold::ShouldWriteStanding(true, g_stdRef[s], k, &off)) {
+                                ++stdKept;
+                            } else if (AhRecWrite(trs + static_cast<uintptr_t>(h.entry) * 0x30, g_stdRef[s], (mask & kAhPosBit) != 0,
+                                                  false)) {
+                                ++stdWritten;
+                                for (int i = 0; i < 4; ++i) { h.q0[i] = g_stdRef[s][4 + i]; h.rec0[4 + i] = g_stdRef[s][4 + i]; }
+                                if (mask & kAhPosBit) { for (int i = 0; i < 3; ++i) { h.rec0[i] = g_stdRef[s][i]; } }
+                                if (off > stdMaxOff) { stdMaxOff = off; stdMaxName = nm; }
+                                res = (mask & kAhPosBit) ? "HELD R+T STANDING" : "HELD STANDING";
+                            } else {
+                                ++stdFailed;   // the bits stay cleared: held as found
+                            }
+                        }
                     } else {
                         res = "flags write FAULTED";
                     }
@@ -28095,11 +28242,77 @@ void AhThrArm(uintptr_t map, uintptr_t trs, int n, unsigned b74, unsigned b16)
     }
     g_ahThrHeld = held > 0;
     ++g_ahThrArms;
+    char climbBuf[320];
+    climbBuf[0] = '\0';
+    if (byClimb) {
+        _snprintf_s(climbBuf, sizeof(climbBuf), _TRUNCATE,
+                    " | CLIMB STANDING POSE (bodyhold_logic.h): written on %d slot(s) (largest arm-time offset %.1f deg, %s), already "
+                    "within %.0f deg %d, no standing reference latched on this map %d (held as found - stand still once), write "
+                    "FAULTED %d (held as found)",
+                    stdWritten, static_cast<double>(stdMaxOff), stdMaxName, static_cast<double>(bodyhold::kWriteStandingDeg), stdKept,
+                    stdNoRef, stdFailed);
+    }
     LOG("boneblend: [ANIMHOLD] THROWABLE HOLD ARMED #%lld - a throwable is out (restore-owed [ctrl+0x74] %u, active +16 %u): %d of %d "
         "body elements stop taking rotation from the animation (R+T = translation too; T = translation ONLY; the 11th, pelvis, "
-        "only with rig_throwable_hold_pelvis=%d; the 12th, l_clavicle, position only with rig_throwable_hold_lclavicle=%d):%s map %p.",
+        "only with rig_throwable_hold_pelvis=%d; the 12th, l_clavicle, position only with rig_throwable_hold_lclavicle=%d):%s map %p%s.",
         static_cast<long long>(g_ahThrArms), b74, b16, held, kAhThrCount, RigThrowableHoldPelvis ? 1 : 0,
-        RigThrowableHoldLClavicle ? 1 : 0, buf, reinterpret_cast<void*>(map));
+        RigThrowableHoldLClavicle ? 1 : 0, buf, reinterpret_cast<void*>(map), climbBuf);
+}
+
+// Once a second while held (2026-11-30, bodyhold_logic.h HealHeldRecord): a held record is frozen ONLY by its cleared write-enable bit -
+// nothing in the engine refreshes it any more, so whatever lands in it stays for the rest of the hold. Each channel WE hold (rotation;
+// translation where bit 8 is ours) is checked; a rotation that only lost its unit length is renormalised, anything else is put back to
+// the value the hold froze (rec0). Channels the engine still writes are not judged (it refreshes them every frame).
+// COST: per held slot one guarded 48-byte read; a write only on a fault.
+// [PROBE: ANIMHOLD] gate=rig_throwable_body_hold,climb_hold_body  site=HEADSET  log-only=no
+void AhThrHealHeld(uintptr_t pE)
+{
+    const uintptr_t trs = pE ? SafeReadPtr(pE + 0x1920) : 0;
+    if (!trs || trs != static_cast<uintptr_t>(g_ahTrs)) { return; }   // not the pose state the hold armed on: never written
+    for (int s = 0; s < kAhThrCount; ++s) {
+        AnimHoldSlot& h = g_ahThr[s];
+        if (!h.cleared || h.entry < 0 || !AhEntryStill(g_ahMap, h.entry, h.elem)) { continue; }
+        const unsigned bits = g_ahThrBits[s];
+        const bool ownR = (bits & kAhRotBit) != 0, ownT = (bits & kAhPosBit) != 0;
+        const uintptr_t at = trs + static_cast<uintptr_t>(h.entry) * 0x30;
+        float cur[12] = {};
+        if (!SafeReadMtx34(at, cur)) { continue; }
+        // judge only our channels: the others get neutral values (t 0, s 1) and the held rotation
+        float judge[12] = {};
+        for (int i = 0; i < 4; ++i) { judge[4 + i] = ownR ? cur[4 + i] : h.rec0[4 + i]; }
+        for (int i = 0; i < 3; ++i) { judge[i] = ownT ? cur[i] : 0.0f; judge[8 + i] = 1.0f; }
+        if (!ownR) { if (!bodyhold::QuatNormalize(judge + 4)) { judge[4] = judge[5] = judge[6] = 0.0f; judge[7] = 1.0f; } }
+        const unsigned faults = bodyhold::RecordFaults(judge);
+        const bodyhold::HealAction act = bodyhold::HealHeldRecord(judge);
+        if (act == bodyhold::kHealNone) { continue; }
+        float put[12] = {};
+        for (int i = 0; i < 12; ++i) { put[i] = cur[i]; }
+        const char* how = nullptr;
+        bool ok = false;
+        if (act == bodyhold::kHealRenormalize && ownR) {
+            ok = bodyhold::QuatNormalize(put + 4) && AhRecWrite(at, put, false, false);
+            how = "rotation renormalised";
+        } else {
+            for (int i = 0; i < 4; ++i) { put[4 + i] = h.rec0[4 + i]; }
+            for (int i = 0; i < 3; ++i) { put[i] = h.rec0[i]; }
+            const bool qOk = bodyhold::QuatNormalize(put + 4);
+            const bool tOk = bodyhold::Finite(put[0]) && bodyhold::Finite(put[1]) && bodyhold::Finite(put[2]);
+            ok = qOk && (!ownT || tOk) && AhRecWrite(at, put, ownT, false);
+            how = "the held value written back";
+        }
+        ++g_ahHeals;
+        if (g_ahHeals <= 40) {
+            // [PROBE: ANIMHOLD] gate=rig_throwable_body_hold,climb_hold_body  site=HEADSET  log-only=no
+            LOG("boneblend: [ANIMHOLD] HELD RECORD HEALED #%lld (%s hold #%lld) - %s (element %d, entry %d): %s (|q|^2 %.4f, t (%+.4f "
+                "%+.4f %+.4f)) -> %s: %s. Nothing refreshes a held record, so a fault here would have stayed for the rest of the hold.%s",
+                static_cast<long long>(g_ahHeals), g_ahThrByClimb ? "climb" : "throwable", static_cast<long long>(g_ahThrArms),
+                kP6Names[kAhThrP6[s]], h.elem, h.entry, bodyhold::RecordFaultWhat(faults),
+                static_cast<double>(cur[4] * cur[4] + cur[5] * cur[5] + cur[6] * cur[6] + cur[7] * cur[7]),
+                static_cast<double>(cur[0]), static_cast<double>(cur[1]), static_cast<double>(cur[2]), how,
+                ok ? "done" : "*** NOT WRITTEN (the held value is unusable or the write faulted) ***",
+                g_ahHeals == 40 ? " (line cap reached - further heals are counted only)" : "");
+        }
+    }
 }
 
 // Every AnimHoldTick call (the bone-blend tick, NOT the 1 Hz cadence - the hold must land before the throw clip blends in).
@@ -28111,11 +28324,13 @@ void AhThrStep(uintptr_t pE)
             AhThrRelease(pE, AnimHoldUpper ? "anim_hold_upper now holds these elements itself" : "setting turned off");
         }
         g_ahThrEpisode = false;
+        g_ahThrByClimb = false;
         return;
     }
     if (!g_ahProved || g_ahRefused || !g_ahMap) {
         if (g_ahThrHeld) { AhThrRelease(pE, "ANIMHOLD's proof is gone (refused, unproven or the map moved)"); }
         g_ahThrEpisode = false;
+        g_ahThrByClimb = false;
         if (!g_ahThrSaidWait) {
             g_ahThrSaidWait = true;
             LOG("boneblend: [ANIMHOLD] THROWABLE HOLD WAITING (logged once) - rig_throwable_body_hold=1, but ANIMHOLD has not proven "
@@ -28125,8 +28340,23 @@ void AhThrStep(uintptr_t pE)
         return;
     }
     unsigned b74 = 0, b16 = 0;
-    const int out = AhThrowableOut(&b74, &b16);
+    int out = AhThrowableOut(&b74, &b16);
+    // [LOADBEARING: climb_hold_body] hand climbing P4 round 12 (tester 2026-11-27, after climb_view_rigid: "the body tends to lean
+    //      forward a ton, sometimes actually bending at the torso ... Probably related to animations or poses"): the ledge grab's hang /
+    //      climb clips bend the spine, neck and head forward. While the ledge grab runs in hand mode this same hold arms (the episode
+    //      starts with the grab, so the held pose is the upright one the grab began from) and lets go when it ends. A throwable out
+    //      keeps it armed as before.
+    //      Round 4 (tester 2026-11-28: the body "shortly moves to under the ledge and quickly comes back" when a grab ends): held for
+    //      0.5 s after the grab too, while the hang / climb clip blends out (ClimbHandBodyHeld, climbhand_logic.h BodyHoldTail).
+    const bool byClimb = out != 1 && ClimbHoldBody && ClimbHandBodyHeld();
+    if (byClimb) { out = 1; }
     if (out == 1 && !g_ahThrEpisode) {
+        g_ahThrByClimb = byClimb;
+        if (byClimb) {
+            LOG("boneblend: [ANIMHOLD] CLIMB BODY HOLD - a hand-climb ledge grab started: the upper body keeps the pose it has now "
+                "(climb_hold_body), through the hang and the climb-up, until the grab ends (the ARMED line below; '(restore-owed / "
+                "active)' are the throw controller's bytes, 0 here).");
+        }
         g_ahThrEpisode = true;
         const uintptr_t map = SafeReadPtr(pE + 0x1908);
         const uintptr_t trs = SafeReadPtr(pE + 0x1920);
@@ -28138,10 +28368,12 @@ void AhThrStep(uintptr_t pE)
                 reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(trs), n);
             return;
         }
-        AhThrArm(map, trs, n, b74, b16);
+        AhThrArm(map, trs, n, b74, b16, byClimb);
     } else if (out != 1 && g_ahThrEpisode) {
         g_ahThrEpisode = false;
-        AhThrRelease(pE, out == 0 ? "the throwable is put away (both bytes 0)" : "the throw controller is unreadable");
+        AhThrRelease(pE, g_ahThrByClimb ? "the hand-climb ledge grab ended (climb_hold_body)"
+                         : out == 0     ? "the throwable is put away (both bytes 0)" : "the throw controller is unreadable");
+        g_ahThrByClimb = false;
     } else if (g_ahThrHeld) {
         // While held, once a second: anything that set bit 9 again is re-cleared and counted (as ANIMHOLD's armed tick does).
         const ULONGLONG now = GetTickCount64();
@@ -28160,6 +28392,7 @@ void AhThrStep(uintptr_t pE)
                 LOG("boneblend: [ANIMHOLD] THROWABLE HOLD REWRITTEN - bit 9 was set again on %d element(s) by something other than "
                     "us while a throwable was out. Re-cleared.", rew);
             }
+            AhThrHealHeld(pE);
         }
     }
 }
@@ -28427,6 +28660,7 @@ void EyePaStep(uintptr_t pE)
 // COST per bone-blend tick: not held = one 48-byte guarded read (the latch); held = one read + one flags read, a write only on drift.
 constexpr float kRootRefT[3] = { 0.0f, 0.9331f, 0.0256f };   // INV-657: the standing bip01 local t (clip frame 0, runs S3 / S4)
 constexpr float kRootRefTolM = 0.001f;
+constexpr float kRootRefQ[4] = { 0.0f, -0.70710678f, 0.0f, -0.70710678f };   // record floats 4..7 of every standing latch (round 15)
 bool      g_rtHaveRef = false, g_rtHeld = false, g_rtChecked = false, g_rtSaidFirst = false;
 float     g_rtRef[12] = {}, g_rtPrev[12] = {};
 int       g_rtStill = 0;
@@ -28436,6 +28670,7 @@ const char* const kRtNoEntry = "no map entry for bip01";
 ULONGLONG g_rtRefusedMs = 0, g_rtArmMs = 0;
 int       g_rtEntry = -1;
 uintptr_t g_rtEntryMap = 0;
+uintptr_t g_rtLayoutOkMap = 0;   // round 16: the map on which an arm passed the layout check (a climb's arm then skips it)
 unsigned  g_rtBits = 0;
 LONG64    g_rtArms = 0, g_rtReleases = 0, g_rtWrites = 0, g_rtReclears = 0, g_rtFaults = 0, g_rtLatches = 0;
 
@@ -28494,11 +28729,106 @@ void RootRelease(uintptr_t pE, const char* why)
         static_cast<long long>(g_rtFaults));
 }
 
+// [LOADBEARING: climb_hold_body] hand climbing P4 round 13 (tester 2026-11-27, after round 12's upper-body hold: "I think the problem
+//      is the hips though, since that's what drives movement in most games" / "we do need to hold the root as well"): the ledge grab's
+//      hang / climb clips move and tilt bip01 - the whole skeleton under the pelvis hold leans and drops with it. While the ledge grab
+//      runs in hand mode this same root hold holds bip01 at the standing reference (as for the pump), so the body stands where the
+//      rigid view (climb_view_rigid) puts the camera. Accepted cost, as for the pump: the root motion the clips would play is frozen.
+//      The hold is keyed kRtClimbKey instead of an item pointer (never a real object's address).
+constexpr uintptr_t kRtClimbKey = 1;
+
+// The climb hold's standing references (see g_stdRef): called from RootPaStep's not-held branch on every call. standing = bip01's record
+// has been static for 10 ticks AND passes bodyhold::RootRefCheck (the standing t and rotation). Latches every held slot's record once all
+// of them have stayed SETTLED (bodyhold::SlotSettled - the idle's breathing passes, a standing swing / throw does not) for
+// kSettleTicks; re-latched on every such still stand (the newest standing pose wins), never while any hold of ours has a bit cleared
+// (those records are ours, not the animation's). A record that is not a sane TRS key is never latched.
+// [PROBE: ANIMHOLD] gate=climb_hold_body  site=HEADSET  log-only=no
+void StdRefTick(uintptr_t map, uintptr_t trs, int n, bool standing)
+{
+    if (!standing || g_ahThrHeld || g_epaHeld || g_rtHeld || g_ahArmed) { g_stdStill = 0; return; }
+    const bool newMap = map != g_stdMap;
+    if (newMap) { g_stdMap = map; g_stdStill = 0; }
+    for (int s = 0; s < kAhThrCount; ++s) {
+        // (re)resolve on a new map, or when this model's element number for the slot is not the one resolved (the element map was not
+        // ready at the map change, or another outfit numbers it differently - U-50)
+        if (!newMap && g_stdElem[s] == E6(kAhThrP6[s])) { continue; }
+        g_stdHave[s] = false;
+        g_stdElem[s] = E6(kAhThrP6[s]);
+        g_stdEntry[s] = -1;
+        if (g_stdElem[s] < 0) { continue; }
+        for (int i = 0; i < n; ++i) {
+            bool ok = false;
+            const int dst = SafeRead32(map + static_cast<uintptr_t>(i) * 0x10 + 4, &ok);
+            if (ok && dst == g_stdElem[s]) { g_stdEntry[s] = i; break; }
+        }
+    }
+    bool allSettled = true;
+    int used = 0;
+    float cur[kAhThrCount][12] = {};
+    for (int s = 0; s < kAhThrCount; ++s) {
+        if (g_stdEntry[s] < 0 || g_stdElem[s] != E6(kAhThrP6[s]) || !AhEntryStill(map, g_stdEntry[s], g_stdElem[s])) { continue; }
+        const bool rOk = SafeReadMtx34(trs + static_cast<uintptr_t>(g_stdEntry[s]) * 0x30, cur[s]);
+        const unsigned rf = rOk ? bodyhold::RecordFaults(cur[s]) : bodyhold::kRecNotFinite;
+        if (rf != bodyhold::kRecOk) {
+            // a record the engine keeps for a standing player that is not a TRS key: THIS slot is not latched from this stand (its
+            // last good reference, if any, stays); the other slots go on
+            ++g_stdBadRecords;
+            if (g_stdBadRecords <= 5 || g_stdBadRecords % 1000 == 0) {
+                // [PROBE: ANIMHOLD] gate=climb_hold_body  site=HEADSET  log-only=yes
+                LOG("boneblend: [ANIMHOLD] STANDING REFERENCE REFUSED for %s (%lld times this run) - its pose record %s while standing "
+                    "(map %p, entry %d); that slot keeps its last good reference (if any).", kP6Names[kAhThrP6[s]],
+                    static_cast<long long>(g_stdBadRecords), rOk ? bodyhold::RecordFaultWhat(rf) : "did not read",
+                    reinterpret_cast<void*>(map), g_stdEntry[s]);
+            }
+            for (int i = 0; i < 12; ++i) { cur[s][i] = 0.0f; }   // never latched below (scale 0 = a fault)
+            continue;
+        }
+        ++used;
+        // g_stdPrev = the record that opened this settle window (taken when the count is 0)
+        if (g_stdStill == 0) { for (int i = 0; i < 12; ++i) { g_stdPrev[s][i] = cur[s][i]; } }
+        else if (!bodyhold::SlotSettled(cur[s], g_stdPrev[s])) { allSettled = false; }
+    }
+    g_stdStill = (allSettled && used > 0) ? g_stdStill + 1 : 0;
+    if (g_stdStill < bodyhold::kSettleTicks) { return; }
+    g_stdStill = 0;   // the next window opens on the next call: a long stand keeps re-latching, ~every 0.3 s
+    bool first = false;
+    for (int s = 0; s < kAhThrCount; ++s) {
+        if (g_stdEntry[s] < 0 || g_stdElem[s] != E6(kAhThrP6[s]) ||
+            bodyhold::RecordFaults(cur[s]) != bodyhold::kRecOk) { continue; }
+        if (!g_stdHave[s]) { first = true; }
+        for (int i = 0; i < 12; ++i) { g_stdRef[s][i] = cur[s][i]; }
+        g_stdHave[s] = true;
+    }
+    if (first) {
+        ++g_stdLatches;
+        char nb[400];
+        int w = 0;
+        nb[0] = '\0';
+        for (int s = 0; s < kAhThrCount; ++s) {
+            const int m = _snprintf_s(nb + w, sizeof(nb) - w, _TRUNCATE, " %s%s", kP6Names[kAhThrP6[s]],
+                                      g_stdHave[s] ? "" : "(not latched)");
+            if (m > 0) { w += m; }
+        }
+        LOG("boneblend: [ANIMHOLD] STANDING REFERENCE LATCHED #%lld (map %p, %d of %d slots):%s - a hand-climb ledge grab now holds THIS "
+            "pose (climb_hold_body), not the clip the grab meets. Re-taken on every still stand, never while a hold of ours is on.",
+            static_cast<long long>(g_stdLatches), reinterpret_cast<void*>(map), used, kAhThrCount, nb);
+    }
+}
+
 // Every AnimHoldTick call, right after EyePaStep.
 void RootPaStep(uintptr_t pE)
 {
-    const uintptr_t right = static_cast<uintptr_t>(g_epaRightNow);
-    const bool pump = right != 0 && right == static_cast<uintptr_t>(g_epaItem);
+    const uintptr_t rightNow = static_cast<uintptr_t>(g_epaRightNow);
+    const bool pumpOut = rightNow != 0 && rightNow == static_cast<uintptr_t>(g_epaItem);
+    // (+ round 16: while a climb-up's lift is still being taken off after the grab ended - the body comes down with the view)
+    // (+ round 4: for 0.5 s after the grab ends, while its clip blends out - ClimbHandBodyHeld)
+    const bool climb = !pumpOut && ClimbHoldBody && (ClimbHandBodyHeld() || (g_rtHeld && g_rtItem == kRtClimbKey && ClimbHandOverLedgeLast() > 0.0f));
+    // `right` / `pump` from here = what is held and whether to hold: the pump item, or the climb's key
+    const uintptr_t right = climb ? kRtClimbKey : rightNow;
+    const bool pump = pumpOut || climb;
+    char whoItem[40] = "";
+    if (pumpOut) { std::snprintf(whoItem, sizeof(whoItem), "item %p", reinterpret_cast<void*>(right)); }   // only with a pump out
+    const char* const who = climb ? "the hand-climb ledge grab (climb_hold_body)" : whoItem;
     const bool proofOk = g_ahProved && !g_ahRefused && g_ahMap != 0;
     if (!g_rtSaidFirst) {
         g_rtSaidFirst = true;
@@ -28530,8 +28860,8 @@ void RootPaStep(uintptr_t pE)
             g_rtRefusedItem = right;
             g_rtRefusedWhy = kRtNoEntry;
             // [PROBE: EYEPA] gate=rig_throwable_body_hold,diag_bone_blend_probe,diag_bone_dump  site=HEADSET  log-only=no
-            LOG("boneblend: [EYEPA] ROOT *** NOT HELD *** for item %p - no map entry for bip01 (element %d) in %d entries. The root keeps "
-                "the animation.", reinterpret_cast<void*>(right), E6(0), n);
+            LOG("boneblend: [EYEPA] ROOT *** NOT HELD *** for %s - no map entry for bip01 (element %d) in %d entries. The root keeps "
+                "the animation.", who, E6(0), n);
         }
         return;
     }
@@ -28539,7 +28869,37 @@ void RootPaStep(uintptr_t pE)
     float k[12] = {};
     const bool kOk = SafeReadMtx34(at, k) && RootIsKey(k);
     if (!pump) {
-        RootRelease(pE, !right ? "the right hand is empty" : "the right hand no longer holds the pump-type shotgun");
+        // round 4 (tester 2026-11-28: after a grab the body "shortly moves to under the ledge and quickly comes back"): for 1 s after
+        // the climb's root hold lets go, the animation's own bip01 against the standing reference, every 100 ms - how far the clip
+        // still carries the body and how long it takes (the hold's 0.5 s tail is meant to cover it).
+        static ULONGLONG s_rtTraceT0 = 0, s_rtTraceNext = 0;
+        static float s_rtTraceMax = 0.0f;
+        if (g_rtHeld && g_rtItem == kRtClimbKey) {
+            s_rtTraceT0 = GetTickCount64();
+            s_rtTraceNext = s_rtTraceT0;
+            s_rtTraceMax = 0.0f;
+        }
+        RootRelease(pE, g_rtItem == kRtClimbKey ? "the hand-climb ledge grab ended + its 0.5 s tail (climb_hold_body)"
+                        : !right                ? "the right hand is empty" : "the right hand no longer holds the pump-type shotgun");
+        if (s_rtTraceT0 != 0) {
+            const ULONGLONG nowT = GetTickCount64();
+            if (nowT - s_rtTraceT0 > 1000) {
+                // [PROBE: EYEPA] gate=climb_hold_body  site=HEADSET  log-only=yes
+                LOG("boneblend: [EYEPA] ROOT AFTER CLIMB done - the animation's bip01 was at most %.1f cm off the standing reference in "
+                    "the 1 s after the hold let go (under ~2 cm = nothing visible; more = the clip still moved the body after the tail)",
+                    static_cast<double>(s_rtTraceMax * 100.0f));
+                s_rtTraceT0 = 0;
+            } else if (nowT >= s_rtTraceNext && kOk && g_rtHaveRef) {
+                s_rtTraceNext = nowT + 100;
+                const float dx = k[0] - g_rtRef[0], dy = k[1] - g_rtRef[1], dz = k[2] - g_rtRef[2];
+                const float dl = VecLen(dx, dy, dz);
+                if (dl > s_rtTraceMax) { s_rtTraceMax = dl; }
+                // [PROBE: EYEPA] gate=climb_hold_body  site=HEADSET  log-only=yes
+                LOG("boneblend: [EYEPA] ROOT AFTER CLIMB +%llu ms - the animation's bip01 t off the standing reference (%+.1f %+.1f %+.1f) "
+                    "cm = %.1f cm (bip01 local axes)", static_cast<unsigned long long>(nowT - s_rtTraceT0), static_cast<double>(dx * 100.0f),
+                    static_cast<double>(dy * 100.0f), static_cast<double>(dz * 100.0f), static_cast<double>(dl * 100.0f));
+            }
+        }
         // THE LATCH: the standing root of any other item (the record as the engine keeps it - convention-free). A STATIC stand only:
         // t within 1 mm of the reference AND the whole record unchanged (1e-4) for 10 ticks in a row - a walk clip passing near the
         // point (with another rotation) is never taken. Standing items read 0.0 mm range (runs S3 / S4).
@@ -28547,7 +28907,29 @@ void RootPaStep(uintptr_t pE)
         for (int i = 0; i < 12 && same; ++i) { if (k[i] - g_rtPrev[i] > 1.0e-4f || g_rtPrev[i] - k[i] > 1.0e-4f) { same = false; } }
         for (int i = 0; i < 12; ++i) { g_rtPrev[i] = k[i]; }
         g_rtStill = same ? g_rtStill + 1 : 0;
-        if (kOk && g_rtStill >= 10 && VecLen(k[0] - kRootRefT[0], k[1] - kRootRefT[1], k[2] - kRootRefT[2]) <= kRootRefTolM) {
+        // 2026-11-30 (tester: "body poses after mantles are often bugged, especially after playing for a long time"): this latch is
+        //      re-taken on EVERY still stand of the session and tested t only, so one still record with the standing t and another
+        //      rotation / scale (a turn clip frozen by a pause, a bad record) became the climb's root for every later climb - the longer
+        //      the session, the likelier. bodyhold::RootRefCheck now also wants the standing rotation (kRootRefQ +- 2 deg) and a sane
+        //      key; a refused record leaves the last good reference in place.
+        const bodyhold::RootRefVerdict rv = (kOk && g_rtStill >= 10) ? bodyhold::RootRefCheck(k, kRootRefT, kRootRefQ, kRootRefTolM)
+                                                                     : bodyhold::kRootRefOffT;
+        if (kOk && g_rtStill >= 10 && rv != bodyhold::kRootRefOk && rv != bodyhold::kRootRefOffT) {
+            static LONG64 s_rtRefRefused = 0;
+            static uintptr_t s_rtRefRefusedMap = 0;
+            ++s_rtRefRefused;
+            if (s_rtRefRefusedMap != map) {
+                s_rtRefRefusedMap = map;
+                // [PROBE: EYEPA] gate=climb_hold_body  site=HEADSET  log-only=no
+                LOG("boneblend: [EYEPA] ROOT REFERENCE REFUSED (first on map %p; %lld this run) - a still bip01 record at the standing t "
+                    "but %s: q (%+.4f %+.4f %+.4f %+.4f) = %.1f deg off the standing one, s (%+.3f %+.3f %+.3f). Not latched; the climb "
+                    "keeps the last good reference (%s).", reinterpret_cast<void*>(map), static_cast<long long>(s_rtRefRefused),
+                    bodyhold::RootRefWhat(rv), k[4], k[5], k[6], k[7], static_cast<double>(bodyhold::QuatAngleDeg(k + 4, kRootRefQ)),
+                    k[8], k[9], k[10], g_rtHaveRef && g_rtRefMap == map ? "latched earlier on this map" : "the default standing record");
+            }
+        }
+        StdRefTick(map, trs, n, rv == bodyhold::kRootRefOk);
+        if (rv == bodyhold::kRootRefOk) {
             if (!g_rtHaveRef || g_rtRefMap != map) {
                 ++g_rtLatches;
                 // [PROBE: EYEPA] gate=rig_throwable_body_hold,diag_bone_blend_probe,diag_bone_dump  site=HEADSET  log-only=no
@@ -28562,23 +28944,65 @@ void RootPaStep(uintptr_t pE)
         return;
     }
     if (g_rtHeld && (g_rtMap != map || g_rtItem != right)) {
-        RootRelease(pE, g_rtMap != map ? "the proven map changed" : "a different pump-type item");
+        RootRelease(pE, g_rtMap != map ? "the proven map changed"
+                        : (g_rtItem == kRtClimbKey || right == kRtClimbKey) ? "the climb hold and the pump hold changed over"
+                                                                             : "a different pump-type item");
     }
     const uintptr_t fAt = map + static_cast<uintptr_t>(g_rtEntry) * 0x10 + 8;
     if (!g_rtHeld) {
-        if (right == g_rtRefusedItem && GetTickCount64() - g_rtRefusedMs < 2000) { return; }
+        // round 16 (tester: "I'm still out of body when I grab a ledge, but it fixes after 1 or 2 seconds"; run 20: 20 of 39 grabs
+        // armed exactly 2 s late - the first try failed the layout check while the grab's clip blends in, then this wait): a climb
+        // retries every call.
+        if (!climb && right == g_rtRefusedItem && GetTickCount64() - g_rtRefusedMs < 2000) { return; }
         const char* res = nullptr;
         const uintptr_t pm = reinterpret_cast<uintptr_t>(g_playerMatrices);
         float live[12] = {};
         bool fOk = false;
         unsigned f = 0;
+        if ((!g_rtHaveRef || g_rtRefMap != map) && climb && kOk) {
+            // [LOADBEARING: climb_hold_body] round 15 (tester 2026-11-27: "now I am outside my body again when climbing, I see it in front
+            //      of me"; run 19: all 8 climbs came before the first stand-still latch at 20:51:02, so the root was never held). The
+            //      latched record has been the same in every run (S3 / S4, 2026-11-27 17:29 / 20:23 / 20:51): t kRootRefT, q kRootRefQ,
+            //      scale 1. For the climb, with nothing latched yet, that record is used; floats 3 and 11 (not t / q / s) are kept from
+            //      the live record. The pump still waits for a latch (its original contract). A later latch replaces this.
+            for (int i = 0; i < 12; ++i) { g_rtRef[i] = k[i]; }
+            for (int i = 0; i < 3; ++i) { g_rtRef[i] = kRootRefT[i]; }
+            for (int i = 0; i < 4; ++i) { g_rtRef[4 + i] = kRootRefQ[i]; }
+            g_rtRef[8] = g_rtRef[9] = g_rtRef[10] = 1.0f;
+            g_rtHaveRef = true;
+            g_rtRefMap = map;
+            // [PROBE: EYEPA] gate=rig_throwable_body_hold,diag_bone_blend_probe,diag_bone_dump  site=HEADSET  log-only=no
+            LOG("boneblend: [EYEPA] ROOT REFERENCE DEFAULTED for the climb (nothing latched on this map yet) - t (%+.4f %+.4f %+.4f) q "
+                "(%+.4f %+.4f %+.4f %+.4f) s 1, the record every earlier run latched standing; map %p.", kRootRefT[0], kRootRefT[1],
+                kRootRefT[2], kRootRefQ[0], kRootRefQ[1], kRootRefQ[2], kRootRefQ[3], reinterpret_cast<void*>(map));
+        }
+        // 2026-11-30 SELF-HEAL: the reference is checked again before it is written into bip01 (it is the session's memory, kept across
+        //      every climb). One that fails is replaced by the default standing record (as round 15's default), never written as it is.
+        if (climb && g_rtHaveRef && g_rtRefMap == map) {
+            const bodyhold::RootRefVerdict hv = bodyhold::RootRefCheck(g_rtRef, kRootRefT, kRootRefQ, kRootRefTolM);
+            if (hv != bodyhold::kRootRefOk) {
+                const float bad[8] = { g_rtRef[0], g_rtRef[1], g_rtRef[2], g_rtRef[4], g_rtRef[5], g_rtRef[6], g_rtRef[7], g_rtRef[8] };
+                for (int i = 0; i < 3; ++i) { g_rtRef[i] = kRootRefT[i]; }
+                for (int i = 0; i < 4; ++i) { g_rtRef[4 + i] = kRootRefQ[i]; }
+                g_rtRef[8] = g_rtRef[9] = g_rtRef[10] = 1.0f;
+                static LONG64 s_rtHeals = 0;
+                ++s_rtHeals;
+                // [PROBE: EYEPA] gate=climb_hold_body  site=HEADSET  log-only=no
+                LOG("boneblend: [EYEPA] ROOT REFERENCE HEALED #%lld - the latched reference was %s (t (%+.4f %+.4f %+.4f) q (%+.4f %+.4f "
+                    "%+.4f %+.4f) s0 %+.3f); replaced by the default standing record before this climb's hold writes it (map %p).",
+                    static_cast<long long>(s_rtHeals), bodyhold::RootRefWhat(hv), bad[0], bad[1], bad[2], bad[3], bad[4], bad[5],
+                    bad[6], bad[7], reinterpret_cast<void*>(map));
+            }
+        }
         if (!g_rtHaveRef || g_rtRefMap != map) {
-            res = "no standing root reference latched on this map yet (hold any other item standing once)";
+            res = "no standing root reference latched on this map yet (stand still once, any item but a pump-type shotgun)";
         } else if (!kOk) {
             res = "bip01's pose record is not a TRS key";
         } else if (!pm || !SafeReadMtx34(pm + static_cast<uintptr_t>(E6(0)) * kBoneStride, live)) {
             res = "the live local is not readable (g_playerMatrices) - the layout check cannot run";
-        } else if (VecLen(k[0] - live[3], k[1] - live[7], k[2] - live[11]) > kEpaLayoutTolM) {
+        } else if (!(climb && g_rtLayoutOkMap == map) && VecLen(k[0] - live[3], k[1] - live[7], k[2] - live[11]) > kEpaLayoutTolM) {
+            // (round 16: a climb skips this once it has passed on this map - it proves the record's layout, which does not change
+            // while the map stays; mid-blend the record and the live local differ for a moment)
             res = "the record's t is NOT the live local's t - the layout assumption is wrong for this record";
         } else {
             f = static_cast<unsigned>(SafeRead32(fAt, &fOk));
@@ -28592,9 +29016,9 @@ void RootPaStep(uintptr_t pE)
             g_rtRefusedMs = GetTickCount64();
             if (say) {
                 // [PROBE: EYEPA] gate=rig_throwable_body_hold,diag_bone_blend_probe,diag_bone_dump  site=HEADSET  log-only=no
-                LOG("boneblend: [EYEPA] ROOT *** NOT HELD *** for item %p - %s. The root keeps the animation (the hips sway); retried every "
+                LOG("boneblend: [EYEPA] ROOT *** NOT HELD *** for %s - %s. The root keeps the animation (the hips sway); retried every "
                     "2 s, this reason not repeated. Record t (%+.4f %+.4f %+.4f), live local t (%+.4f %+.4f %+.4f), entry %d of %d.",
-                    reinterpret_cast<void*>(right), res, k[0], k[1], k[2], live[3], live[7], live[11], g_rtEntry, n);
+                    who, res, k[0], k[1], k[2], live[3], live[7], live[11], g_rtEntry, n);
             }
             return;
         }
@@ -28603,21 +29027,20 @@ void RootPaStep(uintptr_t pE)
         if (!SafeAnd32(fAt, ~mask, &before)) {
             ++g_rtFaults;
             g_rtRefusedItem = right;
-            LOG("boneblend: [EYEPA] ROOT *** NOT HELD *** for item %p - the flags write FAULTED. Nothing changed.",
-                reinterpret_cast<void*>(right));
+            LOG("boneblend: [EYEPA] ROOT *** NOT HELD *** for %s - the flags write FAULTED. Nothing changed.", who);
             return;
         }
         if (!RootWrite12(at, g_rtRef)) {
             SafeOr32(fAt, mask, nullptr);
             ++g_rtFaults;
             g_rtRefusedItem = right;
-            LOG("boneblend: [EYEPA] ROOT *** NOT HELD *** for item %p - the record write FAULTED; the bits were put back.",
-                reinterpret_cast<void*>(right));
+            LOG("boneblend: [EYEPA] ROOT *** NOT HELD *** for %s - the record write FAULTED; the bits were put back.", who);
             return;
         }
         g_rtHeld = true;
         g_rtMap = map;
         g_rtItem = right;
+        if (VecLen(k[0] - live[3], k[1] - live[7], k[2] - live[11]) <= kEpaLayoutTolM) { g_rtLayoutOkMap = map; }
         g_rtBits = mask;
         g_rtArmMs = GetTickCount64();
         g_rtChecked = false;
@@ -28625,17 +29048,23 @@ void RootPaStep(uintptr_t pE)
         g_rtReclears = 0;
         ++g_rtArms;
         // [PROBE: EYEPA] gate=rig_throwable_body_hold,diag_bone_blend_probe,diag_bone_dump  site=HEADSET  log-only=no
-        LOG("boneblend: [EYEPA] ROOT HOLD ARMED #%lld - item %p, bip01 entry %d: bits %03x cleared (flags %08x -> %08x); record t was "
+        LOG("boneblend: [EYEPA] ROOT HOLD ARMED #%lld - %s, bip01 entry %d: bits %03x cleared (flags %08x -> %08x); record t was "
             "(%+.4f %+.4f %+.4f) = live (%+.4f %+.4f %+.4f), now the latched reference (%+.4f %+.4f %+.4f) - %.1f mm moved. A CHECK line "
-            "follows in ~0.5 s.", static_cast<long long>(g_rtArms), reinterpret_cast<void*>(right), g_rtEntry, mask, before,
+            "follows in ~0.5 s.", static_cast<long long>(g_rtArms), who, g_rtEntry, mask, before,
             before & ~mask, k[0], k[1], k[2], live[3], live[7], live[11], g_rtRef[0], g_rtRef[1], g_rtRef[2],
             1000.0f * VecLen(k[0] - g_rtRef[0], k[1] - g_rtRef[1], k[2] - g_rtRef[2]));
         return;
     }
     // HELD: the record stays the reference (a lost write is re-applied), our bits stay clear.
+    // [LOADBEARING: climb_hold_body] P4 round 15: during the game's climb-up the climb's root comes down by how far the game lifted the
+    //      body's origin over the ledge top (ClimbHandOverLedgeLast, published by the camera call) - the body stands on the top, not
+    //      above it. bip01's local y is up (the model only yaws).
+    float tgt[12];
+    for (int i = 0; i < 12; ++i) { tgt[i] = g_rtRef[i]; }
+    if (g_rtItem == kRtClimbKey) { tgt[1] -= ClimbHandOverLedgeLast(); }
     bool drift = !kOk;
-    for (int i = 0; i < 12 && !drift; ++i) { if (k[i] - g_rtRef[i] > 1.0e-5f || g_rtRef[i] - k[i] > 1.0e-5f) { drift = true; } }
-    if (drift) { if (RootWrite12(at, g_rtRef)) { ++g_rtWrites; } else { ++g_rtFaults; } }
+    for (int i = 0; i < 12 && !drift; ++i) { if (k[i] - tgt[i] > 1.0e-5f || tgt[i] - k[i] > 1.0e-5f) { drift = true; } }
+    if (drift) { if (RootWrite12(at, tgt)) { ++g_rtWrites; } else { ++g_rtFaults; } }
     if (AhEntryStill(map, g_rtEntry, E6(0))) {
         bool fOk = false;
         const unsigned f = static_cast<unsigned>(SafeRead32(fAt, &fOk));
@@ -28735,17 +29164,42 @@ void AnimHoldTick(uintptr_t pE)
         return;
     }
 
-    if (map != g_ahMap) {
+    // [LOADBEARING: climb_hold_body] tester 2026-11-29 (animhold_logic.h): the map, the pose state OR the matrix array changing starts
+    //      a new observation. Keyed on the map alone, an outfit change (same map, new matrix array) made the player's own d7380 calls
+    //      read as another character's: the proof was refused for the rest of the session and the climb's root hold with it.
+    const unsigned idChg = animhold::IdentityChanged(map, trs, mats, g_ahMap, g_ahTrs, g_ahMats);
+    if (idChg != animhold::kIdSame) {
+        if (g_ahMap != 0 && (idChg & animhold::kIdMap) == 0) {
+            LOG("boneblend: [ANIMHOLD] RE-OBSERVING - %s: map %p, matrices %p -> %p, pose state %p -> %p. The old proof%s was "
+                "for the old job data; the player's calls are now told apart by the new matrix array.",
+                animhold::IdentityWhat(idChg), reinterpret_cast<void*>(map), reinterpret_cast<void*>(g_ahMats),
+                reinterpret_cast<void*>(mats), reinterpret_cast<void*>(g_ahTrs), reinterpret_cast<void*>(trs),
+                g_ahRefused ? " (REFUSED)" : g_ahProved ? " (passed)" : " (not yet decided)");
+        }
+        // 2026-11-30 (tester: "body poses after mantles are often bugged, especially after playing for a long time"): the write-enable
+        //      bits live in the MAP (map + entry * 0x10 + 8). Since 1.1.2 a new pose state / matrix array on the SAME map also lands
+        //      here (an outfit change), and dropping our cleared bits "without writing" then left them cleared on a map that is still
+        //      live and still the player's: the spine / neck / head (and bip01 / eyecamera translation) stayed frozen in the held pose
+        //      until the next map move, and the next hold read "bit already clear - not ours". On the same map the bits are PUT BACK
+        //      (each entry re-checked to still map to its element, U-50); only a moved map is dropped without writing.
+        const bool sameMap = g_ahMap != 0 && (idChg & animhold::kIdMap) == 0;
+        if (sameMap && g_ahThrHeld) {
+            AhThrRelease(pE, "the job data changed on the same map (outfit change) - our bits are put back, the map is still live");
+        }
+        if (sameMap && g_ahArmed) {
+            AnimHoldRestore("the job data changed on the same map (outfit change) - our bits are put back, the map is still live");
+        }
         if (g_ahArmed) {
-            LOG("boneblend: [ANIMHOLD] the map MOVED (%p -> %p) - a level load or respawn. The old entries are "
-                "DROPPED WITHOUT WRITING (that allocation may already be freed). Re-observing the new map.",
-                reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(map));
+            LOG("boneblend: [ANIMHOLD] the job data CHANGED (%p -> %p) - %s. The old entries are "
+                "DROPPED WITHOUT WRITING (that allocation may already be freed). Re-observing.",
+                reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(map), animhold::IdentityWhat(idChg));
             for (int s = 0; s < kAhCount; ++s) { g_ahSlot[s] = AnimHoldSlot{}; }
             g_ahArmed = false;
         }
+        g_stdMap = 0;   // the standing references are re-resolved (and re-latched) against the new job data
         if (g_ahThrHeld) {
-            LOG("boneblend: [ANIMHOLD] THROWABLE HOLD DROPPED WITHOUT WRITING - the map moved while a throwable was out (%p -> %p).",
-                reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(map));
+            LOG("boneblend: [ANIMHOLD] THROWABLE HOLD DROPPED WITHOUT WRITING - the job data changed while a throwable was out (map %p "
+                "-> %p; %s).", reinterpret_cast<void*>(g_ahMap), reinterpret_cast<void*>(map), animhold::IdentityWhat(idChg));
         }
         for (int s = 0; s < kAhThrCount; ++s) { g_ahThr[s] = AnimHoldSlot{}; }
         g_ahThrHeld = false;
@@ -33118,6 +33572,29 @@ long long       g_epRefSizeSince = 0, g_epRefClimbSince = 0;               // si
 float           g_epRefMaxMm = 0.0f, g_epRefMaxSinceMm = 0.0f;
 bool            g_epWasCrouched = false;
 volatile LONG   g_epSaidClimbOff = 0;
+volatile LONG64 g_epClimbHeld = 0;       // hand climbing P4 round 9: calls that used the standing offset while climbing (run total)
+float           g_epRigidL[3] = {};      // P4 round 11 climb_view_rigid: the standing camera base (game's base + face offset), body-local
+bool            g_epHaveRigid = false;   // game thread
+volatile LONG64 g_epRigidCalls = 0, g_epRigidNoBase = 0;   // calls the rigid view applied / wanted it with no standing base yet
+volatile LONG   g_epSaidClimbHeld = 0;
+
+// The player body's world origin (IControlObject::GetWorldXform of the camera owner, the object EpAddLocal converts into): for
+// climb_view_smooth's eye-from-body offset. False on a fault / nothing resolved.
+bool EpBodyOrigin(__int64 a1, float out[3])
+{
+    if (!g_getWorldXform) { return false; }
+    __try {
+        void* iface = reinterpret_cast<void*>(a1 + 64);
+        void** vt   = *reinterpret_cast<void***>(iface);
+        typedef uintptr_t (__fastcall* GetOwnerFn)(void*);
+        const uintptr_t owner = reinterpret_cast<GetOwnerFn>(vt[1])(iface);   // the same vfunc +8 EpAddLocal / +C75380 call
+        if (!owner) { return false; }
+        const float* x = g_getWorldXform(reinterpret_cast<void*>(owner + 24));
+        if (!x) { return false; }
+        out[0] = x[3]; out[1] = x[7]; out[2] = x[11];
+        return out[0] == out[0] && out[1] == out[1] && out[2] == out[2];
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 
 bool EpAddLocal(__int64 a1, const float d[3], float loc[3], uintptr_t* ownerOut, const float cl[3])
 {
@@ -33450,6 +33927,94 @@ void EpPhysCrouch(__int64 a1)
     PhysCrouchNoteGame(duck);
 }
 
+// walk_view_steady (walkview_logic.h; tester 2026-11-28, see WalkViewSteady): the game's camera base pulled to the standing one while
+// on foot. out = the body-local shift to add to the camera base (0 when off / not eligible). One line per walk (when standing still
+// again, or every 10 s of walking) says how far the pose moved the base and how much was taken off - the answer to "was the strafe
+// shift in the camera base at all". Game thread (EyePointApply). COST: one guarded float read, one stick read, a few compares.
+walkview::State g_wvS;
+struct WalkViewWalk {
+    bool on = false;
+    ULONGLONG startMs = 0, saidMs = 0;
+    long calls = 0, tooFar = 0, notEligible = 0, noRef = 0, crouched = 0, busy = 0, offFoot = 0;
+    float gapLo[3] = {}, gapHi[3] = {}, shiftMax = 0.0f, kMin = 1.0f;
+};
+WalkViewWalk g_wvW;
+volatile LONG g_wvSaidArmed = 0;
+void WalkViewTick(__int64 a1, const float camBase[3], const float x[12], bool busy, ULONGLONG now, float out[3])
+{
+    out[0] = out[1] = out[2] = 0.0f;
+    walkview::In in;
+    in.enabled = WalkViewSteady;
+    if (!in.enabled && !g_wvS.have && g_wvS.k == 0.0f) { return; }
+    const int group = RoomscaleGroup();
+    in.onFoot = group == -99 || RoomscaleOnFoot(group);   // -99 = roomscale off (not read): nothing says off foot
+    float duck = 0.0f;
+    {
+        bool ok = false;
+        const int v = SafeRead32(static_cast<uintptr_t>(a1) + kEpDuckOff, &ok);
+        if (ok) { memcpy(&duck, &v, sizeof(float)); }
+        in.crouched = !ok || !(duck == duck) || duck > 0.0f;   // unreadable = do not steady
+    }
+    int meleeState = -1;
+    const bool attack = (SwingPrimaryMeleeState(&meleeState) && meleeState != -1) ||
+                        (g_epAttackMs != 0 && now - g_epAttackMs < kEpSwingTailMs);
+    const bool grabbed = BreakoutPlayerGrabbed();
+    in.busy = busy || attack || grabbed;
+    float sx = 0.0f, sy = 0.0f;
+    in.stickIdle = !GetControllerStick(kLeftHand, sx, sy) || (sx * sx + sy * sy < 0.04f);
+    for (int i = 0; i < 3; ++i) { in.base[i] = camBase[i]; }
+    in.origin[0] = x[3]; in.origin[1] = x[7]; in.origin[2] = x[11];
+    in.now = now;
+    const walkview::Out o = walkview::Step(g_wvS, in);
+    for (int i = 0; i < 3; ++i) { out[i] = o.shift[i]; }
+    if (in.enabled && !InterlockedExchange(&g_wvSaidArmed, 1)) {
+        // [PROBE: WALKVIEW] gate=walk_view_steady  site=HEADSET  log-only=no
+        LOG("boneblend: [WALKVIEW] walk_view_steady ON - on foot and standing, the view keeps the camera base remembered while standing "
+            "still (still = under %.2f m/s with the stick idle for %llu ms); a pose moving it over %.2f m is let through. Roomscale "
+            "group %s.", static_cast<double>(walkview::kStillMps), static_cast<unsigned long long>(walkview::kStillMs),
+            static_cast<double>(walkview::kMaxM), group == -99 ? "NOT READ (roomscale off) - off-foot states are not told apart" : "read");
+    }
+    // the walk's summary
+    const bool walking = g_wvS.stillSinceMs == 0;
+    WalkViewWalk& w = g_wvW;
+    if (walking && in.enabled) {
+        if (!w.on) { w = WalkViewWalk{}; w.on = true; w.startMs = w.saidMs = now; for (int i = 0; i < 3; ++i) { w.gapLo[i] = w.gapHi[i] = o.gap[i]; } }
+        ++w.calls;
+        for (int i = 0; i < 3; ++i) {
+            if (o.gap[i] < w.gapLo[i]) { w.gapLo[i] = o.gap[i]; }
+            if (o.gap[i] > w.gapHi[i]) { w.gapHi[i] = o.gap[i]; }
+        }
+        const float sl = std::sqrt(o.shift[0] * o.shift[0] + o.shift[1] * o.shift[1] + o.shift[2] * o.shift[2]);
+        if (sl > w.shiftMax) { w.shiftMax = sl; }
+        if (o.k < w.kMin) { w.kMin = o.k; }
+        if (o.tooFar && g_wvS.have) { ++w.tooFar; }
+        if (!o.eligible) {
+            ++w.notEligible;
+            if (in.crouched) { ++w.crouched; }
+            if (in.busy) { ++w.busy; }
+            if (!in.onFoot) { ++w.offFoot; }
+        }
+        if (!g_wvS.have) { ++w.noRef; }
+    }
+    const bool due = w.on && (!walking || !in.enabled || now - w.saidMs >= 10000);
+    if (due) {
+        if (w.calls > 0 && now - w.startMs >= 500) {
+            // [PROBE: WALKVIEW] gate=walk_view_steady  site=HEADSET  log-only=yes
+            LOG("boneblend: [WALKVIEW] %s %.1f s (%ld camera calls): the game's camera base moved from the standing one by sideways (x) "
+                "%+.1f..%+.1f cm, up %+.1f..%+.1f cm, forward (z) %+.1f..%+.1f cm (standing minus now, body frame) | taken off the view: up "
+                "to %.1f cm, share down to %.2f | let through: over %.0f cm %ld, not steadied %ld (crouched %ld, climbing / attack / grabbed "
+                "%ld, off foot %ld), no standing reference yet %ld",
+                walking && in.enabled ? "STILL WALKING after" : "WALK ENDED after", static_cast<double>(now - w.startMs) / 1000.0, w.calls,
+                100.0 * w.gapLo[0], 100.0 * w.gapHi[0], 100.0 * w.gapLo[1], 100.0 * w.gapHi[1], 100.0 * w.gapLo[2], 100.0 * w.gapHi[2],
+                100.0 * w.shiftMax, static_cast<double>(w.kMin), 100.0 * walkview::kMaxM, w.tooFar, w.notEligible, w.crouched, w.busy,
+                w.offFoot, w.noRef);
+        }
+        if (walking && in.enabled) { const ULONGLONG st = w.startMs; w = WalkViewWalk{}; w.on = true; w.startMs = st; w.saidMs = now;
+                                     for (int i = 0; i < 3; ++i) { w.gapLo[i] = w.gapHi[i] = o.gap[i]; } }
+        else { w.on = false; }
+    }
+}
+
 void EyePointApply(__int64 a1)
 {
     InterlockedIncrement64(&g_epCalls);
@@ -33466,7 +34031,7 @@ void EyePointApply(__int64 a1)
             g_epCalls, g_epApplied);
     }
     // || ComfortBodyFollowsHead: the hand-twist view hold runs here too (spec 2026-11-19 §8b-2) - with every cam_eye_ off d1 = d2 = 0.
-    if (st == 0 && !PhysicalCrouchEnable && !ComfortBodyFollowsHead) { InterlockedIncrement64(&g_epOff); return; }
+    if (st == 0 && !PhysicalCrouchEnable && !ComfortBodyFollowsHead && !WalkViewSteady) { InterlockedIncrement64(&g_epOff); return; }
     const uintptr_t player = static_cast<uintptr_t>(g_bwVis);
     if (!player) { InterlockedIncrement64(&g_epNoLatch); return; }
     if (static_cast<uintptr_t>(a1) != player) { InterlockedIncrement64(&g_epNotPlayer); return; }
@@ -33484,6 +34049,7 @@ void EyePointApply(__int64 a1)
 
     float d1[3] = {}, d2[3] = {};
     float anchorExtraY = 0.0f;   // hand-anchor-only term (the arc drop removed from the view)
+    bool  standingAccepted = false;   // this call refreshed the remembered standing offset (climb_view_rigid remembers its base too)
     if (f > 0.0f) {
         const uintptr_t model = reinterpret_cast<uintptr_t>(BoneProbeCapturedModel());
         float m8[12], m42[12], m44[12];
@@ -33495,8 +34061,36 @@ void EyePointApply(__int64 a1)
             d1[0] = f * raw[0];
             d1[1] = f * raw[1];
             d1[2] = f * raw[2];
+            // [LOADBEARING: climb_view_smooth] CLIMB HOLD (hand climbing P4 round 9, run 16 CAM SNAP lines; tester 2026-11-27: "The
+            //      camera shifting when turning my head while hanging is still there, as strong as ever"): in the hang's poses the face
+            //      bones sit 16-20 cm from the eye bone (65.8 mm standing), turning with the head - and past 0.20 m the check below
+            //      zeroes d1, so the view jumped 19-24 cm between one call and the next (24 of run 16's snaps; every other part moved
+            //      1-2 cm). While a climb runs (and its kEpClimbTailMs tail) with climb_by_hand on, the remembered standing offset is
+            //      used through the eye bone's current orientation (the crouch hold's path): the face stays where a rigid head puts it.
+            const bool climbHeld = ClimbByHand && g_epHaveHold && g_epClimbMs != 0 && nowEp - g_epClimbMs < kEpClimbTailMs;
+            float cr3[9], crn[9], clens[3];
+            bool climbUsed = false;
+            if (climbHeld) {
+                Mtx34To3x3(m8, cr3);
+                if (Mat3NormalizeCols(cr3, crn, clens)) {
+                    for (int r = 0; r < 3; ++r) {
+                        d1[r] = f * (crn[3 * r] * g_epHoldLocal[0] + crn[3 * r + 1] * g_epHoldLocal[1] + crn[3 * r + 2] * g_epHoldLocal[2]);
+                    }
+                    climbUsed = true;
+                    InterlockedIncrement64(&g_epClimbHeld);
+                    if (!InterlockedExchange(&g_epSaidClimbHeld, 1)) {
+                        // [PROBE: EYEPOINT] gate=climb_by_hand  site=HEADSET  log-only=no
+                        LOG("boneblend: [EYEPOINT] CLIMB HOLD FIRST (logged once) - face offset from the eye bone: live %.1f mm, "
+                            "standing value used %.1f mm (before cam_eye_forward %.2f) | while climbing the view keeps the standing "
+                            "offset through the eye bone's orientation", 1000.0f * VecLen(raw[0], raw[1], raw[2]),
+                            1000.0f * VecLen(g_epHoldLocal[0], g_epHoldLocal[1], g_epHoldLocal[2]), f);
+                    }
+                }
+            }
             // A face that is not where the measurement put it (INV-346 era: |mid - eye| 0.066 m) is refused, not applied.
-            if (VecLen(raw[0], raw[1], raw[2]) > 0.20f) {
+            if (climbUsed) {
+                // (the climb hold above; the standing value is neither refreshed nor refused here)
+            } else if (VecLen(raw[0], raw[1], raw[2]) > 0.20f) {
                 d1[0] = d1[1] = d1[2] = 0.0f;
                 InterlockedIncrement64(&g_epNoBones);
             } else {
@@ -33577,6 +34171,7 @@ void EyePointApply(__int64 a1)
                     } else {
                         for (int c = 0; c < 3; ++c) { g_epHoldLocal[c] = rn[c] * raw[0] + rn[3 + c] * raw[1] + rn[6 + c] * raw[2]; }
                         g_epHaveHold = true;
+                        standingAccepted = true;
                         g_epHoldAccMs = nowEp;
                         g_epHoldAccMm = rawMm;
                         g_epRefSizeSince = g_epRefClimbSince = 0;
@@ -33651,7 +34246,83 @@ void EyePointApply(__int64 a1)
         }
     }
     d1[1] += upM;   // cam_eye_up_mm: straight up (world Y), camera AND hand anchor
-    const float d[3] = { d1[0] + d2[0], d1[1] + d2[1], d1[2] + d2[2] };
+    // [LOADBEARING: climb_view_smooth] hand climbing P4 round 5 (docs/design_climbing_overhaul.md §8.15): while the ledge grab runs in
+    //      hand mode the view follows the eye bone's offset from the body smoothly - the hang's look pose, the body turning with the
+    //      view and the game's climb animations glide instead of snapping. vs = smoothed - live offset (world), added to the VIEW and
+    //      the HAND ANCHOR (the drawn hands stay on the controllers); the headset's own arc (d2) is never smoothed. COST not climbing:
+    //      one bool test.
+    float vs[3] = {};
+    float camEye[3] = { NAN, NAN, NAN }, camOrigin[3] = { NAN, NAN, NAN };
+    if (ClimbByHand) {
+        const uintptr_t model = reinterpret_cast<uintptr_t>(BoneProbeCapturedModel());
+        float e8[12], origin[3];
+        if (EpBodyOrigin(a1, origin) && ReadAccessorMtx(g_getWorld, model, E6(8), e8)) {   // [ELEMMAP] eyecamera
+            const float eye[3] = { e8[3], e8[7], e8[11] };
+            ClimbHandViewCorrection(eye, origin, vs);
+            for (int i = 0; i < 3; ++i) { camEye[i] = eye[i]; camOrigin[i] = origin[i]; }
+        }
+    }
+    // P4 round 8 camera trace (climbhand.h ClimbCamSample) / round 11 rigid view: the game's base before this call's additions
+    float camBase[3] = { NAN, NAN, NAN };
+    if (ClimbByHand || WalkViewSteady) {   // walk_view_steady reads it too
+        __try {
+            const float* p = reinterpret_cast<const float*>(a1 + 4112);
+            camBase[0] = p[0]; camBase[1] = p[1]; camBase[2] = p[2];
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    // [LOADBEARING: climb_view_rigid] hand climbing P4 round 11 (tester 2026-11-27: "can't we remove the pose changes that affect the
+    //      view altogether? They don't add anything mechanically"): while the ledge grab runs in hand mode the camera base moves
+    //      (eased by rk, ClimbViewRigidK) from the animated head to the STANDING one - g_epRigidL, the game's base + face offset
+    //      (body-local) remembered on the last call that refreshed the standing offset. The face offset d1 and climb_view_smooth's
+    //      vs fade out by the same share (both describe the animated head); the headset's arc d2 is kept whole. The hand anchor gets
+    //      the same world shift, so the drawn hands stay on the controllers.
+    float rk = 0.0f, rigL[3] = {}, rigW[3] = {};
+    if ((ClimbByHand || WalkViewSteady) && camBase[0] == camBase[0]) {
+        // round 4: the vertical gap between the standing eye point and the game's animated head - the rigid view's tail after a grab
+        // lasts until it closes (the clip blended out; ClimbViewRigidK / climbhand_logic.h ViewHoldTail)
+        const float animGap = g_epHaveRigid ? std::fabs(g_epRigidL[1] - camBase[1]) : NAN;
+        rk = ClimbByHand ? ClimbViewRigidK(animGap) : 0.0f;
+        bool ok = false;
+        float x[12] = {};
+        if (g_getWorldXform) {
+            __try {
+                void* iface = reinterpret_cast<void*>(a1 + 64);
+                void** vt   = *reinterpret_cast<void***>(iface);
+                typedef uintptr_t (__fastcall* GetOwnerFn)(void*);
+                const uintptr_t ow = reinterpret_cast<GetOwnerFn>(vt[1])(iface);   // the same vfunc +8 EpAddLocal calls
+                const float* px = ow ? g_getWorldXform(reinterpret_cast<void*>(ow + 24)) : nullptr;
+                if (px) { for (int i = 0; i < 12; ++i) { x[i] = px[i]; } ok = true; }
+            } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+        }
+        // [LOADBEARING: climb_view_rigid] P4 round 15 (tester: "mantles seem to always leave me in the air a good half a meter above
+        //      the floor over the ledge ... As soon as the animation ends it drops me"): the game lifts the body's origin over the top
+        //      during its climb-up; the rigid view rides the origin. Lowered by the lift (ClimbHandOverLedgeM; 0 outside a climb-up).
+        //      Every camera call, rigid or not, so the root hold (RootPaStep) reads a fresh value too.
+        //      Round 16 (run 20: "still mantling too high (but just a bit now, I'd say 10cm or less)"; CLIMB-UP #1 ended with the origin
+        //      still 57 cm over the top): the lift outlasts the climb-up state, and after the grab the view is the game's own again,
+        //      which rides the lifted origin too. So the lowering is WHOLE (not scaled by rk) and goes on until the body is down.
+        const float overM = ok && ClimbByHand ? ClimbHandOverLedgeM(x[7]) : 0.0f;
+        if (rk > 0.0f && g_epHaveRigid && ok) {
+            for (int i = 0; i < 3; ++i) { rigL[i] = rk * (g_epRigidL[i] - camBase[i]); }
+            InterlockedIncrement64(&g_epRigidCalls);
+        } else {
+            if (rk > 0.0f && !g_epHaveRigid) { InterlockedIncrement64(&g_epRigidNoBase); }
+            rk = 0.0f;
+        }
+        if (ok) {
+            // [LOADBEARING: walk_view_steady] the walk / strafe pose taken off the view (walkview_logic.h); body-local like rigL, so
+            //      the hand anchor gets it through rigW below. Busy = anything the climbing code owns the view for.
+            const bool busy = rk > 0.0f || overM > 0.0f || (ClimbByHand && ClimbHandHanging()) ||
+                              (g_epClimbMs != 0 && nowEp - g_epClimbMs < kEpClimbTailMs);
+            float wv[3] = {};
+            WalkViewTick(a1, camBase, x, busy, nowEp, wv);
+            for (int i = 0; i < 3; ++i) { rigL[i] += wv[i]; }
+            rigL[1] -= overM;   // body-local y = world up (the body only yaws)
+            for (int r = 0; r < 3; ++r) { rigW[r] = x[4 * r] * rigL[0] + x[4 * r + 1] * rigL[1] + x[4 * r + 2] * rigL[2]; }
+        }
+    }
+    const float keepK = 1.0f - rk;   // the animated head's share
+    const float d[3] = { keepK * (d1[0] + vs[0]) + d2[0], keepK * (d1[1] + vs[1]) + d2[1], keepK * (d1[2] + vs[2]) + d2[2] };
     float loc[3] = {};
     uintptr_t owner = 0;
     // [LOADBEARING: hand-twist view hold] with comfort_body_follows_head=1 the view does not swing with the hands only because of
@@ -33660,17 +34331,76 @@ void EyePointApply(__int64 a1)
     if (ComfortBodyFollowsHead) {
         HtvTick();
         HtvCompute(a1, d1, htvL, htvW);
+        // [LOADBEARING: climb_view_smooth] hand climbing P4 round 10 (run 17 CAM SNAP lines; tester 2026-11-27: "camera snaps are still
+        //      there"): while a hand-climb hang runs, this correction flipped between 0 and ~25 cm in one call (the hands up on the
+        //      ledge make the torso's hand twist come and go) - the snaps left after round 9. The hang's body follows the view, not
+        //      the hands, so there is no hand twist to hold: none is applied while the ledge grab runs in hand mode.
+        if (ClimbHandHanging()) {
+            htvL[0] = htvL[1] = htvL[2] = 0.0f;
+            htvW[0] = htvW[1] = htvW[2] = 0.0f;
+        }
         g_htvCWCur[0] = htvW[0]; g_htvCWCur[1] = htvW[1]; g_htvCWCur[2] = htvW[2];
         g_htvGCur = camyaw::follow::g_htvValid ? camyaw::follow::g_htvGapDeg : 0.0f;
     }
-    // [LOADBEARING: cam_eye_forward] the camera base is moved here (and by cam_eye_arc's term)
-    if (!EpAddLocal(a1, d, loc, &owner, htvL)) { InterlockedIncrement64(&g_epFault); return; }
+    // [LOADBEARING: cam_eye_forward] the camera base is moved here (and by cam_eye_arc's term); + the rigid view's body-local shift
+    const float cl[3] = { htvL[0] + rigL[0], htvL[1] + rigL[1], htvL[2] + rigL[2] };
+    if (!EpAddLocal(a1, d, loc, &owner, cl)) { InterlockedIncrement64(&g_epFault); return; }
     InterlockedIncrement64(&g_epApplied);
+    if (ClimbByHand && standingAccepted && camBase[0] == camBase[0] && g_epV2L) {
+        // climb_view_rigid's standing base: the game's base + the face offset, body-local (only standing calls, never a climb's)
+        float d1L[3] = {};
+        bool ok = false;
+        __try {
+            g_epV2L(reinterpret_cast<const void*>(owner + 24), d1L, d1);
+            ok = d1L[0] == d1L[0] && d1L[1] == d1L[1] && d1L[2] == d1L[2];
+        } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+        if (ok) {
+            for (int i = 0; i < 3; ++i) { g_epRigidL[i] = camBase[i] + d1L[i]; }
+            // climbing round 6: the height refuses dips (run 17:45: it sat at ~131 cm against a 168.8 cm standing base, and the rigid
+            // view held the camera there, inside the body, after each climb-up) - climbhand_logic.h StandRefStep
+            g_epRigidL[1] = ClimbHandStandRef(g_epRigidL[1]);
+            g_epHaveRigid = true;
+        }
+    }
+    if (ClimbByHand && g_getWorldXform && camOrigin[0] == camOrigin[0]) {
+        // the camera base after (body-local -> world through the owner's transform, rows x[0..3] / x[4..7] / x[8..11])
+        ClimbCamSample cs = {};
+        bool ok = false;
+        __try {
+            const float* x = g_getWorldXform(reinterpret_cast<void*>(owner + 24));
+            const float* p = reinterpret_cast<const float*>(a1 + 4112);
+            if (x) {
+                for (int r = 0; r < 3; ++r) {
+                    cs.camW[r] = x[4 * r] * p[0] + x[4 * r + 1] * p[1] + x[4 * r + 2] * p[2] + x[4 * r + 3];
+                    cs.originW[r] = x[4 * r + 3];
+                    cs.bodyFwd[r] = x[4 * r + 2];
+                }
+                ok = true;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+        if (ok) {
+            XrPosef hp;
+            cs.headYawDeg = NAN;
+            if (GetHeadPose(hp)) {
+                const XrQuaternionf& q = hp.orientation;
+                cs.headYawDeg = atan2f(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.x * q.x + q.y * q.y)) * 57.29578f;
+            }
+            for (int i = 0; i < 3; ++i) {
+                cs.baseL[i] = camBase[i]; cs.eyeW[i] = camEye[i];
+                cs.d1[i] = d1[i]; cs.d2[i] = d2[i]; cs.vs[i] = vs[i]; cs.htvW[i] = htvW[i];
+            }
+            ClimbHandCamTrace(cs);
+        }
+    }
     AcquireSRWLockExclusive(&g_epLock);
     // what the HAND ANCHOR gets: + the hand-twist correction (world), so the hands stay on the controllers (§4, R5)
-    g_epD1[0] = d1[0] + htvW[0]; g_epD1[1] = d1[1] + anchorExtraY + htvW[1]; g_epD1[2] = d1[2] + htvW[2];
+    // (+ the rigid view's world shift; the animated head's terms by their remaining share)
+    g_epD1[0] = keepK * (d1[0] + vs[0]) + htvW[0] + rigW[0];
+    g_epD1[1] = keepK * (d1[1] + vs[1]) + anchorExtraY + htvW[1] + rigW[1];
+    g_epD1[2] = keepK * (d1[2] + vs[2]) + htvW[2] + rigW[2];
     g_epD1Ms = GetTickCount64();
-    g_epDW[0] = d[0]; g_epDW[1] = d[1]; g_epDW[2] = d[2];   // what the VIEW got - dlgview.cpp adds it to a dialogue's point
+    // what the VIEW got - dlgview.cpp adds it to a dialogue's point
+    g_epDW[0] = d[0] + rigW[0]; g_epDW[1] = d[1] + rigW[1]; g_epDW[2] = d[2] + rigW[2];
     g_epDWMs = g_epD1Ms;
     g_epOwner = owner;
     g_epLastExtraY = anchorExtraY;
@@ -33708,7 +34438,9 @@ void EyePointNoteBodyYaw(float cby, float sby)
 bool EyePointForwardOffset(int side, float out[3])
 {
     // || ComfortBodyFollowsHead: the hand-twist correction rides g_epD1 too (spec 2026-11-19 §8b-2), cam_eye_ switches or not
-    if (!g_epArmed || !(CamEyeForward > 0.0f || CamEyeUpMm > 0.0f || (CamEyeArc && CamEyeArcDrop < 1.0f) || ComfortBodyFollowsHead)) {
+    // || WalkViewSteady: its shift rides g_epD1 too (the hands stay on the controllers)
+    if (!g_epArmed || !(CamEyeForward > 0.0f || CamEyeUpMm > 0.0f || (CamEyeArc && CamEyeArcDrop < 1.0f) || ComfortBodyFollowsHead ||
+                        WalkViewSteady)) {
         return false;
     }
     AcquireSRWLockShared(&g_epLock);
@@ -33740,13 +34472,14 @@ void EyePointInstall()
 {
     if (g_epInstallDone) { return; }
     // || comfort_body_follows_head: the hand-twist view hold needs this detour (spec 2026-11-19 §8b-2)
-    if (!(CamEyeForward > 0.0f) && !CamEyeArc && !(CamEyeUpMm > 0.0f) && !PhysicalCrouchEnable && !ComfortBodyFollowsHead) {
+    if (!(CamEyeForward > 0.0f) && !CamEyeArc && !(CamEyeUpMm > 0.0f) && !PhysicalCrouchEnable && !ComfortBodyFollowsHead &&
+        !WalkViewSteady) {
         InterlockedExchange(&g_epInstallDone, 1);
         // [PROBE: EYEPOINT] gate=cam_eye_forward|cam_eye_arc  site=FLAT  log-only=yes
         LOG("boneblend: [EYEPOINT] NOT ARMED - cam_eye_forward=0, cam_eye_arc=0 and cam_eye_up_mm=0 at launch, so the gamedll "
             "+C75380 detour is NOT installed: the view is the game's own eye bone and none of the cam_eye_ settings can be turned "
             "on live this launch (comfort_body_follows_head=0 and physical_crouch_enable=0 too, so the hand-twist view hold is not "
-            "armed either). That is a SETTING, not a result.");
+            "armed either, nor walk_view_steady). That is a SETTING, not a result.");
         return;
     }
     HMODULE gd = GetModuleHandleA("gamedll_x64_rwdi.dll");

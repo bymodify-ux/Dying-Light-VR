@@ -59,6 +59,10 @@ add_library(xinput1_3 SHARED
     ${SRC_ROOT}/bootstrap/dlssflat.cpp
     ${SRC_ROOT}/bootstrap/shaderbin.cpp
     ${SRC_ROOT}/bootstrap/pakgen.cpp
+    # grapple_unlock_skill (design §8.21): the game's own common_skills.xml, read from its pak (launcher_unzip.h + puff), patched
+    # (skillpatch_logic.h, tests/skillpatch_logic_test.cpp) and opened in its place through pakgen's open hooks.
+    ${SRC_ROOT}/bootstrap/skillpatch.cpp
+    ${SRC_ROOT}/third_party/puff/puff.c
     # FSR 3.1 / 4 through a D3D11<->D3D12 interop (docs/PROPOSAL-FSR-INTEROP-2026-09-26.md).
     # d3d12.dll and the FFX loader are LoadLibrary'd, never linked, so nothing
     # is added to target_link_libraries for it.
@@ -88,7 +92,7 @@ set(DLVR_NGX_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../DLSS_SDK" CACHE PATH "NVIDIA DL
 # The AMD FidelityFX SDK 2.3.0 (FSR 3.1.5 + FSR 4.1.1), headers only at build
 # time; the signed DLLs are deployed beside xinput1_3.dll below.
 set(DLVR_FFX_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../FSR_SDK/v2.3.0/Kits/FidelityFX" CACHE PATH "AMD FidelityFX SDK root")
-target_include_directories(xinput1_3 PRIVATE ${SRC_ROOT}/common "${DLVR_NGX_SDK}/include"
+target_include_directories(xinput1_3 PRIVATE ${SRC_ROOT}/common ${SRC_ROOT}/third_party/puff "${DLVR_NGX_SDK}/include"
                            "${DLVR_NGX_SDK}/NVIDIAImageScaling/NIS"
                            "${DLVR_FFX_SDK}/api/include" "${DLVR_FFX_SDK}/upscalers/include")
 target_compile_definitions(xinput1_3 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -155,6 +159,14 @@ add_library(LibOVRRT64_1 SHARED
     # Roomscale (docs/superpowers/plans/2026-10-27-roomscale-physical-crouch.md Task 7): 7a = the log-only walk-body / map probe,
     # driven from the player-update tail. The decisions are roomscale_logic.h (tests/roomscale_logic_test.cpp).
     ${SRC_ROOT}/ovr2xr/roomscale.cpp
+    # Climbing P0 (docs/design_climbing_overhaul.md §6): the log-only [CLIMBPROBE] of the game's own climbs, driven from the player-update
+    # tail beside roomscale's probe (it borrows roomscale's walk-body resolver). The decisions are climbprobe_logic.h
+    # (tests/climbprobe_logic_test.cpp).
+    ${SRC_ROOT}/ovr2xr/climbprobe.cpp
+    # Hand climbing P1 (docs/design_climbing_overhaul.md §6): a grip on the ledge the game detected starts the game's own ledge grab
+    # (the game's own look + hold-jump start is skipped); both grips open while hanging = the game's drop. The decisions are
+    # climbhand_logic.h (tests/climbhand_logic_test.cpp).
+    ${SRC_ROOT}/ovr2xr/climbhand.cpp
     ${SRC_ROOT}/ovr2xr/physcrouch.cpp
     ${SRC_ROOT}/ovr2xr/breakout.cpp
     ${SRC_ROOT}/ovr2xr/handcoll.cpp
@@ -359,6 +371,15 @@ add_executable(DyingLightVR_Launcher WIN32 EXCLUDE_FROM_ALL
 target_include_directories(DyingLightVR_Launcher PRIVATE ${SRC_ROOT}/launcher ${SRC_ROOT}/setup ${SRC_ROOT}/bootstrap
                            ${SRC_ROOT}/third_party/puff ${IMGUI_LAUNCHER} ${IMGUI_LAUNCHER}/backends)
 target_compile_definitions(DyingLightVR_Launcher PRIVATE UNICODE _UNICODE NOMINMAX)
+# Where the launcher installs and updates the mod from (fork 2026-11-28): the GitHub "owner/name" whose releases/latest it
+# reads (launcher_update.h kRepoUrl). Default is upstream; a fork sets its own (e.g. in the git-ignored
+# CMakeUserPresets.json) to hand out a launcher that pulls the fork's releases.
+set(DLVR_UPDATE_REPO "bymodify-ux/Dying-Light-VR" CACHE STRING "GitHub owner/name the launcher downloads mod releases from")
+if(NOT DLVR_UPDATE_REPO MATCHES "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    message(FATAL_ERROR "DLVR_UPDATE_REPO ('${DLVR_UPDATE_REPO}') must be a GitHub 'owner/name', e.g. bymodify-ux/Dying-Light-VR")
+endif()
+target_compile_definitions(DyingLightVR_Launcher PRIVATE "DLVR_UPDATE_REPO=\"${DLVR_UPDATE_REPO}\"")
+message(STATUS "DyingLightVR_Launcher: updates from github.com/${DLVR_UPDATE_REPO}")
 target_link_libraries(DyingLightVR_Launcher PRIVATE d3d11 dxgi windowscodecs shcore shell32 ole32 winhttp bcrypt advapi32
                       version shlwapi comctl32)
 set_target_properties(DyingLightVR_Launcher PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
@@ -386,10 +407,25 @@ set_source_files_properties(${SRC_ROOT}/launcher/launcher_main.cpp ${SRC_ROOT}/l
 # builds are NEVER auto-deployed: DLVR_GAME_DIR is Jay's DEV install. tools/deploy_variant.py installs BETA or DEV on
 # demand. Only this copy of CMakeLists has the option; src/ deploys as before.
 option(DLVR_BETA_BUILD "The BETA tree: build into build/Release only, never deploy" ON)
+# Fork: deploying is its own switch, so the lean BETA build can be copied into a local game folder without also turning
+# the DEV flavour on. Default keeps upstream's behaviour (deploy only when not BETA). Set it with DLVR_GAME_DIR, e.g. in
+# CMakeUserPresets.json (not committed).
 if(DLVR_BETA_BUILD)
-    message(STATUS "DLVR BETA tree: POST_BUILD deploy is OFF - use tools/deploy_variant.py beta")
+    set(_dlvr_deploy_default OFF)
+else()
+    set(_dlvr_deploy_default ON)
 endif()
-if(NOT DLVR_BETA_BUILD)
+option(DLVR_DEPLOY "POST_BUILD: copy the two mod DLLs and the FFX DLLs into DLVR_GAME_DIR" ${_dlvr_deploy_default})
+if(DLVR_DEPLOY)
+    if(NOT EXISTS "${DLVR_GAME_DIR}/engine_x64_rwdi.dll")
+        message(FATAL_ERROR "DLVR_DEPLOY is ON but DLVR_GAME_DIR ('${DLVR_GAME_DIR}') has no engine_x64_rwdi.dll - "
+                            "point it at the Dying Light install folder")
+    endif()
+    message(STATUS "DLVR: POST_BUILD deploy is ON -> ${DLVR_GAME_DIR}")
+else()
+    message(STATUS "DLVR: POST_BUILD deploy is OFF - output stays in build/<config>")
+endif()
+if(DLVR_DEPLOY)
     foreach(tgt xinput1_3 LibOVRRT64_1)
         add_custom_command(TARGET ${tgt} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different

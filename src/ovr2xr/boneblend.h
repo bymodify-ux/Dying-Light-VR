@@ -708,6 +708,8 @@ extern bool  CamEyeArc;
 // The view lifted straight up (mm), and how much of the arc's DROP on a look-down is kept (0..1). Both live once installed.
 extern float CamEyeUpMm;
 extern float CamEyeArcDrop;
+// walk_view_steady (walkview_logic.h): the view keeps the standing camera base on foot - the walk / strafe pose stays off it. Live.
+extern bool  WalkViewSteady;
 // Poll thread, beside BonesAnimInstall. One-shot once gamedll is mapped; logs NOT ARMED when both settings are 0 at launch.
 void EyePointInstall();
 // INV-619 (dlgview.cpp): the WORLD offset the camera base received this update (d1 + d2, exactly as added to vis+4112) and the
@@ -1009,6 +1011,9 @@ void SnapTurnQueue(int dir);
 // 1 = the camyaw detour is committed and snaps will be applied; 0 = not installed yet; -1 = the install failed or
 // was refused for this session. *why (optional) names the reason for 0 / -1.
 int SnapTurnStatus(const char** why);
+// Hand climbing P4's look probe (climbhand.cpp): LookController's look window and the player's camera / look yaw and look pitch this
+// update - out = { maxYaw, maxPitch, minYaw, minPitch, camYaw, lookYaw, lookPitch } (the window NaN unless *isLook). Game thread.
+bool HangLookSample(uintptr_t player, float out[7], bool* isLook);
 // comfort_body_follows_head's status by name, once per change - ovr2xr.cpp calls it every pad poll (pad thread).
 void HeadFollowStatusTick();
 

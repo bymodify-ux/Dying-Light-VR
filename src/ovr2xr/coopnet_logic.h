@@ -19,7 +19,7 @@
 namespace dlvr {
 namespace coop {
 
-constexpr uint8_t kCoopProto = 5;     // first byte of every packet; another value = another protocol = no data
+constexpr uint8_t kCoopProto = 6;     // first byte of every packet; another value = another protocol = no data
                                       // 2 (2026-11-13, after RUN CO1): + rootPos (the position key, INV-734)
                                       // 3 (2026-11-13, INV-736; trace 20261113_2150): + rootYaw; hand[0..2] = the WRIST target,
                                       //   hand[3..6] = the hand BONE's rotation (unless handState bit 0x40)
@@ -27,6 +27,9 @@ constexpr uint8_t kCoopProto = 5;     // first byte of every packet; another val
                                       //   direction per arm (unless handState bit 0x20); rootYaw now PLACES the arms (receiver)
                                       // 5 (2026-11-17, trace 20261117_1905_coop_full_ik): + boneOk + bone[2][25][4], the sender's
                                       //   FINISHED arm-bone local rotations (smallest-three, 7 B each)
+                                      // 6 (2026-11-29, co-op run: "while hanged position doesn't update for other players" / the
+                                      //   rope seen "constantly pulled towards the hook point"): + moveFlags (kMove*), the sender's
+                                      //   body is moved by the mod where the game's own sync shows something else (see BodyShiftStep)
 constexpr size_t  kMaxPacket = 1170;  // the EOS P2P maximum packet size
 
 // Protocol 5 (trace 20261117_1905): the arm bones sent per side, in this order, each "l_" / "r_" + the suffix. FPP and TPP rests are
@@ -88,9 +91,19 @@ struct PoseSample {
                               // receiver rebuilds the hands with (the frame the sample was built in), interpolated shortest-arc
     float      elbow[2][3];   // [0] left, [1] right: unit vector from the sender's shoulder->wrist line to its elbow, body frame
                               // (Ry(-rootYaw) x world). handState bit 0x20 (kHandNoElbowBit): none - straight arm / not published
+    uint8_t    moveFlags;     // protocol 6: kMoveHang / kMoveRope - the sender's body is moved by the mod (rootPos is the truth)
     uint8_t    boneOk;        // protocol 5: bit 0 left / bit 1 right - bone[h] carries the sender's finished arm (else zeros)
     float      bone[2][kArmBones][4];   // [0] left, [1] right: each kArmBoneSuffix bone's LOCAL rotation, x y z w (unit)
 };
+
+// Protocol 6 moveFlags. Co-op run 2026-11-29: the game replicates a ledge grab as "hanging at the grab point" and the grappling hook
+// as "pulled toward the hook" - each partner's machine runs its own copy of that controller, so the hand-driven hang (climb_hand_motion)
+// and the rope swing (grapple_rope_swing) are never seen there: the hanging partner stays where they grabbed until they let go, the
+// roping one is pulled at the hook and snapped back by every position update. The sender sets these while the mod moves its body;
+// the receiver then draws that partner at the sent root (cooppose.cpp, BodyShiftStep). Other bits are reserved (cleared on unpack).
+constexpr uint8_t kMoveHang = 0x01;   // the ledge grab runs in hand mode (climbhand.cpp ClimbHandHanging)
+constexpr uint8_t kMoveRope = 0x02;   // our rope holds, or the body flies free on its last velocity (climbhand.cpp GrappleRopeDrives)
+constexpr uint8_t kMoveMask = kMoveHang | kMoveRope;
 
 // Smallest-three quaternion packing (protocol 5): the largest |component| is dropped (sign folded into the other three), the other
 // three stored as int16 scaled by 32767 / (1 / sqrt 2). Worst angle error ~0.005 deg (coopnet_logic_test QuatPackError).
@@ -137,7 +150,7 @@ template <typename T> inline void Get(const uint8_t*& p, T& v) { std::memcpy(&v,
 constexpr size_t kBoneBytes = sizeof(uint8_t) + 2 * kArmBones * (sizeof(uint8_t) + 3 * sizeof(int16_t));   // boneOk + 50 x 7
 constexpr size_t kPayload = sizeof(uint32_t) + sizeof(double) + 7 * sizeof(float) + 14 * sizeof(float) + 6 * sizeof(float) +
                             2 * sizeof(uint8_t) + sizeof(uint64_t) + sizeof(uint32_t) + 3 * sizeof(float) + sizeof(float) +
-                            6 * sizeof(float) + kBoneBytes;
+                            6 * sizeof(float) + sizeof(uint8_t) + kBoneBytes;   // protocol 6: + moveFlags
 constexpr size_t kPacketSize = 1 + kPayload;
 static_assert(kPacketSize <= kMaxPacket, "a pose packet must fit one EOS P2P packet");
 }  // namespace detail
@@ -160,6 +173,7 @@ inline size_t Pack(const PoseSample& s, uint8_t* out, size_t cap)
     for (float v : s.rootPos) { detail::Put(p, v); }
     detail::Put(p, s.rootYaw);
     for (int h = 0; h < 2; ++h) { for (float v : s.elbow[h]) { detail::Put(p, v); } }
+    detail::Put(p, static_cast<uint8_t>(s.moveFlags & kMoveMask));   // protocol 6 (before the bones: they stay the packet's tail)
     // protocol 5: boneOk, then all 50 bones (a side without its bit carries whatever is in the struct - zeros from the sender)
     detail::Put(p, static_cast<uint8_t>(s.boneOk & 0x03));
     for (int h = 0; h < 2; ++h) {
@@ -270,6 +284,8 @@ inline bool Unpack(const uint8_t* in, size_t n, PoseSample* out, const char** wh
     for (float& v : s.rootPos) { detail::Get(p, v); }
     detail::Get(p, s.rootYaw);
     for (int h = 0; h < 2; ++h) { for (float& v : s.elbow[h]) { detail::Get(p, v); } }
+    detail::Get(p, s.moveFlags);   // protocol 6
+    s.moveFlags &= kMoveMask;
     // protocol 5: the bones (decoded quaternions are unit by construction; an index byte outside 0..3 refuses the packet)
     detail::Get(p, s.boneOk);
     s.boneOk &= 0x03;
@@ -318,6 +334,83 @@ inline bool KeepBoundPeer(bool live, bool taken, float dThis, float dOther, floa
     else if (dOther >= 0.0f && dOther <= bindM && dOther + marginM < dThis) { r = 3; }
     if (why) { *why = r; }
     return r == 0;
+}
+
+// Protocol 6: a body unbound by a data stall (KeepBoundPeer's "no live samples") must find its partner again although the game still
+// draws it where the grab / rope began - the plain bind radius (NearestPeer) would never take it back. Among the free peers whose
+// sample carries a kMove* flag, the nearest within `maxM`; -1 when none. The receiver asks only after NearestPeer found nothing.
+inline int NearestMovedPeer(const float body[3], const float pos[][3], const bool* have, const bool* taken, const uint8_t* flags, int n,
+                            float maxM)
+{
+    int best = -1;
+    float bestD2 = maxM * maxM;
+    for (int i = 0; i < n; ++i) {
+        if (!have[i] || taken[i] || (flags[i] & kMoveMask) == 0) { continue; }
+        const float dx = pos[i][0] - body[0], dy = pos[i][1] - body[1], dz = pos[i][2] - body[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 <= bestD2) { bestD2 = d2; best = i; }
+    }
+    return best;
+}
+
+// Protocol 6, the receiver's placement (cooppose.cpp CoopPoseApplyRemote): while the partner's sample says the mod moves its body, the
+// drawn body is moved by (sent root - drawn root) x w. When the flag drops, the shift HOLDS until the game's own position has caught up
+// (within kShiftSettleM of the sent root) or kShiftHoldMs passed - the game resumes its position sync only once its controller ends,
+// a little after our flag (co-op run 2026-11-29: "it only updates when they let go") - then eases out over kShiftEaseOutMs, so the
+// partner never snaps back to the grab point. A gap over kShiftMaxM is never bridged (a wrong body or a teleport): the shift drops to 0.
+constexpr float kShiftEaseInMs  = 150.0f;   // my value: the flag comes on while drawn ~ sent (both at the grab), so this rarely shows
+constexpr float kShiftEaseOutMs = 250.0f;   // my value
+constexpr float kShiftHoldMs    = 1000.0f;  // my value: the most the game's sync is waited for after the flag drops
+constexpr float kShiftSettleM   = 0.25f;    // my value: "caught up" (the bind log's normal sent-to-drawn distances are 0.05..0.45 m)
+constexpr float kShiftMaxM      = 50.0f;    // my value: a rope throw reaches ~30 m
+
+struct BodyShift {
+    float  w = 0.0f;       // 0..1, the share of (sent - drawn) applied
+    double offMs = -1.0;   // receiver time the flag dropped while a shift was applied; -1 = flag on, or nothing to hold
+};
+// why (optional): 0 none, 1 flagged, 2 holding for the game's sync, 3 easing out, 4 refused - gap over kShiftMaxM / non-finite
+inline void BodyShiftStep(BodyShift& st, bool flagged, const float sent[3], const float drawn[3], float dtMs, double nowMs, float bufW,
+                          float out[3], int* why = nullptr)
+{
+    out[0] = out[1] = out[2] = 0.0f;
+    const float d[3] = { sent[0] - drawn[0], sent[1] - drawn[1], sent[2] - drawn[2] };
+    const float dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    int r = 0;
+    if (!std::isfinite(dist) || !std::isfinite(bufW) || dist > kShiftMaxM) {
+        st.w = 0.0f;
+        st.offMs = -1.0;
+        if (why) { *why = 4; }
+        return;
+    }
+    float target = 0.0f;
+    if (flagged) {
+        st.offMs = -1.0;
+        target = 1.0f;
+        r = 1;
+    } else if (st.w > 0.0f) {
+        if (st.offMs < 0.0) { st.offMs = nowMs; }
+        if (nowMs - st.offMs < kShiftHoldMs && dist > kShiftSettleM) { target = 1.0f; r = 2; }
+        else { r = 3; }
+    } else {
+        st.offMs = -1.0;
+    }
+    const float dt = dtMs > 0.0f && std::isfinite(dtMs) ? dtMs : 0.0f;
+    if (target > st.w) { st.w = std::min(1.0f, st.w + dt / kShiftEaseInMs); }
+    else if (target < st.w) { st.w = std::max(0.0f, st.w - dt / kShiftEaseOutMs); }
+    if (r == 3 && st.w <= 0.0f) { r = 0; st.offMs = -1.0; }
+    const float k = st.w * detail::Clamp01(bufW);
+    for (int i = 0; i < 3; ++i) { out[i] = d[i] * k; }
+    if (why) { *why = r; }
+}
+
+// The world shift `dW` as a change of the root element's LOCAL translation. For a parent-less model root, world = M x local with M
+// the model's own transform, so M's rotation = Rw x Rl^T and the local change is Rl x Rw^T x dW (no scale assumed - the player models
+// carry none). m34 row-major: rotation rows m[0..2] / m[4..6] / m[8..10], translation m[3] / m[7] / m[11].
+inline void WorldShiftToLocal(const float world[12], const float local[12], const float dW[3], float dL[3])
+{
+    float t[3];   // Rw^T x dW
+    for (int c = 0; c < 3; ++c) { t[c] = world[c] * dW[0] + world[4 + c] * dW[1] + world[8 + c] * dW[2]; }
+    for (int r = 0; r < 3; ++r) { dL[r] = local[4 * r] * t[0] + local[4 * r + 1] * t[1] + local[4 * r + 2] * t[2]; }
 }
 
 // Shortest-arc interpolation of an angle in radians (a +179 / -179 deg pair passes through 180, not 0); result wrapped to (-pi, pi].
@@ -375,10 +468,23 @@ public:
         m_delayMinMs = delayMinMs;
     }
 
-    // A sample with a seq not newer than the newest kept is dropped (late / duplicate).
-    void Push(const PoseSample& s, double arriveMs)
+    // A sample with a seq not newer than the newest kept is dropped (late / duplicate) - unless nothing arrived for the timeout first:
+    // then it is a NEW sender session (2026-11-30, co-op run "won't show movements ... fixes or breaks with reloads": the sender's seq is
+    // a per-process counter, so a partner who restarts the game and rejoins starts again at 1 while this buffer still holds their old
+    // run's newest - every packet was dropped until the new count passed it - as long again as the old run had lasted; and their clock
+    // offsets / playback time belonged to the old run). The buffer restarts on that sample; the ease weight carries on. Returns true
+    // when it restarted (coopnet.cpp logs it).
+    bool Push(const PoseSample& s, double arriveMs)
     {
-        if (m_n > 0 && s.seq <= m_s[(m_head + m_n - 1) % kCap].seq) { return; }
+        bool restarted = false;
+        if (m_n > 0 && s.seq <= m_s[(m_head + m_n - 1) % kCap].seq) {
+            if (!(arriveMs - m_lastArriveMs > m_timeoutMs)) { return false; }
+            m_head = 0;
+            m_n = 0;
+            m_offN = 0;
+            m_havePlay = false;
+            restarted = true;
+        }
         if (m_n == kCap) { m_head = (m_head + 1) % kCap; --m_n; }
         m_s[(m_head + m_n) % kCap] = s;
         ++m_n;
@@ -386,6 +492,7 @@ public:
         ++m_offN;
         m_lastArriveMs = arriveMs;
         m_have = true;
+        return restarted;
     }
 
     int Count() const { return m_n; }

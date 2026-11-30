@@ -63,6 +63,8 @@
 #include "pushgrab.h"   // open-hand push and grab (plan 2026-10-31-open-hand-push-and-grab): the enemy_push_grab / push_* settings
 #include "coopnet.h"    // co-op arm-pose channel (plan 2026-11-13-coop-arm-pose-channel): the coop_pose setting
 #include "roomscale.h"  // roomscale (plan 2026-10-27-roomscale-physical-crouch Task 7a): the diag_roomscale_probe setting
+#include "climbprobe.h" // climbing P0 (docs/design_climbing_overhaul.md §6): the diag_climb_probe setting
+#include "climbhand.h"  // hand climbing P1 (same doc): climb_by_hand / climb_reach_m + ClimbHandPoll in the scePad filter
 #include "physcrouch.h" // physical crouch (same plan, Task 9): its settings + PhysCrouchPoll in the scePad filter
 #include "bownock.h"
 #include "boneblend.h"
@@ -1263,6 +1265,7 @@ volatile LONG g_headSampled = 0;
 const char* const kOffOn[]       = { "off", "on" };
 const char* const kWristPreset[] = { "A", "B (split)", "Custom" };   // ui_wrist_preset (wristquad.cpp kPresets)
 const char* const kWristHand[]   = { "Left", "Right", "Off" };                  // ui_wrist_<piece>_hand (controllers.h Hand 0 / 1)
+const char* const kLeftRight[]   = { "Left", "Right" };                         // grapple_aim_hand / grapple_hand / grapple_pull_hand (Hand 0 / 1)
 const char* const kWristAnchor[] = { "Controller", "Forearm", "Hand" };         // ui_wrist_<piece>_anchor (wristquad.cpp UiWristAnchor)
 const char* const kSingleEye[]   = { "normal stereo", "left view only", "right view only" };
 const char* const kSymmetric[]   = { "pass real asymmetry", "vertical only", "both axes" };
@@ -1301,11 +1304,15 @@ const char* const kMeleeSwingMode[] = { "off (nothing installed)", "detect only 
 // the config: dump) and compiles with empty text: the condition is a constant expression, so the unchosen literal is
 // never referenced and never emitted.
 #if defined(DLVR_BETA_LEAN)
-constexpr bool BetaTextKept(const char* grp)
+constexpr bool BetaGroupIs(const char* grp, const char* k)
 {
-    const char* k = "VR Comfort";
     while (*grp && *grp == *k) { ++grp; ++k; }
     return *grp == '\0' && *k == '\0';
+}
+// + "Physical Parkour" (2026-11-27): its own BETA tab (overlay.cpp DrawParkourTab) draws the climb_ rows' labels and help.
+constexpr bool BetaTextKept(const char* grp)
+{
+    return BetaGroupIs(grp, "VR Comfort") || BetaGroupIs(grp, "Physical Parkour");
 }
 #define DLVR_BETA_TEXT(grp, text) (BetaTextKept(grp) ? (text) : "")
 // LOCKED and FOLLOWS entries are never drawn on any tab (settings.h `locked`), so BETA drops their text whatever the
@@ -1319,6 +1326,9 @@ constexpr bool BetaTextKept(const char* grp)
 #define S_BOOL(k, v, lbl, grp, help) \
     { k, SetType::Bool, &v, 0, 1, DLVR_BETA_TEXT(grp, lbl), DLVR_BETA_TEXT(grp, help), kOffOn, 2, grp, false, false }
 // A LOADBEARING switch Jay has locked on: never read from the file, never drawn (settings.h `locked`).
+// A bool read once at startup (the bootstrap reads it as text before the game loads its data - grapple_unlock_skill).
+#define S_BOOL_R(k, v, lbl, grp, help) \
+    { k, SetType::Bool, &v, 0, 1, DLVR_BETA_TEXT(grp, lbl), DLVR_BETA_TEXT(grp, help), kOffOn, 2, grp, true, false }
 #define S_BOOL_LOCKED(k, v, lbl, grp, help) \
     { k, SetType::Bool, &v, 0, 1, DLVR_BETA_DROP(lbl), DLVR_BETA_DROP(help), kOffOn, 2, grp, false, true }
 // The same lock for a slider (2026-10-08, D-184, Jay: "Lock them aswell" - the AFW tuning values).
@@ -2153,6 +2163,184 @@ const Setting kSettings[] = {
             "Controller Bindings", "How much a held severed limb's turning is calmed. 1 = no overshoot; higher = slower, steadier."),
     S_FLOAT("body_grab_hitbox_margin_m", dlvr::BodyGrabHitboxMarginM, 0.0f, 0.3f, "Grab: hitbox margin (m)", "Controller Bindings",
             "How far outside a body part's hitbox (or a severed limb's) your hand can be and still grab it."),
+    // Hand climbing P1 (docs/design_climbing_overhaul.md §6, 2026-11-25): a prototype, OFF by default. Takes effect at once (the
+    // start detour installs on the first player update that sees it on; off again = the detour passes everything through).
+    // 2026-11-27 (tester: "add a new section to the L3 + R3 in-game mod menu, called Physical Parkour"): every climb_ row is in the
+    // "Physical Parkour" group - overlay.cpp's Physical Parkour tab draws them in sections (DrawParkourTab), and BetaTextKept keeps
+    // that group's text in the BETA build. Labels no longer repeat "Climb by hand:" (the tab and its section headings say it).
+    S_BOOL("climb_by_hand", dlvr::ClimbByHand, "Climb ledges by hand (prototype)", "Physical Parkour",
+           "PROTOTYPE. ON: the game no longer grabs ledges by itself when you look at one and hold jump. Instead, close a grip with "
+           "your hand on a ledge to grab it - it also catches a ledge if you keep the grip closed while falling past it - and open "
+           "both grips while hanging to let go. While hanging, the stick still shimmies and climbs up, and the jump button still "
+           "jumps, as before. Wall runs, tic-tacs, vaults and step-overs are not affected. OFF: climbing is the game's own."),
+    // 2026-11-28 (tester: the centre crosshair "doesn't really do anything at all in VR, it's just bothersome in the middle of the
+    // screen"): filed here at the tester's request, drawn beside the master switch (overlay.cpp DrawParkourTab kTop). grappleaim.cpp.
+    S_BOOL("hide_game_crosshair", dlvr::HideGameCrosshair, "Hide the game's centre crosshair", "Physical Parkour",
+           "ON: the game's own crosshair (the dot in the middle of your view, and the weapon brackets around it) is kept off the "
+           "screen. The VR aim markers stay: the 3D gun and bow reticles, the grapple's 3D icon (or its flat icon), and - if "
+           "grapple_crosshair_marker is on - the dot that follows where your hand aims the grapple. Takes effect at once while "
+           "fire_reticle_3d or grapple_crosshair_marker is on (fire_reticle_3d is on by default); otherwise after a restart."),
+    S_FLOAT("climb_reach_m", dlvr::ClimbReachM, 0.10f, 0.60f, "Grab reach (m)", "Physical Parkour",
+            "How close your hand must be to a ledge's edge for a grip to grab it."),
+    S_INT("climb_catch_ms", dlvr::ClimbCatchMs, 0, 5000, "Catch time (ms)", "Physical Parkour",
+          "After you close a grip, how long it keeps looking for a ledge - long enough to close your hand before you reach the ledge, "
+          "or while you fall past one."),
+    S_BOOL("climb_always_hang", dlvr::ClimbAlwaysHang, "Hang from high ledges", "Physical Parkour",
+           "ON: grabbing a ledge above head height hangs from it, even when there is room to climb onto it - press jump (or later, pull) "
+           "to climb up. OFF: the game decides, and climbs straight over whenever it can."),
+    S_FLOAT("climb_hang_min_m", dlvr::ClimbHangMinM, 1.2f, 3.0f, "Hang from (m above your feet)", "Physical Parkour",
+            "How high a ledge must be for 'hang from high ledges' to hang from it. Lower ledges are climbed over."),
+    S_FLOAT("climb_auto_low_m", dlvr::ClimbAutoLowM, 0.0f, 2.0f, "Low walls up to (m)", "Physical Parkour",
+            "With 'game climbs low walls' on: walls whose top is at most this high above your feet still climb the game's own way "
+            "(look at them and jump), no hands needed. 0 = every ledge needs a hand."),
+    S_BOOL("climb_hand_motion", dlvr::ClimbHandMotion, "Move with your hands while hanging", "Physical Parkour",
+           "ON: while hanging from a ledge, your body follows your hands - pull down to rise, reach up to lower yourself. Move along "
+           "a ledge hand over hand: grab further along with the free hand, then let go with the other. OFF: the hang holds still."),
+    S_BOOL("climb_sync_hang_copy", dlvr::ClimbSyncHangCopy, "Keep the game's hang position updated", "Physical Parkour",
+           "ON: while your hands move your hanging body, the game's own record of where you hang moves with it, instead of staying "
+           "at the spot where you grabbed. OFF: the game keeps the spot where you grabbed."),
+    S_FLOAT("climb_pull_max_mps", dlvr::ClimbPullMaxMps, 1.0f, 8.0f, "Fastest hand pull (m/s)", "Physical Parkour",
+            "The fastest your hands can move your body while hanging."),
+    S_FLOAT("climb_release_m", dlvr::ClimbReleaseM, 0.2f, 1.0f, "Hand lets go beyond (m)", "Physical Parkour",
+            "While hanging, each hand is held on the ledge point it grabbed. A hand pulled farther than this from it lets go of the "
+            "ledge (close the grip again to re-grab). Never less than the reach + 0.1 m."),
+    S_BOOL("climb_ledge_last", dlvr::ClimbLedgeLast, "Two ledges held: use the last one grabbed", "Physical Parkour",
+           "When your hands hold two different ledges, climbing up uses the ledge you grabbed last. OFF: the average of the two."),
+    S_BOOL("climb_stick_shimmy", dlvr::ClimbStickShimmy, "Stick shimmies while hanging", "Physical Parkour",
+           "While hanging, the left stick sideways or up shimmies along the ledge (the game's own). OFF: move along ledges with your "
+           "hands only; the stick only climbs up (with 'Stick forward climbs up')."),
+    S_BOOL("climb_body_follows_view", dlvr::ClimbBodyFollowsView, "Body turns with your view while hanging", "Physical Parkour",
+           "While hanging, your body keeps turning to face where you look (around corners too). Needs 'body follows head' on. OFF: the "
+           "body stays facing the wall it grabbed."),
+    S_BOOL("climb_view_rigid", dlvr::ClimbViewRigid, "Steady view while climbing", "Physical Parkour",
+           "While climbing, the view stays at your standing eye height on the body and ignores what the hanging and climbing "
+           "animations do to the character's head - only your body's movement and your own head move it. OFF: the view follows the "
+           "character's head ('Smooth view while climbing' then softens it)."),
+    S_BOOL("climb_hold_body", dlvr::ClimbHoldBody, "Upright body while climbing", "Physical Parkour",
+           "While climbing, your character's spine, neck and head keep the upright pose they had when you grabbed, and the hips and "
+           "the body's root stay in their standing pose under the view, instead of the hanging and climbing animations bending and "
+           "lowering the body over the ledge. Your arms still follow your hands. Needs "
+           "'keep your body still when you pull out a grenade or other throwable' on (it uses the same hold)."),
+    S_BOOL("climb_view_smooth", dlvr::ClimbViewSmooth, "Smooth view while climbing", "Physical Parkour",
+           "While climbing, the view glides after your character's head instead of snapping with the hanging and climbing animations. "
+           "Your own head movement is never smoothed. Not used while 'Steady view while climbing' is on. OFF: the view sits exactly "
+           "on the character's eyes."),
+    S_BOOL("climb_pin_hands", dlvr::ClimbPinHands, "Hands stay on the ledge", "Physical Parkour",
+           "While hanging, each hand that holds a ledge is drawn on the ledge where it grabbed, not where your controller is. OFF: the "
+           "hands follow your controllers."),
+    S_BOOL("climb_mantle_stick", dlvr::ClimbMantleStick, "Stick forward climbs up", "Physical Parkour",
+           "While hanging, push the left stick forward to climb up onto the ledge (the game's own climb-up). The game never climbs up "
+           "by itself while you hang (for example after a jump up). OFF: the stick does not climb up either."),
+    S_BOOL("climb_fast_climb_up", dlvr::ClimbFastClimbUp, "Quick climb-up", "Physical Parkour",
+           "A climb-up from a hang ends as soon as you are up on the top and past the edge, and you can move again. OFF: the game's "
+           "whole climb-up (about 2.2 s) plays out first."),
+    S_BOOL("climb_skip_reach", dlvr::ClimbSkipReach, "No reach when nothing is above", "Physical Parkour",
+           "While hanging, pushing the stick up where there is no ledge above to move to and nothing to climb onto does nothing. OFF: "
+           "the game plays its short reach up and drops back into the hang."),
+    S_BOOL("climb_ladder_by_hand", dlvr::ClimbLadderByHand, "Ladders and poles by hand", "Physical Parkour",
+           "Ladders, pipes and poles are solid things you grab anywhere and climb by pulling, like ledges - walking into one or "
+           "pressing use no longer starts the game's ladder climb. OFF: ladders, pipes and poles are the game's own."),
+    S_BOOL("climb_room_check", dlvr::ClimbRoomCheck, "Climb up only where you fit", "Physical Parkour",
+           "Before climbing up from a hang or over a low ledge you grabbed, checks the space past the edge. Room to stand: the "
+           "normal climb-up. Room only to crouch: you climb up and stay crouched until there is room to stand. An open window "
+           "(something over the opening, a floor below on the far side): you vault through and drop into the room. No room: you "
+           "keep hanging. Small debris lying on the top does not count. OFF: the climb-up always runs, wherever it puts you."),
+    S_BOOL("climb_skip_grab_anim", dlvr::ClimbSkipGrabAnim, "No grab animation", "Physical Parkour",
+           "When a hand grabs a ledge, ladder or pole, the game's grab animation (which swings your body onto the ledge, sometimes "
+           "through the wall) is skipped: you hang at once, and your body glides until your hand is on the spot it grabbed, at the "
+           "speed below. OFF: the game's grab animation plays first."),
+    S_FLOAT("climb_grab_move_mps", dlvr::ClimbGrabMoveMps, 0.5f, 4.0f, "Grab glide speed (m/s)", "Physical Parkour",
+            "How fast your body moves after a grab until the hand that grabbed is on its spot. Lower = gentler, higher = snappier."),
+    S_BOOL("climb_zipline_by_hand", dlvr::ClimbZiplineByHand, "Grab ziplines by hand", "Physical Parkour",
+           "Close a hand on a zipline's cable and you ride it, wherever you are looking - no jump needed. The game's own mount (a "
+           "jump at the line, or the button when its prompt would show) is off while this is on. OFF: only the game's way."),
+    S_BOOL("grapple_rope_swing", dlvr::GrappleRopeSwing, "Grappling hook is a rope", "Physical Parkour",
+           "Once the grappling hook catches, it no longer yanks you to it: it is a rope you hang and swing on, keeping your speed and "
+           "momentum. Let go with the jump button (or by landing, or reaching the hook). Needs Hand climbing on. OFF: the game's own "
+           "pull."),
+    S_BOOL("grapple_trigger_pull", dlvr::GrappleTriggerPull, "Hold the trigger to pull", "Physical Parkour",
+           "While on the rope, holding the pull hand's trigger pulls you toward the hook; let go of it and the pull stops. The pull adds to your swing, it does not replace it. OFF: the rope only swings."),
+    S_BOOL("grapple_hold_to_swing", dlvr::GrappleHoldToSwing, "Hold the trigger to stay on the rope", "Physical Parkour",
+           "Press and hold the grappling hand's trigger to throw the hook and swing; you stay on the rope until you let go of it (no "
+           "drop-off after a few seconds, landing or jumping does not let go). The pull hand's trigger pulls you in (it does not "
+           "attack while on the rope). OFF: the jump button, landing or reaching the hook lets go."),
+    S_ENUM("grapple_aim_hand", dlvr::GrappleAimHand, "Aiming hand", "Physical Parkour",
+           "The hand that aims the grappling hook: its reticle and where the hook flies. (With a gun out, the gun still aims it, as "
+           "set by grapple_aim_from_gun.)", kLeftRight),
+    S_ENUM("grapple_hand", dlvr::GrappleThrowHand, "Grappling hand", "Physical Parkour",
+           "The trigger that throws the hook (and holds the rope, with \"Left trigger holds, right trigger pulls\" on). Right: while "
+           "the hook is selected, the right trigger throws and the left trigger attacks. Needs Hand climbing on (off: the game's own "
+           "triggers).", kLeftRight),
+    S_ENUM("grapple_pull_hand", dlvr::GrapplePullHand, "Pull hand", "Physical Parkour",
+           "The trigger that pulls you along the rope (when pulling is on). If it is the grappling hand too: holding it part way "
+           "swings, squeezing it all the way pulls.", kLeftRight),
+    S_INT("grapple_fire_hold_ms", dlvr::GrappleFireHoldMs, 0, 2000, "Throw waits for a target (ms)", "Physical Parkour",
+          "Press the grappling trigger with nothing to hook and keep holding it: the throw waits this long for the aim to reach a "
+          "spot it can hook, and goes the moment it does. 0 = off (a press with nothing to hook does nothing, as in the game)."),
+    S_FLOAT("grapple_pull_mps", dlvr::GrapplePullMps, 3.0f, 30.0f, "Rope pull speed (m/s)", "Physical Parkour",
+            "How fast holding the trigger pulls you toward the hook at most. It gets there in about half a second."),
+    S_BOOL_R("grapple_unlock_skill", dlvr::GrappleUnlockSkill, "Grappling hook from the start", "Physical Parkour",
+             "The grappling hook skill (Survivor tree) needs no Survivor rank and no skill point: take it in the skill menu "
+             "whenever you like, from the start of the game. Takes effect at the next game start. OFF: the game's own rank 12."),
+    S_FLOAT("climb_slide_mps", dlvr::ClimbSlideMps, 0.0f, 3.2f, "Slide down ladders and poles (m/s)", "Physical Parkour",
+            "On a ladder or pole, hold on with a light grip (squeezed, but not all the way) and you slide down this fast; squeeze "
+            "fully to stop. At the bottom you let go and stand. 0 = no sliding."),
+    S_FLOAT("climb_slide_grip", dlvr::ClimbSlideGrip, 0.55f, 1.0f, "Slide below this grip", "Physical Parkour",
+            "How hard you squeeze to hold still on a ladder or pole: a grip below this (but still closed) slides you down. Higher = "
+            "you need a firmer squeeze to stay put."),
+    S_BOOL("climb_jump_by_look", dlvr::ClimbJumpByLook, "Jump button jumps where you look", "Physical Parkour",
+           "While hanging from a ledge, ladder or pole, the jump button jumps at the game's full jump: straight up when you look at "
+           "the wall or pole, otherwise off it in the direction you look (only left / right / behind counts, not up / down). OFF: "
+           "the game's own hang jump."),
+    S_FLOAT("climb_jump_side_deg", dlvr::ClimbJumpSideDeg, 10.0f, 90.0f, "Jump up within (degrees)", "Physical Parkour",
+            "For the jump button while hanging: looking within this many degrees of the wall or pole jumps straight up; further "
+            "round than that pushes off toward your look."),
+    S_BOOL("climb_mantle_auto", dlvr::ClimbMantleAuto, "Pull up to climb up", "Physical Parkour",
+           "While hanging, pull yourself up until the ledge is low enough (the height below) and hold still there a moment: the game's "
+           "own climb-up runs. A fast pull you let go of is a jump, not a climb-up."),
+    S_FLOAT("climb_mantle_m", dlvr::ClimbMantleM, 0.0f, 1.6f, "Pull-up climb height (m)", "Physical Parkour",
+            "With 'pull up to climb up' on: the climb-up starts once the ledge you hold is this far above your feet or less."),
+    S_BOOL("climb_auto_low", dlvr::ClimbAutoLow, "Game climbs low walls", "Physical Parkour",
+           "ON: walls up to the low-wall height still climb the game's way (look at them and jump). OFF: every ledge needs your hands."),
+    S_FLOAT("climb_launch_min_mps", dlvr::ClimbLaunchMinMps, 0.0f, 4.0f, "Launch when letting go faster than (m/s)",
+            "Physical Parkour",
+            "Let go of the ledge while your hands are still pulling you fast and you keep flying: up to grab a higher ledge, or away "
+            "from the wall if you push off it. Slower than this is a plain drop. 0 = never launch."),
+    S_FLOAT("climb_launch_scale", dlvr::ClimbLaunchScale, 0.5f, 2.0f, "Launch boost", "Physical Parkour",
+            "Multiplies your pull's speed into the launch, so a smaller motion jumps as far. Never more than the game's own jump: at "
+            "most its default jump height (1.01 m) up and its wall push-off speed (3 m/s) sideways."),
+    S_FLOAT("climb_launch_up_assist", dlvr::ClimbLaunchUpAssist, 0.0f, 1.0f, "Upward launch assist",
+            "Physical Parkour",
+            "Turns a mostly-upward launch toward straight up, as the game's own up jumps are. 0 = none (you jump the way you pulled), "
+            "0.5 = half the angle (30 degrees off becomes 15), 1 = always straight up. Push-offs are never bent."),
+    S_BOOL("climb_air_momentum", dlvr::ClimbAirMomentum, "Keep momentum in the air", "Physical Parkour",
+           "After a launch you keep the speed you jumped with until you land: walls and ledges still stop you, and only air drag "
+           "slows you down; the stick steers as much as 'Air control' allows. OFF: after a launch the stick steers in the air as "
+           "well, never adding speed on top of the launch."),
+    // round 16 (2026-11-27): replaced by climb_air_control_pct (a % instead of a share of the game's 1.06 %); locked, read by nothing
+    S_FLOAT_LOCKED("climb_air_control", dlvr::ClimbAirControl, 0.0f, 1.0f, "Air control (old)", "Physical Parkour",
+                   "Replaced by 'Air control (%)'."),
+    S_FLOAT("climb_air_control_pct", dlvr::ClimbAirControlPct, 0.0f, 100.0f, "Air control (%)", "Physical Parkour",
+            "How much the stick can steer you in the air while 'Keep momentum in the air' is on, added to your momentum. Each "
+            "update the stick closes this % of the gap between how fast it would move you and how fast you already go its way. "
+            "0 = none (pure momentum). The game's own air steering is about 1 %. The stick never pushes you faster than it would "
+            "move you on its own."),
+    S_BOOL("climb_air_momentum_all", dlvr::ClimbAirMomentumAll, "Keep momentum on every jump and fall", "Physical Parkour",
+           "'Keep momentum in the air' for all air time - the game's own jumps and falls too, not only launches from a ledge. "
+           "OFF: only launches; the game's own jumps steer with the stick as usual."),
+    S_FLOAT("climb_air_drag", dlvr::ClimbAirDrag, 0.0f, 2.0f, "Air drag", "Physical Parkour",
+            "How quickly a launch loses its sideways speed in the air, per second. 0 = none, 0.1 = about 10% in the first second. "
+            "Only with 'Keep momentum in the air' on."),
+    S_FLOAT("climb_air_surface_drag", dlvr::ClimbAirSurfaceDrag, 0.0f, 5.0f, "Surface drag", "Physical Parkour",
+            "How quickly your air momentum slows while you slide along a wall, per second. 0 = only what the surface itself "
+            "stops; 1.5 = about 78% gone after a second of sliding. Only with 'Keep momentum in the air' on."),
+    // REMOVED 2026-11-27 (tester: "remove the engine collision view and the raycast debug line draws ... delete the code that triggers
+    // from them"): both features' code is gone. The keys stay LOCKED (AGENTS.md: a key is never dropped from the table) - never read
+    // from the file, never drawn, pinned off; their variables (climbhand.cpp) are read by nothing.
+    S_BOOL_LOCKED("climb_debug_draw", dlvr::ClimbDebugDraw, "Show the ledge search (removed)", "Physical Parkour",
+                  "Removed: drew the ledge search's rays in the headset."),
+    S_INT_LOCKED("climb_debug_physics", dlvr::ClimbDebugPhysics, 0, 255, "Engine collision view (removed)", "Physical Parkour",
+                 "Removed: the released engine's physics debug view drew nothing."),
     S_BOOL("camo_gesture", dlvr::CamoGesture, "Camouflage by wiping a corpse", "Controller Bindings",
            "Hold an infected corpse, or a limb from one, and wipe it across your face to camouflage yourself - no skill needed. Once "
            "per corpse. Needs Grab bodies by hand. HEADSET only. DEFAULT ON."),
@@ -2258,6 +2446,14 @@ const Setting kSettings[] = {
            "Log-only. Twice a second: the player's walk body (wanted velocity, its guards), the controller group, the control "
            "object's world position, the head we report and the camera's world position with the measured head-to-world yaw - "
            "what roomscale will use. Writes nothing. HEADSET for the map. DEFAULT OFF."),
+    // Climbing P0 (docs/design_climbing_overhaul.md §6, 2026-11-25): NOT inside a DLVR_BETA_LEAN block on purpose - the hand-climbing
+    // work needs it in the fork's normal (beta) build. Off by default, capped (climbprobe_logic.h).
+    S_BOOL("diag_climb_probe", dlvr::DiagClimbProbe,
+           "Log the game's own climbs (diagnostic)", "Physical Parkour",
+           "Log-only. While a ledge grab, ladder / pipe / rope or zipline is active (and 0.6 s after): which controllers are active, the "
+           "ledge grab's type, state, collision flag and velocity, its physics answers, the walk body's velocity and physics flags, the "
+           "player's position and measured speed; one START and one END summary line per climb, and a line whenever the set of active "
+           "controllers changes. Writes nothing. Capped at 8000 lines a session. DEFAULT OFF."),
     S_BOOL("diag_loot_why", dlvr::DiagLootWhy,
            "Diagnostics: [LOOTWHY] why a body gets no loot prompt (log-only)", "Aim",
            "Log-only. Twice a second while a body is near: the game's own gather run three ways (as the game / without the look "
@@ -6240,6 +6436,11 @@ const Setting kSettings[] = {
             "a real head does (about 15 cm at a steep look-down); lower values keep it higher, so the body stays "
             "clear of the view, without making you taller when you look level. Your hands stay on the "
             "controllers. Works live. 0.5 by default."),
+    S_BOOL("walk_view_steady", WalkViewSteady,
+           "Camera: steady view while walking", "Camera hook",
+           "When you walk or strafe, the game changes your character's pose and the view moved with it. ON: the view stays "
+           "where it is when you stand still; the pose itself is unchanged, so other players still see it. Crouching, "
+           "climbing, attacks and big animations such as a slide still move the view. Works live. On by default."),
     S_BOOL("anim_suppress_sway", AnimSuppressSway,
            "Anim: stop the game's movement sway on the arms", "Camera hook",
            "A/B test C, the control (INV-286). Skips the game's movement-driven arm sway "
@@ -13350,11 +13551,26 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
                        holsterOwnsR || lootSuppressR1 || camoSuppressR1 || lidSuppressR1,
                        pgSuppressL1, pgSuppressR1);
     // (Manual reload's ReloadPadPoll runs ABOVE, before TwoHandPoll - rifle plan Task 5.)
+    // Hand climbing P1 (climbhand.h, docs/design_climbing_overhaul.md §6): LAST of the grip owners - a press any feature above took is
+    // never a ledge grab; a press on the detected ledge (or any press while hanging) is the climb's, not L1 / R1.
+    // climb_by_hand=0 and no climb held -> both false at one bool test.
+    bool climbSuppressL1 = false, climbSuppressR1 = false;
+    // The owner is NAMED (run 2: "presses another feature owned" 2-5 per 5 s and no way to tell which feature took them).
+    const char* const climbOwnerL = holsterOwnsL ? "a holster" : twoHandSuppressL1 ? "the two-handed grip"
+                                  : reloadSuppressL1 ? "the manual reload" : lidSuppressL1 ? "a lid / chest"
+                                  : lootSuppressL1 ? "loot by hand" : pgSuppressL1 ? "the enemy grab" : nullptr;
+    const char* const climbOwnerR = holsterOwnsR ? "a holster" : lidSuppressR1 ? "a lid / chest" : lootSuppressR1 ? "loot by hand"
+                                  : camoSuppressR1 ? "the camouflage block" : pgSuppressR1 ? "the enemy grab" : nullptr;
+    dlvr::ClimbHandPoll(gameMenu || dlvr::OverlayVisible() || dlvr::CalibScreenActive(), climbOwnerL, climbOwnerR,
+                        climbSuppressL1, climbSuppressR1);
     // In an in-game menu the grips are plain L1 / R1 (game-menu pass-through, B) - a withhold that would have applied is counted.
-    if (gameMenu && (holsterSuppressL1 || twoHandSuppressL1 || lootSuppressL1 || pgSuppressL1 || reloadSuppressL1 || lidSuppressL1)) {
+    if (gameMenu && (holsterSuppressL1 || twoHandSuppressL1 || lootSuppressL1 || pgSuppressL1 || reloadSuppressL1 || lidSuppressL1 ||
+                     climbSuppressL1)) {
         ++g_mp.supL1;
     }
-    if (gameMenu && (holsterSuppressR1 || lootSuppressR1 || camoSuppressR1 || pgSuppressR1 || lidSuppressR1)) { ++g_mp.supR1; }
+    if (gameMenu && (holsterSuppressR1 || lootSuppressR1 || camoSuppressR1 || pgSuppressR1 || lidSuppressR1 || climbSuppressR1)) {
+        ++g_mp.supR1;
+    }
     if (g_vrGrip) {
         constexpr float kGripThreshold = 0.5f;
         auto* buttons = reinterpret_cast<uint32_t*>(p);
@@ -13363,13 +13579,14 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         // (+ ReloadWithholdsL1: Jay after RUN XB1 - no L1 from the left grip while a manual crossbow is not loaded. One call.)
         if (dlvr::GetControllerSqueeze(dlvr::kLeftHand, squeezeL) && squeezeL >= kGripThreshold &&
             (gameMenu || (!holsterSuppressL1 && !twoHandSuppressL1 && !lootSuppressL1 && !pgSuppressL1 && !reloadSuppressL1 &&
-                          !lidSuppressL1 && !dlvr::ReloadWithholdsL1()))) {
+                          !lidSuppressL1 && !climbSuppressL1 && !dlvr::ReloadWithholdsL1()))) {
             *buttons |= 0x400u;  // L1
             anyGripPressed = true;
         }
         if (dlvr::GetControllerSqueeze(dlvr::kRightHand, squeezeR) &&
             squeezeR >= kGripThreshold &&
-            (gameMenu || (!holsterSuppressR1 && !lootSuppressR1 && !camoSuppressR1 && !pgSuppressR1 && !lidSuppressR1))) {
+            (gameMenu || (!holsterSuppressR1 && !lootSuppressR1 && !camoSuppressR1 && !pgSuppressR1 && !lidSuppressR1 &&
+                          !climbSuppressR1))) {
             *buttons |= 0x800u;  // R1
             anyGripPressed = true;
         }
@@ -13433,6 +13650,13 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // an in-game menu is up (MenuPassRestore). The rules still run, so their own state keeps up.
     unsigned char mpBefore[10];
     for (int i = 0; i < 10; ++i) { mpBefore[i] = p[i]; }
+    // grapple_hand (climbhand.cpp P7 round 3): a right grappling hand trades the game's L2 / R2 while the hook is selected or a rope
+    // holds - FIRST of the trigger rules, so every rule below sees the bytes as the game will (L2 = throw, R2 = attack). COST: one bool
+    // test + two volatile loads.
+    dlvr::GrapplePadSwap(p);
+    // grapple_fire_hold_ms (climbhand.cpp round 5): a throw pressed with nothing to hook is held back (L2 = 0) until a target appears
+    // or the wait runs out - right after the swap, so L2 is the throw whichever hand throws, and before every rule below.
+    dlvr::GrappleFireHold(p);
     if (g_meleeR2Suppress) {
         MeleeR2Filter(p);
     }
@@ -13471,6 +13695,12 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // lidhand's RIGHT hand (side 0) carries an item - a lid container item or a world item, take to release - the game reads R2 = 0.
     // Same place as the three above. lid_by_hand=0 -> LidHandCarrying false. COST: one bool test + one volatile load.
     if (dlvr::LidHandCarrying(0)) {
+        p[0x09] = 0;
+    }
+    // grapple_pull_hand (climbhand.cpp P7, design §8.21 / §8.23): while the grappling rope holds you and the pull trigger is not the
+    // grappling one, that trigger lands on R2 and the game reads R2 = 0 (no attack / shot with each pull). Same place as the four
+    // above. COST: one volatile load.
+    if (dlvr::GrappleRopeHoldsR2()) {
         p[0x09] = 0;
     }
     if (dlvr::BodyGrabHandActive(0) && !dlvr::ThrowableHoldsL2()) {

@@ -47,7 +47,7 @@ namespace dlvr {
 //      plan Build A Task 3. tree=INERT at 0 with nothing in flight: ThrowablePadByte returns at its first test, no byte
 //      is touched, no game memory is read, and ThrowableTick resolves nothing. Switched to 0 while a throw is readied,
 //      the decision is first driven through its cancel (the forced menuBlocking input) so L2 is never dropped in state 2.
-//      HEADSET: needs both VR triggers, the head + both GRIP poses, the gamedll's local player (route 1), the holster
+//      HEADSET: needs both VR triggers, the head + both GRIP poses, the gamedll's local player (route 2, else route 1), the holster
 //      hip zone values (holster_hip_center_* / holster_hip_radius - the zone, not holster_hip_enable), and Task 4's
 //      Update detour to carry out a cancel. Compiled default 1 (2026-10-16, Jay: "Ship disk for throwable" - his disk 1).
 bool  ThrowableHandEnable = true;
@@ -189,8 +189,9 @@ void* volatile g_localCtrl     = nullptr;
 volatile LONG  g_cancelPending = 0;
 volatile LONG  g_releasePend   = 0;
 volatile LONG  g_holdsL2       = 0;
+volatile LONG  g_hookSel       = 0;   // the grappling hook is the selected item (ThrowableHookSelected; pad thread writes)
 volatile LONG  g_busy          = 0;         // ruling R24: the decision is not Idle (incl. a cancel wait)
-void* volatile g_localPlayer   = nullptr;   // route 1 PlayerDI as read on the latest armed poll
+void* volatile g_localPlayer   = nullptr;   // the local PlayerDI (route 2, else route 1 - 2026-11-30) as read on the latest armed poll
 volatile LONG  g_selType       = -1;        // the selected throwable's ItemType (-1 = none / not a throwable)
 volatile LONG  g_padTid        = 0;         // the pad poll's OS thread, for the CANCEL line's thread compare
 
@@ -324,10 +325,16 @@ struct GameRead {
     int inVehicle = 0;       // its active byte +16; 0 when the controller pointer is null
     int ctrlActive = 0;      // the throw controller's active byte +16 (INV-574)
     uintptr_t ctrlItemHandle = 0, ctrlItem = 0;   // its [+0x90] / [+0x98]
+    int ctrlAction = -1;     // its [+0x70] (the starting action, -1 = none) - diagnostics (2026-11-30 co-op client report)
+    int ctrlAutoStart = 0;   // its byte [+0x74] (+DD3500 sets it: the start is pending / the hands owe a restore, INV-573)
+    uintptr_t route1 = 0, route2 = 0;   // both local-player routes as read this poll (throwable_logic.h PickLocalPlayer)
+    int why1 = 0, why2 = 0;  // route 1: ReadWhyName's codes; route 2: Route2WhyName's codes
 };
 
 // 0 = read, 1 = the HUD manager global is null (route 1, INV-570), 2 = [HUD+1920] null (no local player - a load, the
 // main menu), 3 = a fault while reading. A null controller is not a failure: state stays -1.
+// Since 2026-11-30 the player is route 2 whenever it reads (throwable_logic.h PickLocalPlayer - a co-op CLIENT never
+// compared the routes); 1 / 2 are returned only when route 2 did not read either.
 // The loaded build's rvas of the three data sites read below (common/buildrva.h: Steam unchanged, the EGL table on the
 // Epic build), each resolved once. Separate functions: a function-local static cannot sit in a function using __try.
 uintptr_t PlayerGlobalRva()
@@ -346,14 +353,27 @@ uintptr_t ZeroVecRva()
     return s;
 }
 
-int ReadGame(uintptr_t gd, GameRead* r)
+// Route 1 alone (INV-570): the HUD manager's player. 0 read (*out non-null), 1 global null, 2 [HUD+1920] null, 3 a fault.
+int ReadRoute1(uintptr_t gd, uintptr_t* out)
 {
     const uintptr_t playerRva = PlayerGlobalRva();
+    *out = 0;
     __try {
         const uintptr_t hud = *reinterpret_cast<const volatile uintptr_t*>(gd + playerRva);
         if (!hud) { return 1; }
         const uintptr_t pl = *reinterpret_cast<const volatile uintptr_t*>(hud + kPlayerOff);
         if (!pl) { return 2; }
+        *out = pl;
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 3;
+    }
+}
+
+// The chosen player's fields. false = a fault.
+bool ReadPlayerFields(uintptr_t pl, GameRead* r)
+{
+    __try {
         r->player = pl;
         // INV-569: the same read +BDD9B0 makes, inline (memory only).
         uintptr_t item = *reinterpret_cast<const volatile uintptr_t*>(pl + kSelOverrideOff);
@@ -374,14 +394,16 @@ int ReadGame(uintptr_t gd, GameRead* r)
             r->ctrlActive = *reinterpret_cast<const volatile unsigned char*>(ctrl + kCtrlActiveOff);
             r->ctrlItemHandle = *reinterpret_cast<const volatile uintptr_t*>(ctrl + kCtrlItemHandleOff);
             r->ctrlItem = *reinterpret_cast<const volatile uintptr_t*>(ctrl + kCtrlItemOff);
+            r->ctrlAction = *reinterpret_cast<const volatile int*>(ctrl + kCtrlActionOff);
+            r->ctrlAutoStart = *reinterpret_cast<const volatile unsigned char*>(ctrl + kCtrlAutoStartOff);
         }
         // INV-572: the VehicleController's active byte - two loads, no call.
         const uintptr_t veh = *reinterpret_cast<const volatile uintptr_t*>(pl + kVehicleCtrlOff);
         r->vehCtrl = veh;
         r->inVehicle = veh ? *reinterpret_cast<const volatile unsigned char*>(veh + kCtrlActiveOff) : 0;
-        return 0;
+        return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 3;
+        return false;
     }
 }
 
@@ -404,6 +426,87 @@ uintptr_t ReadRoute2(uintptr_t gd, int* why)
         *why = 4;
         return 0;
     }
+}
+
+// Both routes, then the chosen player's fields (throwable_logic.h PickLocalPlayer: route 2 whenever it reads). The return
+// codes are ReadWhyName's: route 1's reason when neither route gave a player, 3 when the chosen player's reads fault.
+int ReadGame(uintptr_t gd, GameRead* r)
+{
+    uintptr_t r1 = 0;
+    const int why1 = ReadRoute1(gd, &r1);
+    int why2 = 0;
+    const uintptr_t r2 = ReadRoute2(gd, &why2);
+    r->route1 = r1;
+    r->route2 = r2;
+    r->why1 = why1;
+    r->why2 = why2;
+    const uintptr_t pl = throwable::PickLocalPlayer(r1, r2);
+    if (!pl) { return why1 != 0 ? why1 : 2; }
+    return ReadPlayerFields(pl, r) ? 0 : 3;
+}
+
+// ---- the co-op session (diagnostics only, 2026-11-30: "clients can't use some throwables, including weapons ... not when they
+// join a session"). pushgrab.cpp's single-player test (SessionSolo, the Mac SessionDI::IsSinglePlayer shape): the session is
+// [GameDI + 0x540] (GameDI = route 2's global, so 0x540 = route 2's +1344), its vftable one of three known classes, its dword
+// +0xD0 == 0 = single player. The CLASS and the raw +0xD0 are logged as read: which of them tells a co-op host from a client is
+// NOT established (no client log has carried them yet) - nothing below decides on them. The three vftable rvas are pushgrab's
+// kSessionVtRva and are on the EGL allowlist (common/buildrva_table.h).
+constexpr uintptr_t kSessionVtRva[3] = { 0x14B8BA0, 0x14B5980, 0x14B4AA8 };
+const char* const kSessionClass[3] = { "SessionDI", "SessionCooperativeDI", "SessionCooperative" };
+constexpr size_t kSessionSoloOff = 0xD0;
+
+uintptr_t SessionVtRva(int i)
+{
+    static const uintptr_t s[3] = { ::dlvr::buildrva::Gd(kSessionVtRva[0]), ::dlvr::buildrva::Gd(kSessionVtRva[1]),
+                                    ::dlvr::buildrva::Gd(kSessionVtRva[2]) };
+    return s[i];
+}
+
+// *cls: 0..2 = kSessionClass, -1 = an unknown vftable (flag not read), -2 = no session / not resolved / a fault.
+// Returns 1 single player, 0 co-op, -1 unreadable (pushgrab's PushGrabSessionSolo convention).
+int ReadSessionRaw(uintptr_t gd, const uintptr_t vts[3], int* cls, int* flag)
+{
+    const uintptr_t gdiRva = Route2GlobalRva();
+    *cls = -2;
+    *flag = -1;
+    if (!gd) { return -1; }
+    __try {
+        const uintptr_t gdi = *reinterpret_cast<const volatile uintptr_t*>(gd + gdiRva);
+        if (!gdi) { return -1; }
+        const uintptr_t s = *reinterpret_cast<const volatile uintptr_t*>(gdi + kRoute2A);
+        if (!s) { return -1; }
+        const uintptr_t vt = *reinterpret_cast<const volatile uintptr_t*>(s);
+        *cls = -1;
+        for (int i = 0; i < 3; ++i) {
+            if (vt == gd + vts[i]) { *cls = i; }
+        }
+        if (*cls < 0) { return -1; }
+        *flag = *reinterpret_cast<const volatile int*>(s + kSessionSoloOff);
+        return *flag == 0 ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *cls = -2;
+        return -1;
+    }
+}
+
+int ReadSession(int* cls, int* flag)
+{
+    const uintptr_t vts[3] = { SessionVtRva(0), SessionVtRva(1), SessionVtRva(2) };
+    return ReadSessionRaw(g_gd, vts, cls, flag);
+}
+
+const char* SessionClassName(int cls)
+{
+    return cls >= 0 && cls < 3 ? kSessionClass[cls] : (cls == -1 ? "UNKNOWN vftable" : "no session");
+}
+
+// "single player" / "CO-OP" / "unreadable", the class and +0xD0, into buf - for the event lines.
+void FormatSession(char* buf, size_t n)
+{
+    int cls = -2, flag = -1;
+    const int solo = ReadSession(&cls, &flag);
+    _snprintf_s(buf, n, _TRUNCATE, "%s (%s, +0xD0 %d)", solo == 1 ? "single player" : (solo == 0 ? "CO-OP" : "unreadable"),
+                SessionClassName(cls), flag);
 }
 
 // +BDD9B0's own type test, inline (its disassembly, tb3_gamedll_x64_rwdi_out.txt:920-930): type <= 47 with bit set in
@@ -556,7 +659,7 @@ throwable::Params ThrowableParams()
 
 // COST per poll (the pad thread, ~250 Hz):
 //   throwable_hand_enable=0 and nothing in flight: one bool load, one volatile load (g_resolved), one state compare.
-//   armed: QueryPerformanceCounter; ~10 guarded loads (player, selected item, controller state - no call); two trigger
+//   armed: QueryPerformanceCounter; ~16 guarded loads (both player routes, selected item, controller state - no call); two trigger
 //   reads + the head pose + both GRIP poses (each a seqlock copy, controllers.cpp); one atan2 + sin + cos
 //   (holster::LocalOffset); a 32-byte HandHistory::Push when the right grip moved; Machine::Update (a few compares).
 //   The ItemType vfunc (one call - a leaf bitfield read, INV-571; +BDD9B0's mask applied inline) runs ONLY when the
@@ -570,6 +673,7 @@ void ThrowablePadByte(unsigned char* p)
         if (g_localCtrl) { g_localCtrl = nullptr; }
         if (g_localPlayer) { g_localPlayer = nullptr; }
         if (g_selType != -1) { InterlockedExchange(&g_selType, -1); }
+        if (g_hookSel) { InterlockedExchange(&g_hookSel, 0); }
         if (g_holdsL2) { InterlockedExchange(&g_holdsL2, 0); }
         if (g_releasePend) { InterlockedExchange(&g_releasePend, 0); }
         if (g_busy) { InterlockedExchange(&g_busy, 0); }
@@ -585,14 +689,37 @@ void ThrowablePadByte(unsigned char* p)
     if (why != g_lastWhy) {
         if (why != 0) {
             // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=no
-            LOG("throwable: [THROWABLE] REFUSED - %s. No throwable is treated as selected and the game state reads -1 "
-                "until it reads again (decision state %s).", ReadWhyName(why), kStateName[static_cast<int>(g_m.state())]);
+            LOG("throwable: [THROWABLE] REFUSED - %s (route 2: %s). No throwable is treated as selected and the game state "
+                "reads -1 until it reads again (decision state %s).", ReadWhyName(why),
+                why == 3 ? "a player was chosen, its reads faulted" : Route2WhyName(gr.why2),
+                kStateName[static_cast<int>(g_m.state())]);
         } else if (g_lastWhy > 0) {
             // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=no
-            LOG("throwable: [THROWABLE] player READ again (player %p, throw controller %p)",
-                reinterpret_cast<void*>(gr.player), reinterpret_cast<void*>(gr.ctrl));
+            LOG("throwable: [THROWABLE] player READ again (player %p, throw controller %p | route 1 %p route 2 %p: %s)",
+                reinterpret_cast<void*>(gr.player), reinterpret_cast<void*>(gr.ctrl), reinterpret_cast<void*>(gr.route1),
+                reinterpret_cast<void*>(gr.route2), throwable::RouteName(throwable::RouteAgreement(gr.route1, gr.route2)));
         }
         g_lastWhy = why;
+    }
+    {
+        // 2026-11-30 (co-op client report): the routes' agreement is an EDGE line, not only the once-per-level compare below -
+        // a client's route 1 could read null or another player at any time. Load screens (both null) are the REFUSED line's.
+        static int s_lastRoute = -1;
+        const throwable::Route ra = throwable::RouteAgreement(gr.route1, gr.route2);
+        const int rv = static_cast<int>(ra);
+        if (ra != throwable::Route::None && rv != s_lastRoute) {
+            if (s_lastRoute != -1 || ra != throwable::Route::Equal) {
+                char ses[96];
+                FormatSession(ses, sizeof(ses));
+                // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=no
+                LOG("throwable: [THROWABLE] LOCAL PLAYER ROUTES %s | route 1 (HUD manager [gamedll+0x%zX]+%zu) %p (%s) | route 2 "
+                    "(the game's local-player chain, DropByActor's test) %p (%s) | player used %p | session %s",
+                    throwable::RouteName(ra), static_cast<size_t>(kPlayerGlobalRva), kPlayerOff,
+                    reinterpret_cast<void*>(gr.route1), ReadWhyName(gr.why1), reinterpret_cast<void*>(gr.route2),
+                    Route2WhyName(gr.why2), reinterpret_cast<void*>(gr.player), ses);
+            }
+            s_lastRoute = rv;
+        }
     }
     if (why != 0) {
         gr = GameRead{};
@@ -602,15 +729,15 @@ void ThrowablePadByte(unsigned char* p)
         // process FIRST POLL line usually runs in the main menu, with no player to compare).
         g_inLevel = true;
         ++g_nInLevel;
-        int why2 = 0;
-        const uintptr_t r2 = ReadRoute2(g_gd, &why2);
+        char ses[96];
+        FormatSession(ses, sizeof(ses));
         // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=no
-        LOG("throwable: [THROWABLE] IN LEVEL #%ld | route 1 player %p | route 2 player %p (%s) | routes %s | throw ctrl %p "
-            "state %d | selected item %p | vehicle ctrl %p active %d",
-            g_nInLevel, reinterpret_cast<void*>(gr.player), reinterpret_cast<void*>(r2), Route2WhyName(why2),
-            r2 ? (gr.player == r2 ? "EQUAL" : "*** DIFFER ***") : "NOT COMPARED (route 2 null)",
-            reinterpret_cast<void*>(gr.ctrl), gr.ctrl ? gr.state : -1, reinterpret_cast<void*>(gr.rawItem),
-            reinterpret_cast<void*>(gr.vehCtrl), gr.inVehicle);
+        LOG("throwable: [THROWABLE] IN LEVEL #%ld | route 1 player %p (%s) | route 2 player %p (%s) | routes %s | player "
+            "used %p | throw ctrl %p state %d | selected item %p | vehicle ctrl %p active %d | session %s",
+            g_nInLevel, reinterpret_cast<void*>(gr.route1), ReadWhyName(gr.why1), reinterpret_cast<void*>(gr.route2),
+            Route2WhyName(gr.why2), throwable::RouteName(throwable::RouteAgreement(gr.route1, gr.route2)),
+            reinterpret_cast<void*>(gr.player), reinterpret_cast<void*>(gr.ctrl), gr.ctrl ? gr.state : -1,
+            reinterpret_cast<void*>(gr.rawItem), reinterpret_cast<void*>(gr.vehCtrl), gr.inVehicle, ses);
     }
     {
         // INV-572: entering / leaving a vehicle is an edge line, so a buggy run shows when L2 went back to the game.
@@ -656,6 +783,10 @@ void ThrowablePadByte(unsigned char* p)
     // are switched is still not read - the vehicle state is the established signal, not the layout switch itself.)
     const bool thrSelected = why == 0 && gr.ctrl != 0 && !g_evalFault && g_evalRaw == gr.rawItem && g_evalThr != 0 &&
                              g_evalThr == gr.rawItem && g_evalType != static_cast<int>(kTypeHook) && !gr.inVehicle;
+    // grapple_hand (climbhand.cpp P7 round 3): the same reads, the hook's side - the grappling hook is the selected item, on foot.
+    const bool hookSel = why == 0 && !g_evalFault && g_evalRaw == gr.rawItem && g_evalThr != 0 && g_evalThr == gr.rawItem &&
+                         g_evalType == static_cast<int>(kTypeHook) && !gr.inVehicle;
+    if ((g_hookSel != 0) != hookSel) { InterlockedExchange(&g_hookSel, hookSel ? 1 : 0); }
 
     // ---- the hands ----
     throwable::Input in{};
@@ -748,9 +879,9 @@ void ThrowablePadByte(unsigned char* p)
             "getter gamedll+0x%zX -> %p, throwable selected %d (Hook 47 excluded) | LT ok %d %.2f, RT ok %d %.2f | head "
             "%d, grip L %d R %d | hip dist %.3f m (zone (%.3f, %.3f, %.3f) r %.3f, exit x%.1f) in %d | menu %d | yaw %s "
             "%.1f deg | view matrix %s (age %u ms) | params full %.2f still %.3f press %.2f release %.2f",
-            reinterpret_cast<void*>(g_gd), reinterpret_cast<void*>(g_eng), reinterpret_cast<void*>(gr.player),
-            ReadWhyName(why), reinterpret_cast<void*>(r2), kR2Why[why2 >= 0 && why2 <= 4 ? why2 : 4],
-            (gr.player && r2) ? (gr.player == r2 ? "EQUAL" : "*** DIFFER ***") : "NOT COMPARED (one is null)",
+            reinterpret_cast<void*>(g_gd), reinterpret_cast<void*>(g_eng), reinterpret_cast<void*>(gr.route1),
+            ReadWhyName(why == 0 ? gr.why1 : why), reinterpret_cast<void*>(r2), kR2Why[why2 >= 0 && why2 <= 4 ? why2 : 4],
+            (gr.route1 && r2) ? (gr.route1 == r2 ? "EQUAL" : "*** DIFFER *** (route 2 used)") : "NOT COMPARED (one is null)",
             reinterpret_cast<void*>(gr.ctrl), in.gameState, gr.released, reinterpret_cast<void*>(gr.rawItem),
             g_evalType, static_cast<size_t>(kSelThrowableRva), reinterpret_cast<void*>(g_evalThr),
             thrSelected ? 1 : 0, in.ltOk ? 1 : 0, in.lt, in.rtOk ? 1 : 0, in.rt, headOk ? 1 : 0, lgripOk ? 1 : 0,
@@ -814,25 +945,33 @@ void ThrowablePadByte(unsigned char* p)
         if (st.snapshotRelease) {
             TakeSnapshot(now, prm, extra, sizeof(extra));
         }
+        // 2026-11-30 (co-op client report): every event line carries the session and the local-player routes, and the
+        // controller's start bytes - a REFUSED (the game never left 0) on a client then shows whether the start was even
+        // requested ([+0x74] 1 / [+0x70] an action) and which player's controller was read. Events only: four guarded reads.
+        char ses[96];
+        FormatSession(ses, sizeof(ses));
         // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=no
         LOG("throwable: [THROWABLE] %s #%ld%s -> %s | item %p type %d throwable %d | LT ok %d %.2f in hip %d (dist %.3f "
             "m), RT ok %d %.2f | game state %d -> %d, released %d | menu %d enable %d vehicle %d | switch edge 0x%02X passed %d | "
-            "bytes L2 %u -> %u, R2 %u -> %u | cancel requested %d | throw ctrl active %d item %p (handle %p) settled %d%s%s",
+            "bytes L2 %u -> %u, R2 %u -> %u | cancel requested %d | throw ctrl %p active %d item %p (handle %p) settled %d | "
+            "action [+0x70] %d pending start [+0x74] %d | player %p (routes %s) | session %s%s%s",
             kEventName[e], g_nEv[e], st.reReady ? " (RE-READY after a switch)" : "",
             kStateName[static_cast<int>(st.state)], reinterpret_cast<void*>(gr.rawItem), g_evalType,
             thrSelected ? 1 : 0, in.ltOk ? 1 : 0, in.lt, in.rtInRHip ? 1 : 0, hipDist, in.rtOk ? 1 : 0, in.rt,
             g_prevGameState, in.gameState, gr.released, menuOpen ? 1 : 0, enabled ? 1 : 0, gr.inVehicle,
             static_cast<unsigned>(swEdge), st.passSwitch ? 1 : 0, static_cast<unsigned>(l2In),
             static_cast<unsigned>(p[kL2Off]), static_cast<unsigned>(r2In), static_cast<unsigned>(p[kR2Off]),
-            st.requestCancel ? 1 : 0, gr.ctrlActive, reinterpret_cast<void*>(gr.ctrlItem),
-            reinterpret_cast<void*>(gr.ctrlItemHandle), settled ? 1 : 0, extra[0] ? " | " : "", extra);
+            st.requestCancel ? 1 : 0, reinterpret_cast<void*>(gr.ctrl), gr.ctrlActive, reinterpret_cast<void*>(gr.ctrlItem),
+            reinterpret_cast<void*>(gr.ctrlItemHandle), settled ? 1 : 0, gr.ctrlAction, gr.ctrlAutoStart,
+            reinterpret_cast<void*>(gr.player), throwable::RouteName(throwable::RouteAgreement(gr.route1, gr.route2)), ses,
+            extra[0] ? " | " : "", extra);
     }
     g_prevGameState = in.gameState;
 }
 
 // =====================================================================================================================
-// Task 4 - the game-side detours. Each one acts ONLY for the local player's throw controller (ThrowableLocalCtrl, route 1
-// [player+0xC28]) or the object OUR release produced; everything else is passed to the original untouched and counted.
+// Task 4 - the game-side detours. Each one acts ONLY for the local player's throw controller (ThrowableLocalCtrl, route 2
+// else route 1 since 2026-11-30, [player+0xC28]) or the object OUR release produced; everything else is passed to the original untouched and counted.
 // Nothing here runs before ThrowableTick has committed all four (g_resolved stays 0 until then, so the pad side never
 // publishes a local controller and every detour is a pass-through).
 // =====================================================================================================================
@@ -1080,13 +1219,14 @@ void __fastcall LaunchHook(void* obj, const float* vel, const float* target)
         InterlockedIncrement(&g_nLaunchOther);
         if (tokenOk) {
             // Ruling R19: our release is fresh, so this may be OUR object refused on the thrower test (INV-567 / INV-570:
-            // [obj+888] == route 1 is not measured). Never silent: both pointers, the read result.
+            // [obj+888] == route 1 is not measured; route 2 is used first since 2026-11-30). Never silent: both pointers, the
+            // read result.
             const LONG n = InterlockedIncrement(&g_nLaunchLocalNotTaken);
             // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=no
-            LOG("throwable: [THROWABLE] LAUNCH REFUSED #%ld - %s | obj %p thrower [obj+888] %p vs route 1 player %p | our "
+            LOG("throwable: [THROWABLE] LAUNCH REFUSED #%ld - %s | obj %p thrower [obj+888] %p vs local player %p | our "
                 "release %.0f ms ago | the game's own launch runs unchanged (an AI throw in the same window also lands here)",
                 n, !readOk ? "the object read FAULTED (or obj null)" : (player == 0 ? "no local player published"
-                                                                                     : "the thrower is NOT the route 1 player"),
+                                                                                     : "the thrower is NOT the local player (route 2, else route 1)"),
                 obj, reinterpret_cast<void*>(lr.thrower), reinterpret_cast<void*>(player), now - static_cast<double>(token));
         }
         g_origLaunch(obj, vel, target);
@@ -1204,7 +1344,7 @@ void* __fastcall AimPointHook(void* mc, float* out, char flag)
     } else if (out == nullptr) {
         why = "the out pointer is null";
     } else if (melee != reinterpret_cast<uintptr_t>(mc)) {
-        why = "rcx is NOT the route 1 player's melee controller [player+0xC10]";
+        why = "rcx is NOT the local player's melee controller [player+0xC10]";
     } else if (!snapOk) {
         why = "no valid let-go snapshot (named in its RELEASE line)";
     } else if (age < 0.0 || age > kSnapMaxMs) {
@@ -1430,6 +1570,34 @@ void __fastcall FlightHook(void* obj, char again)
         GetCurrentThreadId());
 }
 
+// 2026-11-30 (co-op client report, "clients can't use some throwables ... not when they join a session"): in co-op the
+// OTHER players' throw controllers may update on this machine too (swing.cpp U-60 found exactly that for the melee
+// controller). Each one is passed through untouched; the first kOtherCtrlCap distinct ones are named once, with the session,
+// so a co-op run shows whether this machine runs a partner's throw - and that the detours never acted on it. COST per
+// Update of a non-local controller (only while a local one is published): up to kOtherCtrlCap pointer compares.
+constexpr LONG kOtherCtrlCap = 8;
+void* volatile g_otherCtrl[kOtherCtrlCap] = {};
+volatile LONG  g_nOtherCtrl = 0;
+
+void NoteOtherCtrl(void* ctrl, void* local)
+{
+    const LONG n = g_nOtherCtrl < kOtherCtrlCap ? g_nOtherCtrl : kOtherCtrlCap;
+    for (LONG i = 0; i < n; ++i) {
+        if (g_otherCtrl[i] == ctrl) { return; }
+    }
+    if (g_nOtherCtrl >= kOtherCtrlCap) { return; }
+    const LONG idx = InterlockedIncrement(&g_nOtherCtrl) - 1;
+    if (idx >= kOtherCtrlCap) { return; }
+    g_otherCtrl[idx] = ctrl;
+    char ses[96];
+    FormatSession(ses, sizeof(ses));
+    // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=yes
+    LOG("throwable: [THROWABLE] ANOTHER THROW CONTROLLER #%ld updates on this machine: %p (the local player's is %p, player "
+        "%p) - not ours: every detour passes it to the game untouched | session %s | thread %lu (pad thread %ld)%s",
+        static_cast<long>(idx + 1), ctrl, local, static_cast<void*>(g_localPlayer), ses, GetCurrentThreadId(),
+        static_cast<long>(g_padTid), idx + 1 == kOtherCtrlCap ? " | LAST such line this session" : "");
+}
+
 // ---- the throw controller's Update +DD1640 (ctrl, dt): once per update of an active throw controller. ----
 // COST: a pointer compare; for the local controller one volatile load of the cancel flag; the counter.
 void __fastcall UpdateHook(void* ctrl, float dt)
@@ -1479,6 +1647,7 @@ void __fastcall UpdateHook(void* ctrl, float dt)
             static_cast<long>(g_padTid));
     } else {
         CountCall(g_stUpdate, false);
+        if (ctrl != nullptr && local != nullptr && ctrl != local) { NoteOtherCtrl(ctrl, local); }
     }
     g_origUpdate(ctrl, dt);
 }
@@ -1697,7 +1866,7 @@ void ThrowableTick()
             // [PROBE: THROWABLE] gate=diag_periodic_logs  site=HEADSET  log-only=yes
             LOG_PERIODIC("throwable: [THROWABLE] detours 5 s (cumulative; thread id:calls/ours) | %s | %s | %s | %s | "
                          "%s (live %ld, star flights ours %ld, refused %ld) | "
-                         "release applied %ld, UNEXPECTED %ld | launch ours %ld, REFUSED lines %ld, not the route 1 player %ld | "
+                         "release applied %ld, UNEXPECTED %ld | launch ours %ld, REFUSED lines %ld, not the local player %ld | "
                          "aim ours %ld kept %ld, melee callers %ld | cancels %ld, faulted %ld, skipped %ld, at 0 %ld | "
                          "pad thread %ld",
                          a, b, c, d, f, static_cast<long>(g_flightLive), static_cast<long>(g_nFlightOurs),
@@ -1715,13 +1884,13 @@ void ThrowableTick()
             float ahc[3];
             HolsterHipCentre(0, ahc);   // the RIGHT hip zone in use (the R2 ready, spec 2026-11-01; log text kept for the logid table)
             // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=no
-            LOG("throwable: [THROWABLE] ARMED (logged unconditionally) | gamedll %p engine %p | player route 1 "
-                "[gamedll+0x%zX]+%zu, throw ctrl +0x%zX, state +0x%zX, released +0x%zX | getter +0x%zX, ItemType vfunc "
+            LOG("throwable: [THROWABLE] ARMED (logged unconditionally) | gamedll %p engine %p | player route 2 "
+                "[[[gamedll+0x%zX]+%zu]+%zu]+%zu, else route 1 [gamedll+0x%zX]+%zu, throw ctrl +0x%zX, state +0x%zX, released +0x%zX | getter +0x%zX, ItemType vfunc "
                 "+0x%zX on item+%zu, Hook %u excluded | hip zone (%.3f, %.3f, %.3f) r %.3f | full speed %.2f still "
                 "speed %.3f | throwable_star_hand_velocity=%d (flight detour %s) | the cancel is carried out by the "
                 "game-thread Update detour (Task 4), never from this poll",
-                reinterpret_cast<void*>(g_gd), reinterpret_cast<void*>(g_eng), static_cast<size_t>(kPlayerGlobalRva),
-                kPlayerOff, kThrowCtrlOff, kCtrlStateOff, kCtrlReleasedOff, static_cast<size_t>(kSelThrowableRva),
+                reinterpret_cast<void*>(g_gd), reinterpret_cast<void*>(g_eng), static_cast<size_t>(kRoute2GlobalRva),
+                kRoute2A, kRoute2B, kRoute2Obj, static_cast<size_t>(kPlayerGlobalRva), kPlayerOff, kThrowCtrlOff, kCtrlStateOff, kCtrlReleasedOff, static_cast<size_t>(kSelThrowableRva),
                 kTypeVfuncOff, kItemInfoOff, kTypeHook, ahc[0], ahc[1], ahc[2],
                 HolsterRHipRadius, ThrowableFullSpeed, ThrowableStillSpeed, ThrowableStarHandVelocity ? 1 : 0,
                 g_flightLive ? "LIVE" : (g_flightRefused ? "REFUSED" : (ThrowableStarHandVelocity ? "installing next second"
@@ -1774,9 +1943,29 @@ bool ThrowableHoldsL2()
     return g_holdsL2 != 0;
 }
 
+bool ThrowableHookSelected()
+{
+    return g_hookSel != 0;
+}
+
 bool ThrowableBusy()
 {
     return g_busy != 0;
+}
+
+void ThrowableDescribeSession(char* buf, size_t n)
+{
+    if (!buf || n == 0) { return; }
+    if (!g_resolved) {
+        _snprintf_s(buf, n, _TRUNCATE, "not read (throwable_hand_enable=0 or the gamedll not resolved yet)");
+        return;
+    }
+    FormatSession(buf, n);
+}
+
+void* ThrowableLocalPlayer()
+{
+    return g_localPlayer;
 }
 
 }  // namespace dlvr

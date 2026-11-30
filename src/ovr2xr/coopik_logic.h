@@ -433,6 +433,64 @@ inline bool TorsoTurn(const float Whs[12], const float L[5][12], const float Ln[
     std::memcpy(hs1New, P, sizeof(P));
     return true;
 }
+// ===== 2026-11-30 the torso write guard (co-op run 2026-11-30: "other player's hands sometimes start going around very fast and won't
+// show movements. It sometimes fixes or breaks with reloads") =====
+// TorsoTurn is a RELATIVE turn: it rotates whatever spine / spine1 / spine2 locals it is given by g. cooppose.cpp PoseTorso gave it the
+// engine's CURRENT locals, assuming the game re-animates them before every update - but the tester's own log disproves that for this
+// skeleton: the protocol 6 anti-drift found the root local still holding our write in 69 of 913 / 104 of 1241 shifted updates
+// ("root local found un-re-animated"). Every such update turned an already-turned torso again (up to the 60 deg cap per update), and
+// a body the game stopped animating spun continuously - the arms, hung off hspine1, went round with it. The guard: remember the
+// game's locals the turn started from and what the engine held right after our write; before anything reads this body again, every
+// local still bit-identical to our write was NOT re-animated, so the game's own is put back first. The turn then always starts from
+// the game's pose - a frozen body holds still instead of spinning.
+constexpr int kGuardLocals = 4;   // spine, spine1, spine2, neck - the locals PoseTorso writes
+struct LocalGuard {
+    bool  wrote = false;                  // `ours` holds a write of the last update
+    float base[kGuardLocals][12] = {};    // the game's locals that write started from
+    float ours[kGuardLocals][12] = {};    // the engine's locals right after that write (read back)
+};
+// cur[k] = the engine's local now. Every local still exactly `ours[k]` is replaced by `base[k]` (restored[k] = true) - the caller writes
+// those back. Returns how many; 0 when nothing was written last update. Disarms the guard (the next write re-arms it, GuardArm).
+inline int GuardRestore(LocalGuard& g, float cur[kGuardLocals][12], bool restored[kGuardLocals])
+{
+    int n = 0;
+    for (int k = 0; k < kGuardLocals; ++k) {
+        restored[k] = g.wrote && std::memcmp(cur[k], g.ours[k], sizeof(float) * 12) == 0;
+        if (restored[k]) {
+            std::memcpy(cur[k], g.base[k], sizeof(float) * 12);
+            ++n;
+        }
+    }
+    g.wrote = false;
+    return n;
+}
+// After a write: base = the game's locals the turn started from, ours = what the engine holds now.
+inline void GuardArm(LocalGuard& g, const float base[kGuardLocals][12], const float ours[kGuardLocals][12])
+{
+    std::memcpy(g.base, base, sizeof(g.base));
+    std::memcpy(g.ours, ours, sizeof(g.ours));
+    g.wrote = true;
+}
+
+// ===== 2026-11-30 the receiver's body slots (same co-op run: late in it "3 of 3 body slot(s) hold a partner model" with ONE peer, two
+// of them last updated 700+ s before, one still "peer #0") =====
+// A body the game has not updated for `staleMs` is gone (a death / reload / scene change replaced its PlayerTppVis): its slot is
+// forgotten, so a new model the allocator places at the same address is bound afresh (elements, mesh, guard state) instead of
+// inheriting the old body's. lastMs 0 = never seen (an empty slot).
+inline bool BodyGone(double nowMs, double lastMs, double staleMs) { return lastMs > 0.0 && nowMs - lastMs > staleMs; }
+// The slot for `model`: its own; else an empty one (model 0); else the least recently seen. *bindNew = the slot must be bound.
+inline int PickBodySlot(const uintptr_t* models, const double* lastMs, int n, uintptr_t model, bool* bindNew)
+{
+    int empty = -1, oldest = 0;
+    for (int i = 0; i < n; ++i) {
+        if (models[i] == model) { *bindNew = false; return i; }
+        if (models[i] == 0 && empty < 0) { empty = i; }
+        if (lastMs[i] < lastMs[oldest]) { oldest = i; }
+    }
+    *bindNew = true;
+    return empty >= 0 ? empty : oldest;
+}
+
 // A local from a rotation (x y z w) and the translation of `keepT` (the game's own local - TPP rest translations == FPP, INV-736).
 inline void LocalFromQ(const float q[4], const float keepT[12], float out[12])
 {

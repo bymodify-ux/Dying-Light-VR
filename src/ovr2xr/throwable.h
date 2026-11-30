@@ -5,6 +5,8 @@
 // (set-state / launch / aim point / controller Update) are Task 4 and live in throwable.cpp too.
 #pragma once
 
+#include <cstddef>
+
 #include "throwable_logic.h"
 
 namespace dlvr {
@@ -50,10 +52,24 @@ bool ThrowableReleasePending();
 // L2 after this filter (the mod-menu block): L2 dropping while the game state is 2 throws (INV-566).
 bool ThrowableHoldsL2();
 
+// True while the grappling hook (ItemType 47) is the selected item and the player is on foot, as of the latest scePad poll (the same
+// item reads as the throwable decision; false while throwable_hand_enable=0 - those reads are off then). For grapple_hand's trigger
+// swap (ovr2xr.cpp's pad chain). One volatile load - any thread.
+bool ThrowableHookSelected();
+
 // Ruling R24: true while the throwable decision is not Idle - Readying / Readied / Releasing or any cancel wait (as of
 // the latest scePad poll; false while throwable_hand_enable=0 and nothing is in flight). The melee throw (throw_enable)
 // and the VR swing (melee_swing_mode=2) do not trigger while it is true. One volatile load - any thread.
 bool ThrowableBusy();
+
+// Diagnostics (2026-11-30, "clients can't use some throwables, including weapons ... not when they join a session"): the
+// co-op session as read now - "single player" / "CO-OP" / "unreadable", its class (SessionDI / SessionCooperativeDI /
+// SessionCooperative) and its dword +0xD0 (pushgrab.cpp's single-player test). Which of these tells a host from a client is
+// NOT established - log it, never decide on it. Any thread; a few guarded reads. Not read while the gamedll is unresolved.
+void ThrowableDescribeSession(char* buf, size_t n);
+
+// The local PlayerDI the throwable decision used on its latest poll (route 2, else route 1), or null. Any thread.
+void* ThrowableLocalPlayer();
 
 // The decision's parameters with the live settings applied (Task 4's ThrownVelocity call uses the same values).
 throwable::Params ThrowableParams();

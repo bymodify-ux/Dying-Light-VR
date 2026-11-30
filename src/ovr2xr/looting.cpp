@@ -25,6 +25,7 @@
 #include "camhook.h"        // CamHookGetOpenXrToGameYaw, CamHookGetRenderedViewMatrix
 #include "controllers.h"
 #include "headpose.h"       // GetHeadPose, NeckPivotReportedPos
+#include "climbhand.h"      // ClimbHandHidesPrompt - the ladder's use prompt hidden in hand mode (climb_ladder_by_hand)
 #include "camogesture.h"    // CamoGesturePadPoll - the camouflage wipe, beside body grab's hand publish
 #include "looting_logic.h"
 #include "lidhand.h"        // LidHandOnNearby - hand-open lids publish / null pick inside NearbyHook (trace 20261118_1711)
@@ -1294,6 +1295,10 @@ bool SetGripGlyph(uintptr_t s, uint32_t* presetOut, uintptr_t* elOut)
 
 void __fastcall SlotUpdateHook(void* slot, void* trigger)
 {
+    // P5 (climb_ladder_by_hand): a ladder / pipe / rope offers the game's own ladder climb, which hand mode refuses - its prompt is
+    // updated as if nothing were targeted; P6 (climb_zipline_by_hand) the same for the zipline's prompt (the game's own null-trigger path, which this hook already sees), so neither the HUD
+    // prompt nor the in-world copy (PromptQuadOnSlot, skipped below on null) shows.
+    if (ClimbHandHidesPrompt(trigger)) { trigger = nullptr; }
     ++t_inSlotUpdate;   // the camouflage hide applies only to the action queries made inside this call (CamoOfferHook)
     g_origSlot(slot, trigger);
     --t_inSlotUpdate;
@@ -1754,6 +1759,13 @@ void LootPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bo
 // of those, and the limb reading still due: the press poll itself (LootPoll asks for the fresh query later in this poll) or
 // BodyGrabRelictPending for < kLateArmS. COST: called only on a hip press edge and while that press is Pending (<= 150 ms) - one
 // HandWorld (cached reads), one NearestBox (<= 16 boxes), ContainerState (<= 5 guarded reads) with a body in reach, two lock-free reads.
+// Hand climbing P1 (climbhand.cpp, docs/design_climbing_overhaul.md §6): the same hand-in-game-world HandWorld gives loot, so a
+// climbing grab and a loot grab measure reach from the same point. Pad thread. hand 0 = LEFT, 1 = RIGHT.
+bool LootHandWorldPos(int hand, float out[3])
+{
+    float trk[3], rot[4];
+    return HandWorld(hand == 0 ? kLeftHand : kRightHand, out, trk, rot);
+}
 holster::Yield LootYieldAt(int hand, bool pressEdge, float* outDist, bool* outLimb, double* outWaitS)
 {
     static double s_pressS[2] = {};

@@ -21,6 +21,7 @@
 #endif
 #include "../common/log.h"
 #include "boneblend.h"     // RightHandItemKind, HeldItemNow, RigGamePlayerObject
+#include "climbhand.h"     // ClimbHandHanging, GrappleRopeDrives - protocol 6's move flags
 #include "camhook.h"       // HeadYawDecoupleFlipLatched - the sign of the fold's yaw (INV-736 (c))
 #include "controllers.h"   // GetControllerFingerWeights, kLeftHand / kRightHand
 #include "coopik_logic.h"  // the receiver's pure solve + HeadBeyondLook (spec 8.4-8.8)
@@ -264,6 +265,20 @@ void CoopPoseCaptureLocal()
     ps.build = CoopNetBuildId();
     std::memcpy(ps.rootPos, s.rootPos, sizeof(ps.rootPos));
     ps.rootYaw = s.rootYaw;
+    // protocol 6 (coopnet_logic.h kMove*): the stretches where the mod moves this body and a partner's game would draw something else
+    // - the hand-mode hang (its own copy holds the body at the grab point there) and our rope (the game's pull toward the hook there)
+    ps.moveFlags = static_cast<uint8_t>((ClimbHandHanging() ? coop::kMoveHang : 0) | (GrappleRopeDrives() ? coop::kMoveRope : 0));
+    {
+        static uint8_t s_lastFlags = 0;
+        if (ps.moveFlags != s_lastFlags) {
+            // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
+            LOG("cooppose: [COOPPOSE] SENDER body %s (move flags 0x%02X -> 0x%02X: hang %d rope %d) - root %+.2f %+.2f %+.2f",
+                ps.moveFlags ? "MOD-DRIVEN: partners draw it at the sent root" : "back to the game's own sync", s_lastFlags,
+                ps.moveFlags, (ps.moveFlags & coop::kMoveHang) ? 1 : 0, (ps.moveFlags & coop::kMoveRope) ? 1 : 0, ps.rootPos[0],
+                ps.rootPos[1], ps.rootPos[2]);
+            s_lastFlags = ps.moveFlags;
+        }
+    }
     CoopNetQueueSend(ps);
 
     if (InterlockedCompareExchange(&g_saidFirst, 1, 0) == 0) {
@@ -428,7 +443,21 @@ struct Body {
     long long rbFirst[5] = {};                             // first bone over kRbBadMm (clav / up / fore / hand), [4] = none
     float     swMax = 0.0f;                                // sent vs written: engine local read back vs the local we wrote, deg
     long long headN = 0; float headMmMax = 0.0f, headDegMax = 0.0f;   // head world before vs after our writes
+    // ---- protocol 6, the mod-driven body's placement (coopnet_logic.h BodyShiftStep; reset by Bind's `b = Body{}`) ----
+    coop::BodyShift shift;
+    bool      shiftWrote = false;      // the root's local was written this update or the last
+    float     shiftBase[12] = {};      // the game's root local before that write
+    float     shiftLocal[12] = {};     // the local we wrote - read back unchanged = the game did not re-animate the root (anti-drift)
+    int       shiftWhy = 0;            // BodyShiftStep's last reason (an edge is logged)
+    long long shiftN = 0, shiftKept = 0;   // updates shifted / root locals found un-re-animated (restored before the read)
+    float     shiftMax = 0.0f;         // the largest shift applied, m
+    // ---- 2026-11-30 the torso write guard (coopik_logic.h LocalGuard - the spinning arms; reset by Bind's `b = Body{}`) ----
+    coopik::LocalGuard torsoGuard;     // spine / spine1 / spine2 / neck: the game's locals + what we wrote, last update
+    long long torsoKept = 0;           // updates where >= 1 of those was found un-re-animated (the game's put back before the turn)
+    long long torsoKeptLocals = 0;     // locals put back, summed
+    bool      saidTorsoKept = false;   // the first trip is logged once per body
 };
+constexpr double kStaleBodyMs = 5000.0;   // 2026-11-30: a body the game has not updated this long is forgotten (my value, logged at use)
 constexpr float kTorsoCapRad = 1.0471976f;   // 60 deg: the most of the drawn-body lag the torso takes out (my value, logged at bind)
 constexpr int   kChkEvery    = 16;           // the sampled checks: every 16th update of a body (my value, logged at bind)
 constexpr float kRbBadMm     = 5.0f;         // the per-bone rebuild "first bad bone" threshold (my value)
@@ -666,6 +695,44 @@ bool PoseArm(Body& b, const Api& a, const coop::PoseSample& ps, int s, float w, 
 // the already-turned parent; spine3 / hspine1 carried. The neck's world BEFORE is then restored against hspine1 AFTER, so neck1 / head
 // (carried) keep the game's world (Jay: "Keep the head where the game puts it"). *hs1Out = hspine1's world after (= before when no turn).
 // False = a read / write failed (nothing more of this body is posed on the full path this update).
+// 2026-11-30 the torso write guard, run BEFORE anything of this body is read this update (beside the protocol 6 root anti-drift): the
+// spine / spine1 / spine2 / neck locals still bit-identical to our last write were not re-animated by the game, so its own are put back
+// (coopik::GuardRestore) - PoseTorso's turn is relative and would otherwise stack on our previous one (co-op run 2026-11-30: "other
+// player's hands sometimes start going around very fast and won't show movements"). Returns how many were put back.
+int TorsoRestore(Body& b, const Api& a)
+{
+    if (!b.torsoGuard.wrote) { return 0; }
+    const int el[coopik::kGuardLocals] = { b.sp[kSpSpine], b.sp[kSpSpine1], b.sp[kSpSpine2], b.el[kNeck] };
+    float cur[coopik::kGuardLocals][12];
+    for (int k = 0; k < coopik::kGuardLocals; ++k) {
+        if (!SafeMtx(a.local, b.model, el[k], cur[k])) {
+            b.torsoGuard.wrote = false;   // nothing to compare against: the next turn starts from whatever the engine holds
+            InterlockedIncrement64(&g_readFail);
+            return 0;
+        }
+    }
+    bool restored[coopik::kGuardLocals];
+    const int n = coopik::GuardRestore(b.torsoGuard, cur, restored);
+    for (int k = 0; k < coopik::kGuardLocals; ++k) {
+        if (restored[k] && !SafeSet(a.set, b.model, el[k], cur[k])) { InterlockedIncrement64(&g_readFail); }
+    }
+    if (n > 0) {
+        ++b.torsoKept;
+        b.torsoKeptLocals += n;
+        if (!b.saidTorsoKept) {
+            b.saidTorsoKept = true;
+            // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
+            LOG("cooppose: [COOPPOSE] TORSO GUARD model %p bind #%d: %d of %d torso locals still held our last turn - the game did NOT "
+                "re-animate them since (spine %d spine1 %d spine2 %d neck %d); the game's own were put back before turning again (without "
+                "this the turn stacks every such update and the arms spin - co-op run 2026-11-30). Counted in CHECK FULL; logged once per "
+                "body",
+                reinterpret_cast<void*>(b.model), b.bindSeq, n, coopik::kGuardLocals, restored[0] ? 1 : 0, restored[1] ? 1 : 0,
+                restored[2] ? 1 : 0, restored[3] ? 1 : 0);
+        }
+    }
+    return n;
+}
+
 bool PoseTorso(Body& b, const Api& a, float gapRaw, float w, float hs1Out[12], float* gapDeg, float* appliedDeg, bool* capped)
 {
     float Whs[12], L[5][12], Ln[12];
@@ -683,12 +750,30 @@ bool PoseTorso(Body& b, const Api& a, float gapRaw, float w, float hs1Out[12], f
     if (!coopik::TorsoTurn(Whs, L, Ln, g, nL, nNeck, P)) { InterlockedIncrement64(&g_ikFail); return false; }
     std::memcpy(hs1Out, P, sizeof(P));   // g ~ 0: the game's own hspine1 world
     if (!(std::fabs(g) > 1e-5f)) { return true; }   // nothing to turn: no write
-    // [LOADBEARING: coop_pose receiver] the partner's torso turn + kept neck (trace 20261117_1905) - locals only, re-animated by the game
-    // every update (never accumulates).
+    // [LOADBEARING: coop_pose receiver] the partner's torso turn + kept neck (trace 20261117_1905) - locals only. The game does NOT
+    // re-animate them before every update (2026-11-30: the root anti-drift's "un-re-animated" counts), so the turn is guarded: the
+    // game's locals it started from + what the engine then holds are kept, and TorsoRestore puts the game's back before the next read.
+    const int el[coopik::kGuardLocals] = { b.sp[kSpSpine], b.sp[kSpSpine1], b.sp[kSpSpine2], b.el[kNeck] };
+    float base[coopik::kGuardLocals][12], ours[coopik::kGuardLocals][12];
     for (int i = 0; i < 3; ++i) {
-        if (!SafeSet(a.set, b.model, b.sp[kSpSpine + i], nL[i])) { InterlockedIncrement64(&g_readFail); return false; }
+        std::memcpy(base[i], L[i], sizeof(base[i]));
+        std::memcpy(ours[i], nL[i], sizeof(ours[i]));
     }
-    if (!SafeSet(a.set, b.model, b.el[kNeck], nNeck)) { InterlockedIncrement64(&g_readFail); return false; }
+    std::memcpy(base[3], Ln, sizeof(base[3]));
+    std::memcpy(ours[3], nNeck, sizeof(ours[3]));
+    for (int k = 0; k < coopik::kGuardLocals; ++k) {
+        if (!SafeSet(a.set, b.model, el[k], ours[k])) {
+            InterlockedIncrement64(&g_readFail);
+            // what was written so far still holds our turn: arm the guard with the written ones only (a local never written can
+            // never match `ours` by chance - an unwritten slot gets a NaN key)
+            for (int j = k; j < coopik::kGuardLocals; ++j) { for (float& v : ours[j]) { v = std::nanf(""); } }
+            coopik::GuardArm(b.torsoGuard, base, ours);
+            return false;
+        }
+        float back[12];   // what the engine now holds (its copy may differ in the last bit from ours) - the guard's compare key
+        if (SafeMtx(a.local, b.model, el[k], back)) { std::memcpy(ours[k], back, sizeof(back)); }
+    }
+    coopik::GuardArm(b.torsoGuard, base, ours);
     return true;
 }
 
@@ -875,13 +960,15 @@ void CheckLines(double now)
             "R %lld, on the old solve L %lld R %lld | torso: n %lld, |gap| mean %.1f, applied mean %.1f max %.1f deg, capped %lld (cap %.0f) "
             "| wrist correction L mean %.1f max %.1f, R mean %.1f max %.1f deg | sampled checks %lld: rebuild max clav %.1f up %.1f fore %.1f "
             "hand %.1f mm, first bone over %.0f mm: clav %lld up %lld fore %lld hand %lld none %lld | sent vs written max %.2f deg | head "
-            "moved (n %lld) max %.1f mm %.2f deg",
+            "moved (n %lld) max %.1f mm %.2f deg | protocol 6 placement: shifted %lld updates, max %.2f m, root local found "
+            "un-re-animated %lld | torso guard (2026-11-30): updates whose torso locals still held our last turn %lld (%lld locals put "
+            "back to the game's)",
             i, b.mesh, b.spineOk ? "ON" : "OFF", b.fullN[0], b.fullN[1], b.oldN[0], b.oldN[1], b.torsoN,
             b.torsoN ? b.torsoGapSum / static_cast<float>(b.torsoN) : 0.0f, b.torsoN ? b.torsoAppSum / static_cast<float>(b.torsoN) : 0.0f,
             b.torsoAppMax, b.torsoCapped, kTorsoCapRad * 57.2957795f, b.fullN[0] ? b.corrSum[0] / static_cast<float>(b.fullN[0]) : 0.0f,
             b.corrMax[0], b.fullN[1] ? b.corrSum[1] / static_cast<float>(b.fullN[1]) : 0.0f, b.corrMax[1], b.chkN, b.rbMax[0], b.rbMax[1],
             b.rbMax[2], b.rbMax[3], kRbBadMm, b.rbFirst[0], b.rbFirst[1], b.rbFirst[2], b.rbFirst[3], b.rbFirst[4], b.swMax, b.headN,
-            b.headMmMax, b.headDegMax);
+            b.headMmMax, b.headDegMax, b.shiftN, b.shiftMax, b.shiftKept, b.torsoKept, b.torsoKeptLocals);
     }
 }
 
@@ -1026,17 +1113,41 @@ void CoopPoseApplyRemote(void* vis)
     const double now = CoopNetNowMs();
 
     AcquireSRWLockExclusive(&rx::g_rxLock);
-    int slot = -1, oldest = 0;
+    // 2026-11-30 (co-op run: "3 of 3 body slot(s) hold a partner model" with one peer, two not updated for 700+ s, one still "peer #0"):
+    // a body the game stopped updating is forgotten - a new model at the same address after a reload is then bound afresh
+    // (coopik::BodyGone / PickBodySlot)
     for (int i = 0; i < rx::kMaxBodies; ++i) {
-        if (rx::g_body[i].model == model) { slot = i; break; }
-        if (rx::g_body[i].lastMs < rx::g_body[oldest].lastMs) { oldest = i; }
+        rx::Body& o = rx::g_body[i];
+        if (!o.model || !coopik::BodyGone(now, o.lastMs, rx::kStaleBodyMs)) { continue; }
+        // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
+        LOG("cooppose: [COOPPOSE] STALE BODY DROPPED slot %d model %p mesh '%s' (bind #%d, peer #%d, posed %lld) - not updated by the game "
+            "for %.1f s (> %.0f s: a death / reload / scene change replaced it); the slot is free, a model at that address is bound afresh",
+            i, reinterpret_cast<void*>(o.model), o.mesh, o.bindSeq, o.peer, o.posed, (now - o.lastMs) / 1000.0, rx::kStaleBodyMs / 1000.0);
+        o = rx::Body{};
     }
-    if (slot < 0) { slot = oldest; rx::Bind(rx::g_body[slot], model, a); }
+    uintptr_t models[rx::kMaxBodies];
+    double seen[rx::kMaxBodies];
+    for (int i = 0; i < rx::kMaxBodies; ++i) { models[i] = rx::g_body[i].model; seen[i] = rx::g_body[i].lastMs; }
+    bool bindNew = false;
+    const int slot = coopik::PickBodySlot(models, seen, rx::kMaxBodies, model, &bindNew);
+    if (bindNew) { rx::Bind(rx::g_body[slot], model, a); }
     rx::Body& b = rx::g_body[slot];
     const double dtMs = b.lastMs > 0.0 ? now - b.lastMs : 0.0;
     b.lastMs = now;
     b.netId = netId;   // diagnostic only - a per-machine replica id, never the key (INV-734)
 
+    // Protocol 6 anti-drift: if the root's local still holds the shift we wrote last update (the game did not re-animate it), put the
+    // game's own back first - everything below (the position key, the shift's own gap) must read the game's position, not ours.
+    if (b.shiftWrote) {
+        b.shiftWrote = false;
+        float cur[12];
+        if (rx::SafeMtx(a.local, model, b.el[rx::kRoot], cur) && std::memcmp(cur, b.shiftLocal, sizeof(cur)) == 0 &&
+            rx::SafeSet(a.set, model, b.el[rx::kRoot], b.shiftBase)) {
+            ++b.shiftKept;
+        }
+    }
+    // 2026-11-30: the same for the torso turn's locals (rx::TorsoRestore) - before the hspine / spine reads below
+    rx::TorsoRestore(b, a);
     // THE POSITION KEY (after RUN CO1, trace 20261113_2035): the peer whose sent body root is nearest this body's root.
     float rootW[12];
     if (!rx::SafeMtx(a.world, model, b.el[rx::kRoot], rootW)) {
@@ -1087,6 +1198,13 @@ void CoopPoseApplyRemote(void* vis)
         }
     }
     if (peer < 0) { peer = coop::NearestPeer(bodyPos, pos, live, taken, np < 3 ? np : 3, rx::kBindM); }
+    if (peer < 0) {
+        // protocol 6: a partner the mod moves (hanging / on our rope) is drawn by the game where that began - after a data stall it
+        // may be far beyond kBindM from this body; take it back by its flag (coopnet_logic.h NearestMovedPeer)
+        uint8_t flg[3] = {};
+        for (int p = 0; p < np && p < 3; ++p) { flg[p] = have[p] ? smp[p].moveFlags : 0; }
+        peer = coop::NearestMovedPeer(bodyPos, pos, live, taken, flg, np < 3 ? np : 3, coop::kShiftMaxM);
+    }
     if (peer != b.peer) {
         static const char* const kWhy[4] = { "-", "no live samples (buffer weight 0)", "held by another body",
                                              "another unbound body nearer by more than the margin" };
@@ -1094,14 +1212,15 @@ void CoopPoseApplyRemote(void* vis)
         if (peer >= 0) { b.bindSeq = ++rx::g_bindSeq; }
         // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
         LOG("cooppose: [COOPPOSE] %s model %p (netId %llu, root %+.2f %+.2f %+.2f) peer #%d -> #%d%s%s - %d peer(s), sent-root distances "
-            "%.2f / %.2f / %.2f m, nearest other unbound body %.2f / %.2f / %.2f m (-1 = none; bind <= %.1f m, no keep limit, release to a "
-            "body >= %.1f m nearer), bind #%d",
+            "%.2f / %.2f / %.2f m, nearest other unbound body %.2f / %.2f / %.2f m (-1 = none; bind <= %.1f m - <= %.0f m for a partner "
+            "whose sample says the mod moves its body - no keep limit, release to a body >= %.1f m nearer), bind #%d",
             peer >= 0 ? "PEER BOUND" : "PEER LOST", reinterpret_cast<void*>(model), static_cast<unsigned long long>(netId), bodyPos[0],
             bodyPos[1], bodyPos[2], was, peer, lostWhy ? " released: " : "", lostWhy ? kWhy[lostWhy < 4 ? lostWhy : 0] : "", np, dist[0],
-            dist[1], dist[2], dOther[0], dOther[1], dOther[2], rx::kBindM, rx::kSwapMarginM, b.bindSeq);
+            dist[1], dist[2], dOther[0], dOther[1], dOther[2], rx::kBindM, coop::kShiftMaxM, rx::kSwapMarginM, b.bindSeq);
         b.peer = peer;
         b.saidNoPeer = false;
         b.heldOk[0] = b.heldOk[1] = false;   // item 5: a held elbow belongs to the player it came from
+        b.shift = coop::BodyShift{};         // protocol 6: so does a placement
     }
     // item 3: the 30 s CHECK - here, before the unbound return, so an unbound body is still named. The stamp moves first (INV-9).
     static ULONGLONG s_lastCheck = 0;
@@ -1200,6 +1319,57 @@ void CoopPoseApplyRemote(void* vis)
             ++b.headN;
             if (mm > b.headMmMax) { b.headMmMax = mm; }
             if (deg > b.headDegMax) { b.headDegMax = deg; }
+        }
+    }
+    // [LOADBEARING: coop_pose receiver] protocol 6 - the mod-driven partner drawn where it really is (co-op run 2026-11-29: a hand-mode
+    // hang stayed at the grab point, a rope swing was drawn as the game's pull). LAST of the writes: the torso and arms above are posed
+    // relative to the game's root, then the whole skeleton moves with its root's local (children are relative), and the held items
+    // are re-placed from it below. Nothing of the game's position (collision, its own sync) is touched - drawing only.
+    {
+        float sh[3];
+        int why = 0;
+        coop::BodyShiftStep(b.shift, (ps.moveFlags & coop::kMoveMask) != 0, ps.rootPos, rootPos, static_cast<float>(dtMs), now, wBuf,
+                            sh, &why);
+        const float shM = std::sqrt(sh[0] * sh[0] + sh[1] * sh[1] + sh[2] * sh[2]);
+        bool shifted = false;
+        if (shM > 0.001f) {
+            float loc[12];
+            if (rx::SafeMtx(a.local, model, b.el[rx::kRoot], loc)) {
+                float dL[3];
+                coop::WorldShiftToLocal(rootW, loc, sh, dL);
+                float nl[12];
+                std::memcpy(nl, loc, sizeof(nl));
+                nl[3] += dL[0]; nl[7] += dL[1]; nl[11] += dL[2];
+                if (rx::SafeSet(a.set, model, b.el[rx::kRoot], nl)) {
+                    std::memcpy(b.shiftBase, loc, sizeof(loc));
+                    // what the engine now holds (its own copy may differ in the last bit from ours) - the anti-drift compare's key
+                    if (!rx::SafeMtx(a.local, model, b.el[rx::kRoot], b.shiftLocal)) { std::memcpy(b.shiftLocal, nl, sizeof(nl)); }
+                    b.shiftWrote = true;
+                    shifted = true;
+                    armWrote = true;   // the held items follow the moved hands (re-placed below)
+                    ++b.shiftN;
+                    if (shM > b.shiftMax) { b.shiftMax = shM; }
+                } else {
+                    InterlockedIncrement64(&rx::g_readFail);
+                }
+            } else {
+                InterlockedIncrement64(&rx::g_readFail);
+            }
+        }
+        if (why != b.shiftWhy) {
+            static const char* const kShiftWhy[5] = { "none (the game's own position)", "the partner's body is mod-driven",
+                                                      "flag dropped - holding until the game's position catches up",
+                                                      "easing out to the game's position", "REFUSED - gap over the limit or not finite" };
+            // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
+            LOG("cooppose: [COOPPOSE] PLACEMENT model %p bind #%d: %s -> %s (move flags 0x%02X) - drawn root %+.2f %+.2f %+.2f, sent root "
+                "%+.2f %+.2f %+.2f (gap %.2f m, limit %.0f m), shift %.2f m (weight %.2f, buffer %.2f)%s",
+                reinterpret_cast<void*>(model), b.bindSeq, kShiftWhy[b.shiftWhy >= 0 && b.shiftWhy < 5 ? b.shiftWhy : 0],
+                kShiftWhy[why >= 0 && why < 5 ? why : 0], ps.moveFlags, rootPos[0], rootPos[1], rootPos[2], ps.rootPos[0],
+                ps.rootPos[1], ps.rootPos[2],
+                std::sqrt((ps.rootPos[0] - rootPos[0]) * (ps.rootPos[0] - rootPos[0]) + (ps.rootPos[1] - rootPos[1]) *
+                          (ps.rootPos[1] - rootPos[1]) + (ps.rootPos[2] - rootPos[2]) * (ps.rootPos[2] - rootPos[2])),
+                coop::kShiftMaxM, shM, b.shift.w, wBuf, shM > 0.001f && !shifted ? " - *** the root write FAILED ***" : "");
+            b.shiftWhy = why;
         }
     }
     // item 3: this body's numbers - the drawn-body lag (sent yaw - drawn yaw; was "root yaw sent - here"), the rebuild check, hand to

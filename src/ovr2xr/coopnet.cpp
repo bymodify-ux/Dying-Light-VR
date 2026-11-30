@@ -327,9 +327,17 @@ void OurTick(void* platform)
             continue;
         }
         AcquireSRWLockExclusive(&p.lock);
-        p.jb.Push(in, NowMs());
+        const bool restarted = p.jb.Push(in, NowMs());
         ReleaseSRWLockExclusive(&p.lock);
         InterlockedIncrement64(&p.recv);
+        if (restarted) {
+            // 2026-11-30 (coopnet_logic.h JitterBuffer::Push): a seq at or below the buffer's newest after a silence of more than the
+            // timeout = the partner's mod started a new run (game restarted / rejoined) - before this the whole run was dropped as "late"
+            // [PROBE: COOPNET] gate=coop_pose  site=FLAT+HEADSET  log-only=yes
+            LOG("coopnet: [COOPNET] PEER #%d %p SEQUENCE RESTARTED - seq %u after a silence longer than the timeout, at or below the newest "
+                "kept: a new sender run (game restarted / rejoined); the buffer starts over from this sample", slot, from,
+                static_cast<unsigned>(in.seq));
+        }
     }
 }
 

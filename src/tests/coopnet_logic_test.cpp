@@ -261,6 +261,30 @@ void OutOfOrderSampleDropped()
     NEAR(m.head[0], 50.0f, 1e-5f);
 }
 
+// 2026-11-30: a partner who restarts the game sends seq 1.. again. Within the timeout a low seq is still a late packet (dropped - the
+// miss on purpose); after a silence longer than the timeout it starts the buffer over and the new run plays (before: dropped for as
+// long as the old run had lasted - the body stayed on the game's animation).
+void SequenceRestartAfterSilence()
+{
+    JitterBuffer jb;
+    jb.SetParams(500.0f, 150.0f, 0.0f);
+    for (int i = 0; i < 20; ++i) {
+        CHECK(!jb.Push(MakeSample(static_cast<uint32_t>(5000 + i), 10.0 * i, 1.0f), 10.0 * i));
+    }
+    const double lastArrive = 190.0;
+    CHECK(!jb.Push(MakeSample(3, 50000.0, 9.0f), lastArrive + 100.0));   // inside the timeout: a straggler, dropped
+    CHECK(jb.Count() == 20);
+    CHECK(jb.Push(MakeSample(1, 50000.0, 9.0f), lastArrive + 600.0));    // a new run after the silence: restarted
+    CHECK(jb.Count() == 1);
+    CHECK(!jb.Push(MakeSample(2, 50011.0, 9.0f), lastArrive + 611.0));   // and it carries on normally
+    CHECK(jb.Count() == 2);
+    PoseSample o{};
+    float w = 0.0f;
+    CHECK(jb.Sample(lastArrive + 611.0, &o, &w));
+    NEAR(o.head[0], 9.0f, 1e-5f);                                         // the new run's pose plays, not the old run's
+    CHECK(o.seq == 1 || o.seq == 2);
+}
+
 void BurstThenGapHoldsLastThenEases()
 {
     JitterBuffer jb;
@@ -318,7 +342,7 @@ void DataReturnEasesBackIn()
 // After RUN CO1 (trace 20261113_2035): the sender's world root travels in the packet and is interpolated like the pose positions.
 void RootPosTravels()
 {
-    static_assert(kCoopProto == 5, "protocol 5 carries rootPos + rootYaw + elbow + the arm bones (trace 20261117_1905)");
+    static_assert(kCoopProto == 6, "protocol 6 carries rootPos + rootYaw + elbow + moveFlags + the arm bones");
     PoseSample a = MakeSample(1, 1000.0, 0.0f), b = MakeSample(2, 1010.0, 10.0f);
     uint8_t buf[kMaxPacket] = {};
     PoseSample r{};
@@ -334,6 +358,8 @@ void RootPosTravels()
     CHECK(!Unpack(old, sizeof(old), &r));
     old[0] = 4;                                      // ... and a protocol-4 one (RELEASE 1.02)
     CHECK(!Unpack(old, sizeof(old), &r));
+    old[0] = 5;                                      // ... and a protocol-5 one (no move flags)
+    CHECK(!Unpack(old, sizeof(old), &r));
     JitterBuffer jb;
     jb.SetParams(500.0f, 150.0f, 0.0f);
     jb.Push(a, 1000.0);
@@ -343,6 +369,138 @@ void RootPosTravels()
     NEAR(m.rootPos[0], 105.0f, 1e-4f);   // midpoint of 100 and 110
     NEAR(m.rootPos[2], -305.0f, 1e-4f);
     NEAR(m.rootYaw, -2.45f, 1e-5f);      // protocol 4: the yaw is interpolated too (was the nearer sample's)
+}
+
+// Protocol 6: the move flags travel, reserved bits are dropped, and an interpolated sample takes the nearer sample's flags.
+void MoveFlagsTravel()
+{
+    PoseSample a = MakeSample(1, 1000.0, 0.0f), b = MakeSample(2, 1010.0, 10.0f);
+    a.moveFlags = kMoveHang;
+    b.moveFlags = static_cast<uint8_t>(kMoveRope | 0xF0);   // reserved bits set by a (hypothetical) newer sender
+    uint8_t buf[kMaxPacket] = {};
+    PoseSample r{};
+    CHECK(Unpack(buf, Pack(a, buf, sizeof(buf)), &r));
+    CHECK(r.moveFlags == kMoveHang);
+    CHECK(Unpack(buf, Pack(b, buf, sizeof(buf)), &r));
+    CHECK(r.moveFlags == kMoveRope);
+    // the flags byte sits right before boneOk; a raw reserved bit there is cleared on unpack
+    const size_t flagAt = detail::kPacketSize - detail::kBoneBytes - 1;
+    buf[flagAt] = 0xFF;
+    CHECK(Unpack(buf, detail::kPacketSize, &r));
+    CHECK(r.moveFlags == kMoveMask);
+    JitterBuffer jb;
+    jb.SetParams(500.0f, 150.0f, 0.0f);
+    jb.Push(a, 1000.0);
+    jb.Push(b, 1010.0);
+    PoseSample m{};
+    CHECK(jb.SampleAtSenderTime(1003.0, &m));
+    CHECK(m.moveFlags == kMoveHang);
+    CHECK(jb.SampleAtSenderTime(1007.0, &m));
+    CHECK((m.moveFlags & kMoveMask) == kMoveRope);
+}
+
+// Protocol 6: a flagged partner is found again beyond the plain bind radius; an unflagged one is not.
+void NearestMovedPeerRules()
+{
+    const float body[3] = { 0.0f, 0.0f, 0.0f };
+    const float pos[3][3] = { { 10.0f, 0.0f, 0.0f }, { 5.0f, 0.0f, 0.0f }, { 60.0f, 0.0f, 0.0f } };
+    const bool have[3] = { true, true, true };
+    bool taken[3] = { false, false, false };
+    uint8_t flags[3] = { kMoveHang, 0, kMoveRope };
+    CHECK(NearestPeer(body, pos, have, taken, 3, 2.0f) == -1);                 // nobody within 2 m
+    CHECK(NearestMovedPeer(body, pos, have, taken, flags, 3, kShiftMaxM) == 0);   // #1 is nearer but not flagged; #2 beyond 50 m
+    taken[0] = true;
+    CHECK(NearestMovedPeer(body, pos, have, taken, flags, 3, kShiftMaxM) == -1);
+    taken[0] = false;
+    flags[1] = kMoveRope;
+    CHECK(NearestMovedPeer(body, pos, have, taken, flags, 3, kShiftMaxM) == 1);
+}
+
+// Protocol 6: the placement follows the sent root while flagged, holds after the flag drops until the game catches up (or the hold
+// times out), then eases out; a huge gap is refused.
+void BodyShiftRules()
+{
+    BodyShift st;
+    const float drawn[3] = { 0.0f, 0.0f, 0.0f };
+    float sent[3] = { 0.0f, 1.0f, 0.0f };
+    float out[3];
+    int why = -1;
+    // unflagged, nothing applied: no shift
+    BodyShiftStep(st, false, sent, drawn, 16.0f, 0.0, 1.0f, out, &why);
+    CHECK(why == 0);
+    NEAR(out[1], 0.0f, 0.0f);
+    // flagged: eases in over kShiftEaseInMs
+    BodyShiftStep(st, true, sent, drawn, 75.0f, 100.0, 1.0f, out, &why);
+    CHECK(why == 1);
+    NEAR(out[1], 0.5f, 1e-5f);
+    BodyShiftStep(st, true, sent, drawn, 200.0f, 300.0, 1.0f, out, &why);
+    NEAR(out[1], 1.0f, 1e-5f);
+    // the buffer weight scales it
+    BodyShiftStep(st, true, sent, drawn, 16.0f, 316.0, 0.25f, out, &why);
+    NEAR(out[1], 0.25f, 1e-5f);
+    // flag drops, the game still shows the grab point: held at full
+    BodyShiftStep(st, false, sent, drawn, 16.0f, 400.0, 1.0f, out, &why);
+    CHECK(why == 2);
+    NEAR(out[1], 1.0f, 1e-5f);
+    BodyShiftStep(st, false, sent, drawn, 16.0f, 1300.0, 1.0f, out, &why);
+    CHECK(why == 2);
+    // hold timed out: easing out
+    BodyShiftStep(st, false, sent, drawn, 125.0f, 1401.0, 1.0f, out, &why);
+    CHECK(why == 3);
+    NEAR(out[1], 0.5f, 1e-5f);
+    BodyShiftStep(st, false, sent, drawn, 200.0f, 1601.0, 1.0f, out, &why);
+    CHECK(why == 0);
+    NEAR(out[1], 0.0f, 0.0f);
+    CHECK(st.offMs < 0.0);
+    // flag drops and the game has caught up (gap under kShiftSettleM): eases out at once
+    BodyShift s2;
+    BodyShiftStep(s2, true, sent, drawn, 1000.0f, 0.0, 1.0f, out, &why);
+    const float caught[3] = { 0.0f, 0.1f, 0.0f };
+    BodyShiftStep(s2, false, caught, drawn, 125.0f, 125.0, 1.0f, out, &why);
+    CHECK(why == 3);
+    NEAR(out[1], 0.05f, 1e-5f);   // half of the 0.1 m gap
+    // a gap beyond kShiftMaxM is refused and resets
+    BodyShift s3;
+    BodyShiftStep(s3, true, sent, drawn, 1000.0f, 0.0, 1.0f, out, &why);
+    const float tooFar[3] = { kShiftMaxM + 1.0f, 0.0f, 0.0f };
+    BodyShiftStep(s3, true, tooFar, drawn, 16.0f, 16.0, 1.0f, out, &why);
+    CHECK(why == 4);
+    NEAR(out[0], 0.0f, 0.0f);
+    NEAR(s3.w, 0.0f, 0.0f);
+}
+
+// Protocol 6: a world shift becomes the right local change - checked by rebuilding world = P x local for a turned parent / root.
+void WorldShiftToLocalRebuilds()
+{
+    auto rotY = [](float a, float m[12], float tx, float ty, float tz) {
+        const float c = std::cos(a), s = std::sin(a);
+        const float r[12] = { c, 0.0f, s, tx, 0.0f, 1.0f, 0.0f, ty, -s, 0.0f, c, tz };
+        std::memcpy(m, r, sizeof(r));
+    };
+    float P[12], L[12];
+    rotY(0.7f, P, 5.0f, 1.0f, -2.0f);   // the model's own transform
+    rotY(-1.9f, L, 0.3f, 0.0f, 0.1f);   // the root's local
+    auto mul = [](const float a[12], const float b[12], float o[12]) {
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                o[4 * r + c] = a[4 * r] * b[c] + a[4 * r + 1] * b[4 + c] + a[4 * r + 2] * b[8 + c] + (c == 3 ? a[4 * r + 3] : 0.0f);
+            }
+        }
+    };
+    float W[12];
+    mul(P, L, W);
+    const float dW[3] = { 1.5f, -0.4f, 2.25f };
+    float dL[3];
+    WorldShiftToLocal(W, L, dW, dL);
+    float L2[12];
+    std::memcpy(L2, L, sizeof(L2));
+    L2[3] += dL[0]; L2[7] += dL[1]; L2[11] += dL[2];
+    float W2[12];
+    mul(P, L2, W2);
+    NEAR(W2[3] - W[3], dW[0], 1e-4f);
+    NEAR(W2[7] - W[7], dW[1], 1e-4f);
+    NEAR(W2[11] - W[11], dW[2], 1e-4f);
+    for (int i : { 0, 1, 2, 4, 5, 6, 8, 9, 10 }) { NEAR(W2[i], W[i], 1e-6f); }   // the rotation is untouched
 }
 
 // Protocol 4: the yaw places the hands, so it is interpolated - the SHORT way round across +-180.
@@ -576,9 +734,14 @@ int main()
     RUN(PlaysBehindNewestByAdaptiveDelay);
     RUN(InterpolatesBetweenBracketingSamples);
     RUN(OutOfOrderSampleDropped);
+    RUN(SequenceRestartAfterSilence);
     RUN(BurstThenGapHoldsLastThenEases);
     RUN(DataReturnEasesBackIn);
     RUN(RootPosTravels);
+    RUN(MoveFlagsTravel);
+    RUN(NearestMovedPeerRules);
+    RUN(BodyShiftRules);
+    RUN(WorldShiftToLocalRebuilds);
     RUN(YawLerpsShortestArc);
     RUN(ElbowTravelsAndLerps);
     RUN(QuatPackError);
