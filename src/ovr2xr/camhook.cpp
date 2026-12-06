@@ -423,8 +423,8 @@ inline bool TurnRootIsCutscene(uintptr_t root) { return root != 0 && !g_mmTurnRo
 // [LOADBEARING: veh_cockpit] kVehCockpit - without it the buggy's view swings with CarBuggyCamera's own term again (B13's judder):
 // it gates the root naming (CamHookCutsceneTick), the forced levelling (dlvr_OnCameraCopied) and the cancel (LevelCamera ->
 // VehCockpitTerm). false = INV-649's behaviour exactly. NOT verified in the headset.
-// BETA false since 2026-10-30 (8) (Jay, tester package: "Switch both off") - B14 "Still judder", the judder work is paused.
-constexpr bool     kVehCockpit = false;
+// BETA true again 2026-12-04 (Jay: "Yes, turn the cockpit back on in BETA"; off since 10-30 (8) hid INV-679's root half - BG7).
+constexpr bool     kVehCockpit = true;
 volatile uintptr_t g_vehRoot = 0;   // submit thread writes (CamHookCutsceneTick); 0 = not in a vehicle / another root owns it
 // THE BUGGY LEAN (2026-11-10, RUN BK1 - Jay: "to lean forward towards the wheel, I had to lean backwards in real life" -> "Yes, build
 // both"; vehlean_logic.h). In a vehicle +C08100 (head -> eye) is off and the buggy camera is rigid to the car, so the view never
@@ -439,6 +439,16 @@ float              g_vlOff[3] = {};
 volatile LONG64    g_vlMs = 0;
 volatile LONG64    g_vlApplied = 0, g_vlStale = 0;
 bool CamHookLocalInVehicle() { return g_localInVeh != 0; }
+// THE VEHICLE YAW ANCHOR (2026-12-04, Jay: "Do it"; trace docs/traces/20261204_1535_veh_anchor_heap.md). The engine DLL's image range, so
+// the anchor decision can tell the engine's static camera copies (AAABF0 cull / AAAE40 eye source / AAB090 FX) from the heap copies. In
+// every clean buggy run (BG7-BG9, BG12) the anchor was a heap copy; on AAABF0 (B12-B15, FH1, VC1) the view juddered. Published once by
+// the submit thread (CamHookCutsceneTick), end written last; 0 = not yet = "not static" (today's behaviour).
+volatile uintptr_t g_engImgBase = 0, g_engImgEnd = 0;
+bool IsEngineStaticCam(uintptr_t obj)
+{
+    const uintptr_t end = g_engImgEnd;
+    return end != 0 && obj >= g_engImgBase && obj < end;
+}
 void CamHookPublishVehicleHeadOffset(const float d[3])
 {
     InterlockedIncrement(&g_vlSeq);
@@ -11719,6 +11729,20 @@ void CamHookCutsceneTick()
         uintptr_t vroot = 0;
         const bool inVehNow = RdLocalPlayerInVehicle() == 1;   // the buggy lean needs it every submit, kVehCockpit or not
         InterlockedExchange(&g_localInVeh, inVehNow ? 1 : 0);
+        if (!g_engImgEnd) {   // THE VEHICLE YAW ANCHOR's image range (IsEngineStaticCam), once - here, off the copy hook's job threads
+            const uintptr_t b = reinterpret_cast<uintptr_t>(GetModuleHandleA("engine_x64_rwdi.dll"));
+            if (b) {
+                const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(b);
+                const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(b + static_cast<uintptr_t>(dos->e_lfanew));
+                g_engImgBase = b;
+                MemoryBarrier();
+                g_engImgEnd = b + nt->OptionalHeader.SizeOfImage;
+                // [PROBE: yaw anchor] gate=none (once, logged unconditionally)  site=HEADSET  log-only=yes
+                LOG("camhook: [yaw anchor] engine image %p .. %p (%lu bytes) - in a vehicle a camera inside it is never the anchor",
+                    reinterpret_cast<void*>(b), reinterpret_cast<void*>(static_cast<uintptr_t>(g_engImgEnd)),
+                    static_cast<unsigned long>(nt->OptionalHeader.SizeOfImage));
+            }
+        }
         if (!on && !g_mmTurnRoot && inVehNow) {
             static uintptr_t s_engV = 0;
             if (!s_engV) { s_engV = reinterpret_cast<uintptr_t>(GetModuleHandleA("engine_x64_rwdi.dll")); }
@@ -13491,14 +13515,59 @@ void LevelCamera(uintptr_t obj)
                     }
                 }
 
+                // THE VEHICLE YAW ANCHOR (see IsEngineStaticCam). In a vehicle the anchor is a LIVE heap copy, never the engine's
+                // static copies: a static anchor is swapped for the busiest heap candidate seen within 500 ms (ties: the first, as
+                // below) and remembered; out of the vehicle the remembered one comes back if it is still live. On foot nothing
+                // changes. No heap candidate -> the anchor stays as it is (today's behaviour).
+                // [LOADBEARING: veh_anchor_heap] without it a level load's tied re-decide parks the buggy on AAABF0 - the view
+                //      judders on head turns while driving (FH1 / VC1; clean runs BG7-BG9 / BG12 were all on a heap copy).
+                // COST: one bool load + two compares per call; a walk of <= 8 candidates and one LOG per vehicle entry / exit.
+                const bool inVehAnchor = CamHookLocalInVehicle();
+                {
+                    static uintptr_t s_vehAnchorPrev = 0;
+                    if (inVehAnchor && g_yawAnchor && IsEngineStaticCam(g_yawAnchor)) {
+                        LONG64 bestH = 0;
+                        uintptr_t pick = 0;
+                        for (LONG i = 0; i < nc && i < kMaxYawCandidates; ++i) {
+                            const YawCandidate& yc = g_yawCand[i];
+                            if (yc.obj && !IsEngineStaticCam(yc.obj) && nowMs - yc.lastSeenMs <= 500 && yc.hits > bestH) {
+                                bestH = yc.hits;
+                                pick  = yc.obj;
+                            }
+                        }
+                        if (pick) {
+                            // [PROBE: yaw anchor] gate=none (each vehicle entry that swaps)  site=HEADSET  log-only=yes
+                            LOG("camhook: [yaw anchor] VEHICLE - %p is an engine static copy, anchoring on the heap copy %p (hits %lld)",
+                                reinterpret_cast<void*>(g_yawAnchor), reinterpret_cast<void*>(pick), bestH);
+                            s_vehAnchorPrev = g_yawAnchor;
+                            g_yawAnchor = pick;
+                        }
+                    } else if (!inVehAnchor && s_vehAnchorPrev) {
+                        bool live = false;
+                        for (LONG i = 0; i < nc && i < kMaxYawCandidates; ++i) {
+                            if (g_yawCand[i].obj == s_vehAnchorPrev && nowMs - g_yawCand[i].lastSeenMs <= 500) { live = true; break; }
+                        }
+                        // [PROBE: yaw anchor] gate=none (each vehicle exit after a swap)  site=HEADSET  log-only=yes
+                        LOG("camhook: [yaw anchor] VEHICLE LEFT - %s %p (anchor now %p)", live ? "restored" : "not live, kept the heap copy;",
+                            reinterpret_cast<void*>(s_vehAnchorPrev), reinterpret_cast<void*>(live ? s_vehAnchorPrev : g_yawAnchor));
+                        if (live) { g_yawAnchor = s_vehAnchorPrev; }
+                        s_vehAnchorPrev = 0;
+                    }
+                }
+
                 // Decide once the settling window has passed. Busiest wins - the
                 // rendered eyes are hit about twice as often as anything else.
+                // In a vehicle the engine's static copies are passed over first (THE VEHICLE YAW ANCHOR); only if no heap
+                // candidate exists does the second pass take one of them.
                 if (!g_yawAnchor && nowMs - g_yawSettleStart > 2000) {
-                    LONG64 best = 0;
-                    for (LONG i = 0; i < nc && i < kMaxYawCandidates; ++i) {
-                        if (g_yawCand[i].hits > best) {
-                            best        = g_yawCand[i].hits;
-                            g_yawAnchor = g_yawCand[i].obj;
+                    for (int pass = inVehAnchor ? 0 : 1; pass < 2 && !g_yawAnchor; ++pass) {
+                        LONG64 best = 0;
+                        for (LONG i = 0; i < nc && i < kMaxYawCandidates; ++i) {
+                            if (pass == 0 && IsEngineStaticCam(g_yawCand[i].obj)) { continue; }
+                            if (g_yawCand[i].hits > best) {
+                                best        = g_yawCand[i].hits;
+                                g_yawAnchor = g_yawCand[i].obj;
+                            }
                         }
                     }
                     if (g_yawAnchor) {

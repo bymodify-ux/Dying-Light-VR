@@ -59,6 +59,11 @@ add_library(xinput1_3 SHARED
     ${SRC_ROOT}/bootstrap/dlssflat.cpp
     ${SRC_ROOT}/bootstrap/shaderbin.cpp
     ${SRC_ROOT}/bootstrap/pakgen.cpp
+    # skill_unlock (trace docs/traces/20261202_1145_skill_unlock.md, the leoamaro01 fork's skillpatch): the game's own common_skills.xml,
+    # read from its pak (launcher_unzip.h + puff), patched (skillpatch_logic.h, tests/skillpatch_logic_test.cpp) and opened in its
+    # place through pakgen's open hooks.
+    ${SRC_ROOT}/bootstrap/skillpatch.cpp
+    ${SRC_ROOT}/third_party/puff/puff.c
     # FSR 3.1 / 4 through a D3D11<->D3D12 interop (docs/PROPOSAL-FSR-INTEROP-2026-09-26.md).
     # d3d12.dll and the FFX loader are LoadLibrary'd, never linked, so nothing
     # is added to target_link_libraries for it.
@@ -88,7 +93,7 @@ set(DLVR_NGX_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../DLSS_SDK" CACHE PATH "NVIDIA DL
 # The AMD FidelityFX SDK 2.3.0 (FSR 3.1.5 + FSR 4.1.1), headers only at build
 # time; the signed DLLs are deployed beside xinput1_3.dll below.
 set(DLVR_FFX_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../FSR_SDK/v2.3.0/Kits/FidelityFX" CACHE PATH "AMD FidelityFX SDK root")
-target_include_directories(xinput1_3 PRIVATE ${SRC_ROOT}/common "${DLVR_NGX_SDK}/include"
+target_include_directories(xinput1_3 PRIVATE ${SRC_ROOT}/common ${SRC_ROOT}/third_party/puff "${DLVR_NGX_SDK}/include"
                            "${DLVR_NGX_SDK}/NVIDIAImageScaling/NIS"
                            "${DLVR_FFX_SDK}/api/include" "${DLVR_FFX_SDK}/upscalers/include")
 target_compile_definitions(xinput1_3 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -129,6 +134,9 @@ add_library(LibOVRRT64_1 SHARED
     ${SRC_ROOT}/ovr2xr/coopnet.cpp
     ${SRC_ROOT}/ovr2xr/cooppose.cpp
     ${SRC_ROOT}/ovr2xr/grappleaim.cpp
+    ${SRC_ROOT}/ovr2xr/grapplerope.cpp
+    # The weapon wheel's fists badge (trace docs/traces/20261202_1545_fists_badge.md): the game's fists on a release on the badge.
+    ${SRC_ROOT}/ovr2xr/fistswap.cpp
     ${SRC_ROOT}/ovr2xr/controllers.cpp
     # The body-tracked elbow (rig_elbow_body_tracking, 2026-11-08): XR_FB_body_tracking when the runtime offers it.
     ${SRC_ROOT}/ovr2xr/bodytrack.cpp
@@ -144,6 +152,9 @@ add_library(LibOVRRT64_1 SHARED
     # Hand-open lids (docs/superpowers/plans/2026-11-18-hand-open-lids-phase2.md): lid bone from the hand, the game's own open /
     # take, items on the hand. The decision is lidhand_logic.h (tests/lidhand_logic_test.cpp).
     ${SRC_ROOT}/ovr2xr/lidhand.cpp
+    # The fuse panels by hand (docs/superpowers/plans/2026-12-04-fuse-panel-by-hand.md, trace docs/traces/20261204_1118_fuse_hand.md):
+    # ticked from LidHandTick, handed the gathered panels by NearbyHook. The decision is fusehand_logic.h (tests/fusehand_logic_test.cpp).
+    ${SRC_ROOT}/ovr2xr/fusehand.cpp
     # The in-world prompt (trace docs/traces/20261123_1356_inworld_prompt_quad.md): one quad carrying the game's own prompt image.
     ${SRC_ROOT}/ovr2xr/promptquad.cpp
     # Grab bodies by hand (docs/superpowers/plans/2026-10-23-body-grab.md): the ragdoll pull, driven from the player-update tail.
@@ -155,6 +166,9 @@ add_library(LibOVRRT64_1 SHARED
     # Roomscale (docs/superpowers/plans/2026-10-27-roomscale-physical-crouch.md Task 7): 7a = the log-only walk-body / map probe,
     # driven from the player-update tail. The decisions are roomscale_logic.h (tests/roomscale_logic_test.cpp).
     ${SRC_ROOT}/ovr2xr/roomscale.cpp
+    ${SRC_ROOT}/ovr2xr/climbing.cpp
+    ${SRC_ROOT}/ovr2xr/nativeledge.cpp
+    ${SRC_ROOT}/ovr2xr/verticalclimb.cpp
     ${SRC_ROOT}/ovr2xr/physcrouch.cpp
     ${SRC_ROOT}/ovr2xr/breakout.cpp
     ${SRC_ROOT}/ovr2xr/handcoll.cpp
@@ -164,6 +178,16 @@ add_library(LibOVRRT64_1 SHARED
     # Solid guns Task 5: the game's own reload sounds at the player's steps (engine IGSObject::PlaySound2D, research step 1).
     ${SRC_ROOT}/ovr2xr/gunsound.cpp
     ${SRC_ROOT}/ovr2xr/pushgrab.cpp
+    ${SRC_ROOT}/ovr2xr/cheats.cpp
+    ${SRC_ROOT}/ovr2xr/cheats_game.cpp
+    # The bed spawn (trace docs/traces/20261205_2215_bed_spawn.md; Jay: the last safe-zone bed slept in, "A" = the newest wins): the save's
+    # position becomes the bed's when the sleep is newer than the tracked quest's checkpoint. The rule is bedspawn_logic.h
+    # (tests/bedspawn_logic_test.cpp). Compiles to nothing in the probe variant (DLVR_SPAWN_PROBE hooks the same slots there).
+    ${SRC_ROOT}/ovr2xr/bedspawn.cpp
+    # Fast travel (trace docs/traces/20261206_1704_fast_travel.md; Jay 2026-12-06: between unlocked safe zones, left X, single player): MenuMap
+    # slots 114 / 160 hooked once fast_travel is on; the rules are fasttravel_logic.h (tests/fasttravel_logic_test.cpp), the landing table
+    # fasttravel_table.inc (tools/ft_landing_table.py --R 40).
+    ${SRC_ROOT}/ovr2xr/fasttravel.cpp
     # Map fixes, ported from DEV 2026-11-07 (load-time only, data from dlvr\*.bin shipped in the package): road drape (INV-692),
     # edging strip + terrain berm (INV-694), decal seat (INV-696) + DecalPLS (INV-697). DEV's roaddrop.cpp (dropped trial) stays out.
     ${SRC_ROOT}/ovr2xr/roaddrape.cpp
@@ -258,6 +282,14 @@ endif()
 option(DLVR_YAW_PROBE "Diagnostic build only: the [YAWSTEP] / [CAMYAW] yaw probe (diag_cam_yaw) in the layer" OFF)
 if(DLVR_YAW_PROBE)
     target_compile_definitions(LibOVRRT64_1 PRIVATE DLVR_YAW_PROBE=1)
+endif()
+# The spawn-on-load probe (trace docs/traces/20261205_2115_spawn_probe.md; Jay 2026-12-05: the safe-zone-bed spawn, "Yes" to a read-only
+# probe): the same build_probe folder, configured -DDLVR_SPAWN_PROBE=ON (swing / yaw OFF). spawnprobe.cpp joins the layer ONLY here, and
+# ovr2xr.cpp's SpawnProbePoll call sits in #if defined(DLVR_SPAWN_PROBE) - the normal BETA build (OFF) compiles none of it.
+option(DLVR_SPAWN_PROBE "Diagnostic build only: the [SPAWNPROBE] save / load / end-of-rest log in the layer" OFF)
+if(DLVR_SPAWN_PROBE)
+    target_sources(LibOVRRT64_1 PRIVATE ${SRC_ROOT}/ovr2xr/spawnprobe.cpp)
+    target_compile_definitions(LibOVRRT64_1 PRIVATE DLVR_SPAWN_PROBE=1)
 endif()
 # BETA LEAN (spec docs/superpowers/specs/2026-10-18-beta-leak-hardening-design.md section 6.1): compiles the periodic logs,
 # help text and arm capture out. BOTH DLLs; only this tree's CMakeLists has it. (Log lines are plain text since 2026-11-14.)

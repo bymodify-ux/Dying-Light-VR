@@ -679,6 +679,14 @@ extern bool RigPlayerLiveGuard;
 // The game's local player object (INV-570's chain, the guard's own read - SwPlayerObjNow), or 0. *why: 0 = the chain
 // read (0 then means no player object), else it did not read. For camhook's capture (INV-524 fix A). Four guarded loads.
 uintptr_t RigGamePlayerObject(int* why);
+// The rotation, in the controller GRIP frame, that carries the mirror of the RIGHT baked grip constant's hand axis (as drawn) onto the
+// LEFT's (trace docs/traces/20261202_1730_left_beam_on_hand.md) - controllers.cpp turns the left pointer / grapple aim by it. Identity +
+// false unless the baked constants draw the hands (rig_grip_use_baked). *deg = its angle. Any thread (compiled constants + two settings).
+bool RigGripLeftPointerRot(float R[9], float* deg);
+// Climbing's fail-closed scene gate, independent of the visual rig_cutscene_standdown setting.
+bool RigClimbStateBlocked();
+// Fresh player-update query: ordinary look or this exact EdgeGrab look interface only.
+bool RigNativeHangStateAllowed(uintptr_t player, uintptr_t edge);
 // Called by camhook right after it publishes the rendered view (render thread). cam = its 12 written floats.
 void ViewBodySample(const float* cam);
 // diag_body_writers ([BODYWRITERS], INV-285 / U-44): what each post-animation writer adds to the player's arm per
@@ -767,6 +775,8 @@ extern bool RigWriteAtOwnerExit;
 extern bool RigSolveAtTail;
 // rig_cutscene_standdown: the rig hands the arms, hands and fingers to the scene's animation in cutscenes + dialogues (default off).
 extern bool RigCutsceneStanddown;
+// rig_finisher_standdown: the same stand-down during the game's Takedown / Stun Kill / Drop Attack animation (trace 20261206_2106).
+extern bool RigFinisherStanddown;
 // Which element's world matrix DiagWorldWriter watches. 53 = r_hand, whose
 // origin is the wrist; 49 = r_forearm, whose origin is the elbow.
 extern int RigWorldWatchElem;
@@ -1009,6 +1019,14 @@ void SnapTurnQueue(int dir);
 // 1 = the camyaw detour is committed and snaps will be applied; 0 = not installed yet; -1 = the install failed or
 // was refused for this session. *why (optional) names the reason for 0 / -1.
 int SnapTurnStatus(const char** why);
+// trace 20261205_1815 - turning around a pipe / pole (climbing.cpp's pole block, game tick thread). The view part is snap's own write
+// (the camyaw hook, LOCAL player, + = right, LookController only). ClimbTurnLive: the camyaw detour is committed and the look selector
+// resolved. ClimbTurnQueue: add millidegrees to the next local update's turn. ClimbTurnTake: what the hook applied / dropped since the
+// last call (exchanged to 0). ClimbTurnPendingMdeg: queued, not yet applied (log only).
+bool ClimbTurnLive();
+void ClimbTurnQueue(long mdeg);
+void ClimbTurnTake(long& appliedMdeg, long& droppedMdeg);
+long ClimbTurnPendingMdeg();
 // comfort_body_follows_head's status by name, once per change - ovr2xr.cpp calls it every pad poll (pad thread).
 void HeadFollowStatusTick();
 

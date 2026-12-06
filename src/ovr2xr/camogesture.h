@@ -1,7 +1,7 @@
 // The camouflage gesture - wipe an infected corpse (or a limb attached to / cut from one) held by body grab ACROSS the face to start
 // the game's own camouflage, without the Camouflage skill, once per corpse. Spec docs/superpowers/specs/2026-11-07-camouflage-gesture-
 // design.md, plan docs/superpowers/plans/2026-11-07-camouflage-gesture.md Task 2, facts INV-704. The rules are camo_logic.h
-// (unit-tested). The kSettings rows are in ovr2xr.cpp after body_grab_hitbox_margin_m. Needs body_grab=1 (and so loot_by_hand=1).
+// (unit-tested). The kSettings rows are in ovr2xr.cpp after body_grab_hitbox_margin_m. Needs body_grab=1 (loot_by_hand not needed since 2026-12-04).
 // HAND INDEX: 0 = LEFT, 1 = RIGHT (looting.cpp / bodygrab.cpp's convention).
 #pragma once
 

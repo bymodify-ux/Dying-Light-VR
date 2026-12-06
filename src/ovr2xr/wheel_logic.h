@@ -167,4 +167,60 @@ inline const char* SlotName(Slot s)
     return "None";
 }
 
+// THE FISTS BADGE (trace docs/traces/20261202_1545_fists_badge.md; Jay 2026-12-02: "1B" + "B" = a round badge under the game's weapon
+// wheel; releasing on it = the game's fists). Geometry in the game's UI canvas units, so it scales with the wheel on every headset:
+// the wheel's crop is 1000 x 520 units of the 1280 x 720 canvas, centred on the wheel (uipanel_logic.h WheelRect); the wheel layout
+// (our Data0.pak hud.xui:125119, HudWeaponSelection) puts the wheel centre at canvas (640, 360) and the bottom slot's lower edge 186
+// units below it. Render B (backups/20261202_stow_marker_renders): radius 28 (32 while pointed at), centre 62 below that edge.
+// Offsets are on the wheel's plane from its centre: +x right, +y up (uipanel::WheelFrame / holster.cpp WheelHandPlane).
+// TWO BADGES, layout 1 (trace docs/traces/20261202_1640_wheel_pointer_drop.md; Jay 2026-12-02 "1", renders
+// backups/20261202_wheel_badges_pointer): FISTS on the left, DROP on the right, mirrored about the wheel's centre line, 70 units each side.
+constexpr float kFistsCropUnits = 1000.0f;   // the crop's width in canvas units (WheelRect: c.w * 1000 / 1280 of the 1280 canvas)
+constexpr float kFistsBadgeDy   = -248.0f;   // the badges' centre below the wheel centre: -(186 + 62)
+constexpr float kBadgeDx        = 70.0f;     // each badge's centre from the wheel's centre line (fists -70, drop +70)
+constexpr float kFistsBadgeR    = 28.0f;     // at rest
+constexpr float kFistsBadgeRHot = 32.0f;     // pointed at (+15 %)
+constexpr float kFistsBadgeHitR = 36.0f;     // the hit circle (a little wider than the drawn badge; the bottom slot ends at -186; 2 x 36 < 140)
+constexpr float kPointerDotR    = 6.0f;      // the pointer's hit dot (canvas units)
+enum Badge { kBadgeNone = 0, kBadgeFists = 1, kBadgeDrop = 2 };
+inline float BadgeDx(int which) { return which == kBadgeFists ? -kBadgeDx : kBadgeDx; }
+
+// Metres per canvas unit, from the drawn crop's extents (extent[0] left, [1] right, in metres from the wheel centre). <= 0 = unusable.
+inline float FistsBadgeUnit(const float extent[4])
+{
+    const float w = extent[1] - extent[0];
+    return (w > 0.0f && w < 100.0f) ? w / kFistsCropUnits : 0.0f;   // NaN fails both tests
+}
+
+// The pointer's point on the wheel's plane (dx right, dy up, metres from the wheel centre): on which badge? kBadgeNone / kBadgeFists /
+// kBadgeDrop. NaN -> none.
+inline int BadgeAt(const float extent[4], float dx, float dy)
+{
+    const float u = FistsBadgeUnit(extent);
+    if (!(u > 0.0f)) { return kBadgeNone; }
+    for (int b = kBadgeFists; b <= kBadgeDrop; ++b) {
+        const float x = dx / u - BadgeDx(b), y = dy / u - kFistsBadgeDy;
+        if (x * x + y * y <= kFistsBadgeHitR * kFistsBadgeHitR) { return b; }
+    }
+    return kBadgeNone;
+}
+
+// THE POINTER (trace 20261202_1640): a ray (origin o, unit direction d) against the wheel's plane (centre c, unit right / up / normal
+// toward the viewer). 1 = hit in front of the origin: *dx / *dy on the plane from the centre (metres), *t the distance along the ray;
+// 0 = parallel / behind / non-finite. Used for the pick (holster.cpp) AND the drawn beam (overlay.cpp), so they cannot disagree.
+inline int WheelRayHit(const float o[3], const float d[3], const float c[3], const float right[3], const float up[3],
+                       const float normal[3], float* dx, float* dy, float* t)
+{
+    const float dn = d[0] * normal[0] + d[1] * normal[1] + d[2] * normal[2];   // < 0: toward the panel (its normal faces the viewer)
+    if (!(dn < -1e-4f)) { return 0; }
+    const float tt = ((c[0] - o[0]) * normal[0] + (c[1] - o[1]) * normal[1] + (c[2] - o[2]) * normal[2]) / dn;
+    if (!(tt > 0.0f)) { return 0; }
+    float q[3];
+    for (int i = 0; i < 3; ++i) { q[i] = o[i] + tt * d[i] - c[i]; }
+    *dx = q[0] * right[0] + q[1] * right[1] + q[2] * right[2];
+    *dy = q[0] * up[0] + q[1] * up[1] + q[2] * up[2];
+    *t = tt;
+    return (*dx == *dx && *dy == *dy) ? 1 : 0;
+}
+
 }  // namespace dlvr::wheel

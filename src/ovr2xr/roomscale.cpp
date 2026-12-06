@@ -20,6 +20,7 @@
 #include "boneblend.h"   // InstallSingleGameDetour - the shared verify / suspend / commit install
 #include "camhook.h"
 #include "headpose.h"
+#include "climbing.h"
 #include "periodic_log.h"     // LOG_PERIODIC - the [RSCAM] 5 s window (diag_periodic_logs)
 #include "roomscale_logic.h"  // ShareAlong / IntraframeTime / MatchReported - fix 1 (trace 20261117_1316_rscam_fix1)
 
@@ -245,11 +246,30 @@ uintptr_t ResolveWalk(uintptr_t* playerOut, int* groupOut, uintptr_t* vtOut, con
 // and the original. COST for the player's body: ~12 guarded reads, one 12-byte write, one SRW lock, a dozen flops per physics step.
 void __fastcall PreStepDetour(void* full, float dt)
 {
+    // This is the only walk pre-step hook. Restore this body's saved gravity before ANY native work,
+    // including a body which has just stopped being the cached local player.
+    // [LOADBEARING: climbing_enable gravity restore] (climbing_enable) the climb motor turns the walk body's gravity OFF each step it
+    //      holds (IPhBody::SetGravityMode, body +0x38 bit 8 - ENGINE_ARCHITECTURE §5) and restores it ONLY here, on the owning pre-step;
+    //      removing this leaves the player floating after a climb. Off: two bool tests (no lease is ever armed).
+    ClimbBeforeStep(full);
     const uintptr_t me = reinterpret_cast<uintptr_t>(full);
     if (me == 0 || me != g_playerFull) {
         g_origPreStep(full, dt);
+        ClimbAfterStep(full, dt);
         return;
     }
+    static bool climbWas = false; // Physics thread only.
+    const bool climbing = ClimbActive();
+    if (climbing || climbWas) {
+        g_stepPrev = false;
+        AcquireSRWLockExclusive(&g_lock);
+        g_shareTotal[0] -= g_moved[0];
+        g_shareTotal[1] -= g_moved[1];
+        g_pubValid = false;
+        g_cmd[0] = g_cmd[1] = g_moved[0] = g_moved[1] = 0;
+        ReleaseSRWLockExclusive(&g_lock);
+    }
+    climbWas = climbing;
     uintptr_t body = 0;
     float pos[2] = { NAN, NAN };
     if (RdQ(me + 0x710, &body) && body) { RdF(body + 0xBC, &pos[0]); RdF(body + 0xC4, &pos[1]); }
@@ -292,7 +312,7 @@ void __fastcall PreStepDetour(void* full, float dt)
     g_moved[1] += shareZ;
     g_shareTotal[0] += shareX;   // fix 1: every measured share (RsHeadGetter's share_now)
     g_shareTotal[1] += shareZ;
-    if (RoomscaleEnable && !guarded) { cmd[0] = g_cmd[0]; cmd[1] = g_cmd[1]; }
+    if (RoomscaleEnable && !guarded && !climbing) { cmd[0] = g_cmd[0]; cmd[1] = g_cmd[1]; }
     ++g_steps;
     if (guarded) { ++g_guarded; }
     if (cmd[0] != 0.0f || cmd[1] != 0.0f) { ++g_commanded; }
@@ -310,7 +330,7 @@ void __fastcall PreStepDetour(void* full, float dt)
             if (!g_wroteLast) { g_written[0] = g_written[1] = g_written[2] = NAN; }
         }
     }
-    g_stepPrev = std::isfinite(pos[0]) && std::isfinite(pos[1]);
+    g_stepPrev = !climbing && std::isfinite(pos[0]) && std::isfinite(pos[1]);
     g_prevPos[0] = pos[0]; g_prevPos[1] = pos[1];
     g_prevGame[0] = g_gameWanted[0]; g_prevGame[1] = g_gameWanted[2];
     g_prevExtra[0] = cmd[0]; g_prevExtra[1] = cmd[1];
@@ -324,6 +344,7 @@ void __fastcall PreStepDetour(void* full, float dt)
     g_pubDt = g_prevDt;
     ReleaseSRWLockExclusive(&g_lock);
     g_origPreStep(full, dt);
+    ClimbAfterStep(full, dt);
 }
 
 void InstallOnce()
@@ -368,7 +389,7 @@ float* __fastcall RsHeadGetter(void* helper, float* out)
         }
         return r;
     }
-    if (!RoomscaleEnable || g_hook != 1) { InterlockedIncrement64(&g_rcOff); return r; }
+    if (!RoomscaleEnable || g_hook != 1 || ClimbActive()) { InterlockedIncrement64(&g_rcOff); return r; }
     const uintptr_t player = g_playerDI, full = g_playerFull;
     if (!player || !full || !g_v2l || !g_worldPos) { InterlockedIncrement64(&g_rcNoPlayer); return r; }
 
@@ -582,10 +603,10 @@ void ProbeLine(uintptr_t player, int group, uintptr_t full, uintptr_t vt, const 
 // layer getters every 0.5 s. The detour install runs once. Game thread (HookTail).
 void RoomscaleProbeTick()
 {
-    if (!DiagRoomscaleProbe && !RoomscaleEnable) { return; }
+    if (!DiagRoomscaleProbe && !RoomscaleEnable && !ClimbingEnable) { return; }
     if (!Resolve()) { return; }
     const ULONGLONG now = GetTickCount64();
-    if (now - g_lastMs < 250) { return; }
+    if (!ClimbingEnable && now - g_lastMs < 250) { return; }
     g_lastMs = now;
     static ULONGLONG s_lastProbeMs = 0;
     const bool probeDue = DiagRoomscaleProbe && now - s_lastProbeMs >= 500;
@@ -597,23 +618,37 @@ void RoomscaleProbeTick()
     g_playerFull = full;
     g_playerDI = full ? player : 0;   // fix 1: the PlayerDI whose control object (+0x18) C08100 turns the head with
     InterlockedExchange(&g_group, group);
-    if (RoomscaleEnable && full && g_hook == 0) { InstallOnce(); }
+    if ((RoomscaleEnable || ClimbingEnable) && full && g_hook == 0) { InstallOnce(); }
     if (RoomscaleEnable && full && g_hook == 1 && g_getterHook == 0) { InstallGetterOnce(); }
     if (g_getterHook == 1) { RsCamWindow(); }
     if (probeDue || !g_vtSaid || vt != g_lastVt) { ProbeLine(player, group, full, vt, why); }
 }
 
 bool RoomscaleLive() { return g_hook == 1 && g_playerFull != 0; }
+bool RoomscaleResolvePlayerWalk(uintptr_t& player, uintptr_t& full, uintptr_t& body, int& group)
+{
+    player = full = body = 0;
+    group = -99;
+    if (!Resolve()) { return false; }
+    uintptr_t vt = 0;
+    const char* why = nullptr;
+    full = ResolveWalk(&player, &group, &vt, &why);
+    return full && RdQ(full + 0x710, &body) && body;
+}
 int  RoomscaleGroup() { return static_cast<int>(g_group); }
 bool RoomscaleOnFoot(int group) { return (group >= 0 && group <= 6) || group == 25; }
 
 void RoomscaleTakeMoved(float* wx, float* wz)
 {
     AcquireSRWLockExclusive(&g_lock);
-    *wx = g_moved[0];
-    *wz = g_moved[1];
-    g_takenTotal[0] += g_moved[0];   // fix 1: every share handed to the appSpace shift (RsHeadGetter's taken)
-    g_takenTotal[1] += g_moved[1];
+    const bool climbing = ClimbActive();
+    *wx = climbing ? 0.0f : g_moved[0];
+    *wz = climbing ? 0.0f : g_moved[1];
+    // Shares discarded as the climb motor takes over were never folded into the head origin.
+    g_shareTotal[0] -= g_moved[0] - *wx;
+    g_shareTotal[1] -= g_moved[1] - *wz;
+    g_takenTotal[0] += *wx;
+    g_takenTotal[1] += *wz;
     g_moved[0] = g_moved[1] = 0.0f;
     ReleaseSRWLockExclusive(&g_lock);
 }
@@ -639,8 +674,9 @@ void RoomscaleNoteReported(const float pos[3])
 void RoomscaleSetCommand(float vx, float vz)
 {
     AcquireSRWLockExclusive(&g_lock);
-    g_cmd[0] = vx;
-    g_cmd[1] = vz;
+    const bool climbing = ClimbActive();
+    g_cmd[0] = climbing ? 0.0f : vx;
+    g_cmd[1] = climbing ? 0.0f : vz;
     ReleaseSRWLockExclusive(&g_lock);
 }
 

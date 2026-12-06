@@ -122,6 +122,10 @@ bool       g_standPubOk = false;
 volatile LONG g_liftCalls = 0, g_liftMaxMm = 0;
 // Pad thread -> the HUD panel (the OpenXR submit thread): crouch / stand edges sent (PhysCrouchEdges).
 volatile LONG g_edges = 0;
+// trace 20261129_1115 D7 (climbing item 2): the crouch held for a climb-up into crouch room only, until this tick (climbing.cpp renews
+// it). Any thread -> pad thread. g_forcedHeld = the press held is the force's alone (physical crouch off) - for the release and the log.
+volatile LONG64 g_forceUntilMs = 0;
+bool g_forcedHeld = false;
 // The game's own crouch drop of the spine / eye at duck 1 (INV-621 duck_run1 HSPINE1 -0.786..-0.836 m; flat runs 5b-5d eye bone
 // 0.813-0.818 m). The report is lifted by at most this x the duck factor.
 constexpr float kGameDropM = 0.80f;
@@ -239,13 +243,46 @@ void FlushWindow(ULONGLONG nowMs, float h)
 
 }  // namespace
 
+int ReadNativeSprint(std::uintptr_t player)
+{
+    uintptr_t move = 0;
+    unsigned char sprinting = 0;
+    if (!player || !RdQ(player + 0xBA0, &move) || !move || !RdB(move + 72, &sprinting)) { return -1; }
+    return sprinting ? 1 : 0;
+}
+
 // COST per poll while on: one head pose read + NeckPivotReportedPos, a few dozen flops, one SRW shared read, ~6 guarded reads for
 // the sprint byte; at an edge only: ~5 guarded reads, one game call (slot 148), and once per manager pointer one RTTI name read.
 // Off: one bool test (and a release if a press is still held). scePad poll thread.
+void PhysCrouchForceUntil(unsigned long long untilMs)
+{
+    InterlockedExchange64(&g_forceUntilMs, static_cast<LONG64>(untilMs));
+}
+
 void PhysCrouchPoll(bool gameMenu)
 {
+    // trace 20261129_1115 D7: a climb-up into crouch room only holds the game's crouch (with physical crouch on or off)
+    const bool forced = GetTickCount64() < static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_forceUntilMs, 0, 0));
     if (!PhysicalCrouchEnable) {
-        if (g_held && Send(false)) { g_held = false; }   // switched off live with a crouch held: let it go
+        if (forced && !gameMenu) {
+            if (!g_gd) { g_gd = reinterpret_cast<uintptr_t>(GetModuleHandleA("gamedll_x64_rwdi.dll")); }
+            if (!g_held && g_gd && Send(true)) {
+                g_held = true;
+                g_forcedHeld = true;
+                InterlockedIncrement(&g_edges);
+                // [PROBE: PHYSCROUCH] gate=climbing_enable  site=HEADSET  log-only=no
+                LOG("[PHYSCROUCH] CROUCH HELD for a climb-up into crouch room only (climbing) - 0x0F0F pressed; physical crouch itself is off");
+            }
+            return;
+        }
+        if (g_held && Send(false)) {   // switched off live with a crouch held (or the climb-up's force ended): let it go
+            g_held = false;
+            if (g_forcedHeld) {
+                // [PROBE: PHYSCROUCH] gate=climbing_enable  site=HEADSET  log-only=no
+                LOG("[PHYSCROUCH] climb-up crouch RELEASED - standing room over the feet again (or the hold timed out)");
+            }
+            g_forcedHeld = false;
+        }
         g_arb.fromHead = false;
         return;
     }
@@ -352,7 +389,7 @@ void PhysCrouchPoll(bool gameMenu)
         const bool allowSlide = PhysicalCrouchSlide;   // physical_crouch_slide, read once per poll
         if (wants && sprinting && !allowSlide && !g_arb.fromHead) { ++w_sprintHeld; }
         const crouch::Act act = crouch::Decide(g_arb, wants, duck > 0.0f, sprinting, allowSlide);
-        const bool want = g_arb.fromHead;
+        const bool want = g_arb.fromHead || forced;   // trace 20261129_1115 D7: or held for a climb-up into crouch room only
         if (want != g_held) {
             const bool ok = Send(want);
             if (ok) {

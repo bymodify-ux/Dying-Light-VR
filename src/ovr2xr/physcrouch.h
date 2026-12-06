@@ -5,6 +5,7 @@
 // crouch (Jay 2026-10-27 after headset run 5: "2" - the eye lift was removed); while crouched, the real drop is taken out of the
 // head height the engine is given so the body is the regular crouch's (option A, after run 6). Decisions: crouch_logic.h.
 #pragma once
+#include <cstdint>
 
 namespace dlvr {
 
@@ -27,5 +28,12 @@ float PhysCrouchReportLiftY(float headY);
 // Any thread: how many crouch / stand edges the head has sent so far (each 0x0F0F press or release that went through). The HUD
 // panel's lazy follow re-places the panel at the head when it changes (uipanel.cpp; Jay 2026-10-27, option A).
 long PhysCrouchEdges();
+
+// Native sprint state. Use for the currently resolved Steam player.
+int ReadNativeSprint(std::uintptr_t player);
+
+// trace 20261129_1115 (climbing item 2): hold the game's crouch until this GetTickCount64 tick - a climb-up into crouch room only
+// (climbing.cpp renews it while the standing column over the feet is blocked). Works with physical crouch on or off. Any thread.
+void PhysCrouchForceUntil(unsigned long long untilMs);
 
 }  // namespace dlvr

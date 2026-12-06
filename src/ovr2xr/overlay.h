@@ -95,6 +95,11 @@ bool OverlayRenderHolsterSphere(XrSpace appSpace, XrCompositionLayerQuad* out);
 // the panel is open / a placement sphere shows, or in a menu / pause / calibration / vehicle / cutscene. STARTS AN IMGUI FRAME per
 // ring (never with the panel open). Returns the quads written. Render / submit thread.
 int OverlayRenderHolsterRings(XrSpace appSpace, XrCompositionLayerQuad* out, int maxOut);
+// The selection wheels' extras (traces docs/traces/20261202_1545_fists_badge.md + 20261202_1640_wheel_pointer_drop.md): up to maxOut
+// (<= 4) quads in `appSpace` - the weapon wheel's FISTS and DROP badges (weapons wheel only, while fistswap.h says available) and, for
+// EVERY shown wheel, the pointer beam from the free hand and its hit dot. STARTS AN IMGUI FRAME per quad (never with the panel open).
+// Returns the quads written. Render / submit thread.
+int OverlayRenderWheelExtras(XrSpace appSpace, XrCompositionLayerQuad* out, int maxOut);
 
 // The mod menu's title (dlvr\menu\title.png) on its own quad ABOVE the panel's top-left corner, at the panel's pixel
 // scale (Jay 2026-11-11). Only while the panel is drawn and title.png loaded. No ImGui frame (own ImDrawList, as the sphere), so

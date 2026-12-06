@@ -148,6 +148,9 @@ bool HolsterWheelHoldsX();
 // Task 6 (D13, Jay: "hide the regular HUD UI whilst the wheels are open, returning once closed"): true from a wheel's OPEN to the
 // end of its confirm steer. uipanel's RenderHud then shows only the wheel, further out. Any thread. COST: one volatile read.
 bool HolsterWheelShowing();
+// The selection wheels' POINTER (trace docs/traces/20261202_1640_wheel_pointer_drop.md): the steering hand (kLeftHand / kRightHand) of the
+// wheel that is open and shown by the game - every wheel - or -1. Published by the pad poll, stale after 100 ms. Any thread.
+int HolsterWheelPointerHand();
 // The crossbow bolt wheel (plan 2026-11-04-crossbow-bolt-wheel, Jay: R2 "Hold off"): true while its show action is held or it is open -
 // dlvr_FilterScePad zeroes R2 (byte 0x09) then. Pad thread. COST: one volatile read.
 bool HolsterBoltWheelHoldsR2();
@@ -197,5 +200,9 @@ bool HolsterRingsAllowed();
 // The rings to draw this frame: each enabled holster's live centre (HolsterZoneWorld's frame - the grab's), its radius and its alpha
 // (ring_logic.h: its own hand's grip distance to the zone edge), nearest first, at most maxOut (<= 3). Render thread. Returns the count.
 int HolsterRingTargets(float centre[][3], float radius[], float alpha[], int maxOut);
+
+// Cancel pending holster presses when a physical climb owns grip. Pad thread only.
+void HolsterCancelRightGrip();
+void HolsterCancelLeftGrip();
 
 }  // namespace dlvr

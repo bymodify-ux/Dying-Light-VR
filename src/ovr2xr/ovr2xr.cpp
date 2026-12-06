@@ -51,6 +51,7 @@
 #include "swing.h"
 #include "meleethrow.h"
 #include "throwable.h"
+#include "grapplerope.h"   // grapple_rope_swing - the setting + the pad chain step (trace 20261202_1330)
 #include "looting.h"    // loot by hand (spec 2026-10-23-loot-by-hand-design): LootPoll / LootPadByte, the loot_* settings
 #include "lidhand.h"    // hand-open lids (spec 2026-11-18-hand-open-lids-design): LidHandPoll, the lid_* settings
 #include "promptquad.h" // the in-world prompt (trace 20261123_1356): the inworld_prompts setting
@@ -64,7 +65,14 @@
 #include "coopnet.h"    // co-op arm-pose channel (plan 2026-11-13-coop-arm-pose-channel): the coop_pose setting
 #include "roomscale.h"  // roomscale (plan 2026-10-27-roomscale-physical-crouch Task 7a): the diag_roomscale_probe setting
 #include "physcrouch.h" // physical crouch (same plan, Task 9): its settings + PhysCrouchPoll in the scePad filter
+#include "fistswap.h"   // FistSwapBadges - the wheels' extras' layer-full line (traces 20261202_1545 / _1640)
+#include "arm_swing.h"
 #include "bownock.h"
+#include "climbing.h"
+#include "cheats.h"     // the Cheats tab's settings (plan 2026-12-04-cheats-tab)
+#include "climbing_logic.h"
+#include "verticalclimb.h"
+#include "physical_input_logic.h"
 #include "boneblend.h"
 #include "controllers.h"
 #include "bodytrack.h"          // the body-tracked elbow (rig_elbow_body_tracking), XR_FB_body_tracking
@@ -99,6 +107,13 @@
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
 #include "periodic_log.h"   // LOG_PERIODIC + DiagPeriodicLogs - diag_periodic_logs
+#if defined(DLVR_SPAWN_PROBE)
+namespace dlvr { void SpawnProbePoll(); }   // spawnprobe.cpp - build_probe only (trace docs/traces/20261205_2115_spawn_probe.md)
+#else
+namespace dlvr { void StartBedSpawnOnce(); }   // bedspawn.cpp - the bed spawn (trace docs/traces/20261205_2215_bed_spawn.md)
+#endif
+// fasttravel.cpp - fast travel from the map (trace docs/traces/20261206_1704_fast_travel.md): the setting, the worker start, the X withhold.
+namespace dlvr { extern bool FastTravel; void StartFastTravelOnce(); bool FastTravelEnabled(); bool FastTravelWithholdsX(); }
 
 // Logs only the first N calls at a site. Entry points that run every frame
 // would otherwise bury the interesting startup sequence, but the startup
@@ -438,6 +453,8 @@ struct Session {
     XrReferenceSpaceType appSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     float appBaseYawDeg = 0.0f;
     XrVector3f appBasePos{ 0.0f, 0.0f, 0.0f };
+    unsigned long long interactionOriginEpoch = 0;
+    XrTime interactionOriginPendingTime = 0;
     ::dlvr::recentre::Pending absorb;
     int absorbCount = 0;
     ::dlvr::recentre::HeadRing headRing;   // v3: each frame's head (yaw + position in appSpace), for the look-back
@@ -919,6 +936,29 @@ bool LayerFilePath(const char* leaf, char* out, size_t cch)
     return true;
 }
 
+std::string ReadPadBindingsScript()
+{
+    char path[MAX_PATH]{};
+    if (!LayerFilePath("..\\DW\\dlvr_binds.scr",path,sizeof(path))) return {};
+    FILE* file=nullptr;
+    if (fopen_s(&file,path,"rb")!=0 || !file) return {};
+    std::string script;
+    char chunk[4096];
+    size_t count=0;
+    while (script.size()<65536 && (count=fread(chunk,1,sizeof(chunk),file))!=0) script.append(chunk,count);
+    const bool complete=feof(file)!=0 && ferror(file)==0;
+    fclose(file);
+    return complete ? script : std::string{};
+}
+
+// [PROBE: CLIMB] gate=climbing_enable  site=HEADSET  log-only=yes
+dlvr::PadJumpBindings ReadPadJumpBindings()
+{
+    const auto jump=dlvr::PadJumpBindings::FromGeneratedScript(ReadPadBindingsScript());
+    LOG("[CLIMB] jump bindings A=%d right-stick-up=%d right-stick-down=%d",jump.cross,jump.stickUp,jump.stickDown);
+    return jump;
+}
+
 // ------------------------------------------------------- HMD capability cache
 //
 // ovr_GetHmdDesc has to answer before any XrSession exists, so on a first run we
@@ -1063,6 +1103,12 @@ bool  g_blockMousePitch = true;   // DEFAULT ON 2026-10-01 (Tier B - Jay's teste
 // binding). Superseded the earlier always-on "diag_force_l3" diagnostic.
 // vr_* inputs below: DEFAULT ON 2026-10-01 (Jay: Tier B ships on - "Our values, our current state, is the verification").
 bool  g_vrSprint = true;
+// [DEP: vr_arm_swing_sprint] required-for=arm-swing sprint (g_vrArmSwingSprint) - ArmSwingSprintPoll's L3 toggle and its [ARMSPRINT]
+//      line (trace 20261127_1200; detector arm_swing.h, adapted from GPL-3.0 FarCry2VR). Off = one bool test. FOLLOWS climbing_enable
+//      (trace 20261202_1505, Jay: "a part of manual climbing/parkour itself" -> "1, one switch"): hidden, its file value never read
+//      (D-184 follower; the key stays, D-156). (Tier C via climbing_enable - Jay; contributed by thefreemike31, 1.075 patch). Needs
+//      vr_sprint and Sprint bound to L3. tree=INERT at 0. HEADSET.
+bool  g_vrArmSwingSprint = false;
 bool  g_vrMove = true;
 // Camera/body decoupling: counter-rotate injected movement by head yaw so
 // looking around never curves where the character travels. See the block in
@@ -1263,6 +1309,7 @@ volatile LONG g_headSampled = 0;
 const char* const kOffOn[]       = { "off", "on" };
 const char* const kWristPreset[] = { "A", "B (split)", "Custom" };   // ui_wrist_preset (wristquad.cpp kPresets)
 const char* const kWristHand[]   = { "Left", "Right", "Off" };                  // ui_wrist_<piece>_hand (controllers.h Hand 0 / 1)
+const char* const kLeftRight[]   = { "Left", "Right" };                         // grapple_aim_hand (controllers.h Hand 0 / 1)
 const char* const kWristAnchor[] = { "Controller", "Forearm", "Hand" };         // ui_wrist_<piece>_anchor (wristquad.cpp UiWristAnchor)
 const char* const kSingleEye[]   = { "normal stereo", "left view only", "right view only" };
 const char* const kSymmetric[]   = { "pass real asymmetry", "vertical only", "both axes" };
@@ -1318,6 +1365,10 @@ constexpr bool BetaTextKept(const char* grp)
 
 #define S_BOOL(k, v, lbl, grp, help) \
     { k, SetType::Bool, &v, 0, 1, DLVR_BETA_TEXT(grp, lbl), DLVR_BETA_TEXT(grp, help), kOffOn, 2, grp, false, false }
+// A bool that takes effect at the next launch (settings.h `restart` - the row shows "(restart)"). The table points at a MENU copy; the
+// feature's own variable is set from it once in LoadLayerConfig (2026-12-04 lid_by_hand, trace 20261204_1405).
+#define S_BOOL_R(k, v, lbl, grp, help) \
+    { k, SetType::Bool, &v, 0, 1, DLVR_BETA_TEXT(grp, lbl), DLVR_BETA_TEXT(grp, help), kOffOn, 2, grp, true, false }
 // A LOADBEARING switch Jay has locked on: never read from the file, never drawn (settings.h `locked`).
 #define S_BOOL_LOCKED(k, v, lbl, grp, help) \
     { k, SetType::Bool, &v, 0, 1, DLVR_BETA_DROP(lbl), DLVR_BETA_DROP(help), kOffOn, 2, grp, false, true }
@@ -1444,6 +1495,10 @@ const Setting kSettings[] = {
            "Drive Sony's standard L3 (left stick click) bit in the scePad buttons mask "
            "from the LEFT-hand VR controller's own thumbstick click - confirmed "
            "2026-09-02 that L3 is genuinely Dying Light's sprint binding."),
+    // trace 20261202_1505 (Jay: "1, one switch"): part of physical climbing - follows climbing_enable, hidden. Its help is in that row.
+    S_BOOL_FOLLOWS("vr_arm_swing_sprint", g_vrArmSwingSprint, dlvr::ClimbingEnable, "Arm-swing sprint", "VR Comfort",
+           "Follows climbing_enable. Push the left stick forward and pump both arms. Keep the grips and triggers open. "
+           "Left stick click still works; keep Sprint bound to that click."),
     S_BOOL("aim_hook_auto_observe", g_aimHookAutoObserve,
            "Aim hook: auto-install (observe only)", "Aim",
            "Installs the aim hook at startup with AimHookOverride forced OFF, "
@@ -1530,7 +1585,8 @@ const Setting kSettings[] = {
     S_BOOL("grapple_aim_from_gun", GrappleAimFromGun,
            "Grapple: with a gun out, aim the grapple down the gun's barrel", "Aim",
            "With a firearm in hand the grapple's ray comes from the muzzle along the barrel, so the gun's reticle is also where the "
-           "grapple goes. With melee or empty hands it keeps aiming along the controller. Needs grapple_hand_aim=1 and "
+           "grapple goes. With melee or empty hands it keeps aiming along the controller. Only with grapple_aim_hand = Right (the "
+           "left hand always aims its own). Needs grapple_hand_aim=1 and "
            "fire_aim_from_barrel=1. Read at startup. DEFAULT ON."),
     S_BOOL("grapple_reticle_3d", Grapple3dReticle,
            "Grapple: show its 'can grapple' icon in 3D at the target", "Aim",
@@ -1672,6 +1728,69 @@ const Setting kSettings[] = {
     S_BOOL_LOCKED("comfort_camera_shake_yaw_off", dlvr::CameraShakeYawOff, "Steady view when firing", "VR Comfort",
            "ON: the game's own camera shake (each shot, melee hits, damage, vehicles) no longer turns your view. "
            "OFF: the game's shake reaches the view as before."),
+    S_BOOL("climbing_enable", dlvr::ClimbingEnable, "Physical climbing", "VR Comfort",
+           "Grip a nearby ledge or window bar with an empty hand, then pull down to lift yourself. Release to let go. "
+           "Pull toward your hips to mantle. To mount a pipe, pole or ladder, reach for it when the game offers Use "
+           "and squeeze grip. Alternate grips and pull down to climb. Grip a zipline's cable to ride it - the game's own zipline "
+           "jump is off while this is on. To sprint, push the left stick forward and pump both arms with the grips and triggers "
+           "open (left stick click still works; keep Sprint bound to that click). Off restores the game's traversal controls. "
+           "Single-player only."),
+    // trace 20261202_1145: read by the BOOTSTRAP (skillpatch.cpp) as text at launch; absent = OFF, the same as this default
+    // (trace 20261206_2200, Jay: "Ship off").
+    S_BOOL("skill_unlock", dlvr::SkillUnlock, "Free freerunning skills + grappling hook", "VR Comfort",
+           "Freerunning Proficiency, Freerunning Mastery, Wall Run, Ultimate Freerunner and the grappling hook can be taken in the "
+           "skill menu at any rank, for no skill point. Take them in the menu as usual (Wall Run and Ultimate Freerunner still need "
+           "Freerunning Mastery first). Off: the game's own rank requirements and costs. Takes effect at the next launch."),
+    // THE CHEATS TAB (plan 2026-12-04-cheats-tab; trace 20261205_1117): cheat_ keys, drawn on the Cheats tab by overlay.cpp
+    // TabForSetting (group "VR Comfort" keeps their text in BETA lean). Tier C - every default OFF / 1x, Jay to confirm.
+    S_INT("cheat_kick_mult", dlvr::CheatKickMult, 0, 3, "Kick / shoulder charge", "VR Comfort",
+          "How hard a kick or a shoulder charge throws a zombie: 1x is the game's own force. Single-player only."),
+    // trace 20261205_1145 (Phase B rows B1-B11): cheats.cpp CheatsTick applies each, restores on off / co-op.
+    S_BOOL("cheat_god_mode", dlvr::CheatGodMode, "God mode", "VR Comfort",
+           "Health refills every frame. A single hit bigger than full health (a long fall, a grab kill) can still kill. "
+           "Single-player only."),
+    S_BOOL("cheat_unlimited_ammo", dlvr::CheatUnlimitedAmmo, "Unlimited ammo", "VR Comfort",
+           "The game's own unlimited-ammo mode: ammo is not used up. Single-player only."),
+    S_BOOL("cheat_infinite_durability", dlvr::CheatInfiniteDurability, "Infinite durability", "VR Comfort",
+           "Weapons wear a million times slower, so they practically never break. The durability shown on a weapon reads very "
+           "high while this is on. Single-player only."),
+    S_BOOL("cheat_unlimited_fuel", dlvr::CheatUnlimitedFuel, "Unlimited fuel", "VR Comfort",
+           "The buggy never runs out of fuel. Single-player only."),
+    S_BOOL("cheat_unlimited_lockpicks", dlvr::CheatUnlimitedLockpicks, "Unlimited lockpicks", "VR Comfort",
+           "A lockpick that breaks is not used up. You still need at least one lockpick to start picking a lock. "
+           "Single-player only."),
+    S_BOOL("cheat_invisible", dlvr::CheatInvisible, "Invisible to enemies", "VR Comfort",
+           "Enemies that check whether they can see you are told they cannot. Single-player only."),
+    S_BOOL("cheat_grapple_range", dlvr::CheatGrappleRange, "Infinite grapple range", "VR Comfort",
+           "The grappling hook reaches up to 1000 m. Single-player only."),
+    S_BOOL("cheat_grapple_no_cooldown", dlvr::CheatGrappleNoCooldown, "No grapple cooldown", "VR Comfort",
+           "The grappling hook never runs out of rope energy, so it can be thrown again at once. Single-player only."),
+    S_BOOL("cheat_low_gravity", dlvr::CheatLowGravity, "Low gravity", "VR Comfort",
+           "Gravity at one sixth for you and the zombies. Climbing still holds you as normal. Single-player only."),
+    // plan 2026-12-06-fast-travel Task 5 (trace docs/traces/20261206_1704_fast_travel.md; Jay 2026-12-06: fast travel between unlocked safe
+    // zones, left X, single player). On the Cheats tab since 2026-12-06 (Jay: "I'd also like Fast travel itself to be a toggle in cheats";
+    // overlay.cpp TabForSetting, trace 20261206_1854) - a cheat, so it ships OFF. Key unchanged (not cheat_: Jay's disk line stays valid).
+    S_BOOL("fast_travel", dlvr::FastTravel, "Fast travel", "VR Comfort",
+           "ON: on the map, point at a safe zone you have secured and hold X on the left controller - the screen fades and you "
+           "arrive at that safe zone. Single player only. OFF: the map is as in the base game."),
+    // trace 20261202_1215 (the leoamaro01 fork's port items 1 + 2, Jay: "#1/#2 are the first things I'd like you to port";
+    // hide_game_crosshair "Ship ON"). grappleaim.cpp.
+    S_BOOL("hide_game_crosshair", dlvr::HideGameCrosshair, "Hide the game's centre crosshair", "VR Comfort",
+           "ON: the game's own crosshair (the dot in the middle of your view, and the weapon brackets around it) is kept off the "
+           "screen. The VR aim markers stay: the 3D gun and bow reticles, the grapple's icon, and - if grapple_crosshair_marker is "
+           "on - the dot that follows where your hand aims the grapple. Takes effect at once while fire_reticle_3d or "
+           "grapple_crosshair_marker is on (fire_reticle_3d is on by default); otherwise after a restart."),
+    S_ENUM("grapple_aim_hand", dlvr::GrappleAimHand, "Grapple aiming hand", "VR Comfort",
+           "The hand that aims the grappling hook: its icon and where the hook flies. Left: the left hand always aims it, weapon out "
+           "or not. Right: with a gun or bow out, the weapon aims it (grapple_aim_from_gun). Changes take effect at once.", kLeftRight),
+    // trace 20261202_1330 (the leoamaro01 fork's items 3 + 4, Jay's decisions 2026-12-02; "We'll make it a switch for now"; default:
+    // "Don't ask till we've tested it" -> RUN GR3 GOOD -> "Ship ON": compiled ON, trace 20261202_1450). grapplerope.cpp.
+    S_BOOL("grapple_rope_swing", dlvr::GrappleRopeSwing, "Grappling hook: swing on the rope", "VR Comfort",
+           "ON: hold LT to throw the hook and keep holding it to stay on the rope - you swing on it with your speed and gravity, "
+           "instead of being pulled straight to the hook. Hold RT to pull yourself in (RT does not attack while on the rope). "
+           "Release LT to let go and keep your momentum. A press with nothing to hook waits up to half a second for your aim to find "
+           "a spot. Hooking an enemy still pulls you to it. Single-player only: with a co-op partner the hook is the game's. OFF: "
+           "the game's grappling hook. Changes take effect at once."),
     S_BOOL("roomscale_enable", dlvr::RoomscaleEnable, "Roomscale", "VR Comfort",
            "Your real steps move your character. Off: only the stick moves you. On foot only - ladders, ziplines, vehicles, "
            "cutscenes and menus leave your character where it is."),
@@ -1703,6 +1822,10 @@ const Setting kSettings[] = {
     S_BOOL("rig_cutscene_standdown", RigCutsceneStanddown, "Cutscene arms from the game", "VR Comfort",
            "In cutscenes and conversations, your arms, hands and fingers play the scene's own animation instead of following your "
            "controllers. Your view still follows your head. Off: you keep hand control in scenes. Live."),
+    // Jay 2026-12-06: "Make it a toggle, some people might get motion sick from not controlling their arms." (trace 20261206_2106)
+    S_BOOL("rig_finisher_standdown", RigFinisherStanddown, "Finisher arms from the game", "VR Comfort",
+           "During a Takedown, a Stun Kill or a Drop Attack, your arms, hands and fingers play the game's own animation instead of "
+           "following your controllers. Your view still follows your head. Off: you keep hand control during them. Live."),
     // Desktop mirror (deskmirror.cpp; Jay 2026-11-14: "Add a toggle for the mirror in VR Comfort"; trace 20261114_1110). Live: read
     // every submit. Was group "Timing" (hidden tab in BETA, its text stripped).
     S_BOOL("mirror", g_mirror, "Desktop mirror", "VR Comfort",
@@ -2097,24 +2220,26 @@ const Setting kSettings[] = {
            "With \"Throw grenades by hand\" on. Throwing stars, throwing knives and throwing axes fly the way you "
            "throw them, like grenades: in your hand's direction, harder and further the faster your arm moves; letting go "
            "with a still hand drops the item. Off = the game's own throw at its own speed. HEADSET only. On by default."),
-    S_BOOL("loot_by_hand", dlvr::LootByHand, "Loot by hand (grip and hold on a body)", "Controller Bindings",
-           "spec 2026-10-23-loot-by-hand-design. Put a hand on a dead body's torso, squeeze the grip and hold the hand still: "
-           "the game's own search runs on THAT body and the loot goes into your inventory, exactly like holding X. Opening the "
-           "grip early cancels. While a hand loots, that grip does not tackle / camouflage. X looting is unchanged. HEADSET "
-           "only. DEFAULT ON."),
+    // group "VR Comfort" since 2026-12-04 (Jay: "Lid by hand/Loot by hand"; trace 20261204_1405) - row NOT moved: the tab draws by
+    // group in table order. BETA keeps this text, so it carries no references (beta_textscan).
+    S_BOOL("loot_by_hand", dlvr::LootByHand, "Loot by hand (grip and hold on a body)", "VR Comfort",
+           "Squeeze a grip with your hand held still on a dead body's torso, or on a bag, bin or other searchable container, and "
+           "the game searches it, as if you held X. Off: X searches as normal, and grabbing bodies still works - a grip on a "
+           "body's torso then drags it. HEADSET only."),
     S_FLOAT("loot_reach_m", dlvr::LootReachM, 0.05f, 0.6f, "Loot reach (m)", "Controller Bindings",
             "How close the hand must be to the body for the grip to loot."),
     S_FLOAT("loot_still_speed", dlvr::LootStillSpeed, 0.05f, 2.0f, "Loot: hand still below (m/s)", "Controller Bindings",
             "The hand counts as still below this speed. Moving faster before the search starts cancels that grip."),
     S_FLOAT("loot_settle_s", dlvr::LootSettleS, 0.0f, 1.5f, "Loot: settle time (s)", "Controller Bindings",
             "How long the hand must stay still on the body before the search starts."),
-    S_BOOL("lid_by_hand", dlvr::LidByHand, "Open chests and trunks by hand", "Controller Bindings",
-           "spec 2026-11-18-hand-open-lids-design. Needs \"Loot by hand\" on. Wooden chests, car trunks and lidded baskets: squeeze "
-           "a grip with your hand on the lid and swing it open - your view and position are never moved (no walk-up, no kneel). "
-           "Past the open point the game opens it and the lid finishes swinging; grab it again to close it (visual only). Grip an "
-           "item inside to hold it; let go over your shoulder to put it in your inventory, anywhere else to put it back. Gas "
-           "canisters, crates and bricks: hold a grip to carry one, let go to throw it. X does nothing on these containers and "
-           "objects while this is on. HEADSET only."),
+    // group "VR Comfort" since 2026-12-04; takes effect at the next launch (Jay: "Option 1, restart for lids") - the row is the
+    // MENU copy (dlvr::LidByHandMenu), LoadLayerConfig sets dlvr::LidByHand from it once. Trace 20261204_1405.
+    S_BOOL_R("lid_by_hand", dlvr::LidByHandMenu, "Open chests and trunks by hand", "VR Comfort",
+           "Wooden chests, car trunks and lidded baskets: squeeze a grip with your hand on the lid and swing it open - your view "
+           "and position are never moved. Past the open point the game opens it and the lid finishes swinging; grab it again to "
+           "close it. Grip an item inside to hold it; let go over your shoulder to put it in your inventory, anywhere else to put "
+           "it back. Gas canisters, crates and bricks: hold a grip to carry one, let go to throw it. Safe-zone fuse panels: take "
+           "the fuses by hand. Off: X opens and takes these as normal. Takes effect the next time the game starts. HEADSET only."),
     S_FLOAT("lid_open_frac", dlvr::LidOpenFrac, 0.1f, 0.9f, "Lid: open point (fraction)", "Controller Bindings",
             "How far the lid must be swung, as a share of its full opening, before the game opens the container."),
     // group "VR Comfort" = BETA keeps the text; the HUD tab draws these three (overlay.cpp TabForSetting / DrawHudTab, trace 20261123_1730)
@@ -2132,9 +2257,9 @@ const Setting kSettings[] = {
             "trace 20261123_1830. How dark the backing behind the in-world prompt is: 1.0 = as the game darkens behind its own prompt, "
             "0 = none. Takes effect at once."),
     S_BOOL("body_grab", dlvr::BodyGrab, "Grab bodies by hand", "Controller Bindings",
-           "Needs \"Loot by hand\" on. Squeeze a grip with your hand on a dead body away from its torso - an arm, a leg, the "
+           "Squeeze a grip with your hand on a dead body away from its torso - an arm, a leg, the "
            "head - and that part follows your hand while the rest drags behind. On the torso, a still hand loots as before; "
-           "move it and you drag instead. Let go and the body keeps its swing: drag fast and let go to fling it. Both hands can "
+           "move it and you drag instead (with \"Loot by hand\" off the torso drags too). Let go and the body keeps its swing: drag fast and let go to fling it. Both hands can "
            "hold a body. While a hand holds a body its weapon is hidden and cannot attack. HEADSET only. DEFAULT ON."),
     S_FLOAT("body_grab_reach_m", dlvr::BodyGrabReachM, 0.05f, 0.6f, "Grab reach (m)", "Controller Bindings",
             "How close the hand must be to a body, away from its torso, for the grip to grab it."),
@@ -6975,6 +7100,12 @@ void LoadLayerConfig()
         LOG("config: %s not found - writing one with the built-in defaults", path);
     }
 
+    // lid_by_hand takes effect at the next launch (Jay 2026-12-04: "Option 1, restart for lids"; trace 20261204_1405): the row is the
+    // menu copy, the feature's own variable is set from it HERE, once (this function is once-guarded above) and never again.
+    dlvr::LidByHand = dlvr::LidByHandMenu;
+    // [PROBE: LIDHAND] gate=always  site=FLAT  log-only=yes
+    LOG("[LIDHAND] lid_by_hand for this session = %d (from the settings file; a menu change applies at the next launch)",
+        dlvr::LidByHand ? 1 : 0);
 
     // ONE-SHOT ENABLE (2026-10-05, Jay: "Turn the fix on, repackage it"): an install that ran build 848769b4 saved
     // submit_drawn_image=0 into its ovr2xr.txt, and a saved value beats the compiled default. If the package's marker
@@ -7353,6 +7484,16 @@ bool QueryViewConfigs(Session* s)
 // Creates the XrSession. Deferred until we are handed a D3D11 device, because
 // OpenXR requires the graphics binding up front and LibOVR does not give us one
 // until the first swapchain.
+// [PROBE: TRACKING] gate=climbing_enable,vr_arm_swing_sprint  site=HEADSET  log-only=yes
+static void ResetInteractionOrigin(Session* s, const char* reason)
+{
+    s->interactionOriginEpoch = dlvr::ControllersNewTrackingOrigin();
+    dlvr::ClimbCancel("layer: tracking origin reset (recentre / space recreated)");   // trace 20261128_1350 T4
+    if (dlvr::ClimbingEnable || g_vrArmSwingSprint) {
+        LOG("[TRACKING] physical origin epoch=%llu: %s", s->interactionOriginEpoch, reason);
+    }
+}
+
 bool EnsureSession(Session* s, ID3D11Device* device)
 {
     if (s->session != XR_NULL_HANDLE) {
@@ -7426,6 +7567,7 @@ bool EnsureSession(Session* s, ID3D11Device* device)
     // Not fatal if this fails - the game still gets a head pose either way,
     // it just means aim redirection has nothing to read from yet.
     ControllersInit(s->instance, s->session, s->appSpace);
+    ResetInteractionOrigin(s, "session created");
     // The body-tracked elbow: the system's support + the entry points (the tracker is created on the first frame with the setting on).
     BodyTrackInit(s->instance, s->systemId, s->session);
 
@@ -7442,6 +7584,9 @@ void PollEvents(Session* s)
         switch (ev.type) {
             case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
                 auto* e = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
+                if (s->state == XR_SESSION_STATE_FOCUSED && e->state != XR_SESSION_STATE_FOCUSED) {
+                    ResetInteractionOrigin(s, "session focus lost");
+                }
                 s->state = e->state;
                 LOG("session state -> %d", static_cast<int>(e->state));
                 {
@@ -7484,6 +7629,10 @@ void PollEvents(Session* s)
                 ::dlvr::uipanel::HudRecentreRuntime(e->changeTime, static_cast<int>(e->referenceSpaceType));
                 // D-253: with body-follows-head on, absorb the recentre's YAW (applied in BeginFrameIfNeeded); off = the snap.
                 const bool typeMatches = e->referenceSpaceType == s->appSpaceType;
+                if (typeMatches) {
+                    s->interactionOriginPendingTime = e->changeTime > 0 ? e->changeTime : s->frameState.predictedDisplayTime;
+                    ResetInteractionOrigin(s, "runtime origin change pending");
+                }
                 if (ComfortBodyFollowsHead && HeadYawDecoupleActive()) {
                     ::dlvr::recentre::Queue(s->absorb, typeMatches, static_cast<long long>(e->changeTime),
                                             e->poseValid != XR_FALSE,
@@ -7530,12 +7679,19 @@ void LocateViews(Session* s)
 {
     if (!s || s->session == XR_NULL_HANDLE || !s->running ||
         !s->frameState.predictedDisplayTime) {
+        dlvr::ControllersInvalidateTrackingFrame();
+        dlvr::ClimbCancel("layer: session not running / no frame");   // trace 20261128_1350 T4
         return;
+    }
+    if (s->interactionOriginPendingTime && s->frameState.predictedDisplayTime >= s->interactionOriginPendingTime) {
+        s->interactionOriginPendingTime = 0;
+        ResetInteractionOrigin(s, "runtime origin change reached");
     }
     // Same predicted display time and space as the views below, so a
     // controller pose used to redirect aim this frame is predicted for the
     // same instant as the frame actually being built from it.
-    ControllersLocate(s->frameState.predictedDisplayTime, s->appSpace);
+    dlvr::ControllerGripSample interactionGrips[2]{};
+    ControllersLocate(s->frameState.predictedDisplayTime, s->appSpace, interactionGrips);
     // [LOADBEARING: rig_elbow_body_tracking] the body is located here, same time + space as the controllers (bodytrack.cpp; once
     // per display time, setting off = one bool test).
     BodyTrackLocate(s->frameState.predictedDisplayTime, s->appSpace);
@@ -7549,6 +7705,11 @@ void LocateViews(Session* s)
     uint32_t count = 0;
     XrView views[2]{};
     views[0].type = views[1].type = XR_TYPE_VIEW;
+    XrPosef appBase = XrIdentity();
+    appBase.position = s->appBasePos;
+    float baseQ[4];
+    dlvr::recentre::QuatFromYawDeg(s->appBaseYawDeg, baseQ);
+    appBase.orientation = XrQuaternionf{baseQ[0], baseQ[1], baseQ[2], baseQ[3]};
     if (XR_SUCCEEDED(xrLocateViews_(s->session, &li, &vs, 2, &count, views)) && count >= 2) {
         // [LOADBEARING: CANTED-VIEWS] the game renders BOTH eyes at ONE orientation (SDK 1.10 HmdToEyeOffset is a translation,
         //      ovr2xr.cpp:24-27). On a runtime whose two views are turned against each other (canted displays - a Pimax), the
@@ -7681,6 +7842,10 @@ void LocateViews(Session* s)
         s->headPose.position.x = (s->views[0].pose.position.x + s->views[1].pose.position.x) * 0.5f;
         s->headPose.position.y = (s->views[0].pose.position.y + s->views[1].pose.position.y) * 0.5f;
         s->headPose.position.z = (s->views[0].pose.position.z + s->views[1].pose.position.z) * 0.5f;
+        dlvr::ControllersPublishTrackingFrame(s->headPose, vs.viewStateFlags, interactionGrips,
+            s->frameState.predictedDisplayTime, s->appSpace, appBase,
+            s->appBaseYawDeg * (3.14159265358979f / 180.0f), s->interactionOriginEpoch,
+            s->state == XR_SESSION_STATE_FOCUSED && s->posesValid && !s->interactionOriginPendingTime);
         // D-253 v3: one sample per frame for the recentre look-back (a re-locate of the same display time replaces it).
         // COST: one atan2 + a 20-byte copy per locate.
         if (oriOk && posOk) {
@@ -7721,6 +7886,12 @@ void LocateViews(Session* s)
 
         // Now that the real numbers are known, persist them for next launch.
         SaveHmdCache(s);
+    } else {
+        // Stamp failed observations too: a same-time retry must not refresh a missed frame's age.
+        dlvr::ControllersPublishTrackingFrame(s->headPose, 0, interactionGrips,
+            s->frameState.predictedDisplayTime, s->appSpace, appBase,
+            s->appBaseYawDeg * (3.14159265358979f / 180.0f), s->interactionOriginEpoch, false);
+        dlvr::ClimbCancel("layer: view locate failed / head not tracked");   // trace 20261128_1350 T4
     }
 }
 
@@ -7829,6 +8000,7 @@ static bool ShiftAppSpaceTo(Session* s, const XrVector3f& newBasePos, XrResult* 
     s->appBasePos = newBasePos;
     if (clearHeadRing) {
         ::dlvr::recentre::HeadClear(s->headRing);   // its samples are in the old appSpace
+        ResetInteractionOrigin(s, "explicit head centre");
     }
     return true;
 }
@@ -7921,6 +8093,7 @@ static void ApplyCentre(Session* s)
 // the head is off the body one create + destroy (ShiftAppSpaceTo, cheap on VDXR - S1).
 static void ApplyBleed(Session* s)
 {
+    if (dlvr::ClimbActive()) { return; }
     const long long now = static_cast<long long>(s->frameState.predictedDisplayTime);
     if (!s->bleedSaid) {
         s->bleedSaid = true;
@@ -8012,6 +8185,13 @@ static void ApplyRoomscale(Session* s)
     };
     static Win w;
     const long long now = static_cast<long long>(s->frameState.predictedDisplayTime);
+    if (dlvr::ClimbActive()) {
+        dlvr::RoomscaleSetCommand(0.0f, 0.0f);
+        float discardedX = 0.0f, discardedZ = 0.0f;
+        dlvr::RoomscaleTakeMoved(&discardedX, &discardedZ);
+        w.cmdLive = false;
+        return;
+    }
     if (!::dlvr::RoomscaleEnable) {
         if (w.cmdLive) { ::dlvr::RoomscaleSetCommand(0.0f, 0.0f); w.cmdLive = false; }
         return;
@@ -8891,6 +9071,7 @@ OVR_PUBLIC_FUNCTION(void) ovr_Destroy(ovrSession session)
     if (!s) {
         return;
     }
+    ResetInteractionOrigin(s, "session destroyed");
     ::dlvr::deskmirror::Shutdown();   // its views hold the eye images and the mirror: dropped before both are released below
     for (auto* c : s->chains) {
         if (c->handle) {
@@ -9598,6 +9779,7 @@ OVR_PUBLIC_FUNCTION(ovrResult) ovr_RecenterTrackingOrigin(ovrSession session)
             s->appSpaceType = sp.referenceSpaceType;
             s->appBaseYawDeg = newBase;
             s->appBasePos = p.position;
+            ResetInteractionOrigin(s, "game requested recentre");
             ::dlvr::recentre::HeadClear(s->headRing);   // D-253 v3: its samples are in the old appSpace
             ::dlvr::HolsterBodyReset();                 // holster body-lock: appSpace turned - facing + latches start again
             LOG("recentered (base yaw %+.2f deg)", newBase);
@@ -10552,6 +10734,7 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
     XrCompositionLayerQuad ringQuad[3] = { { XR_TYPE_COMPOSITION_LAYER_QUAD }, { XR_TYPE_COMPOSITION_LAYER_QUAD },
                                            { XR_TYPE_COMPOSITION_LAYER_QUAD } };   // the holster rings (plan 2026-11-20 Task 5)
     XrCompositionLayerQuad titleQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };     // the mod menu's title above its panel (BETA)
+    XrCompositionLayerQuad wheelQuad[4] = {};   // the wheels' badges + pointer beam + dot (traces 20261202_1545 / _1640)
     XrCompositionLayerQuad calibQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };     // the calibration screen (build A)
     XrCompositionLayerQuad calibFloor{ XR_TYPE_COMPOSITION_LAYER_QUAD };    // its floor under the void (build B)
     XrCompositionLayerQuad calibBox[5] = {};                                // the void's 4 walls + ceiling (Jay 2026-10-16)
@@ -11414,6 +11597,25 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
             }
         }
     }
+    // THE SELECTION WHEELS' EXTRAS (traces docs/traces/20261202_1545_fists_badge.md + 20261202_1640_wheel_pointer_drop.md): the weapon
+    // wheel's fists + drop badges and every shown wheel's pointer beam + dot - after the HUD panel's quads (so they draw over the panel's
+    // transparent area) and the rings, same budget rule (kLayerCap - 1 keeps the panel's slot), none while the loading quads are up.
+    // COST no wheel: a few volatile reads inside the call.
+    if (loadQuads == 0) {
+        const int room = static_cast<int>(kLayerCap - 1) - static_cast<int>(submitted);
+        if (room > 0) {
+            const int nx = OverlayRenderWheelExtras(s->appSpace, wheelQuad, room < 4 ? room : 4);
+            for (int wq = 0; wq < nx; ++wq) { layers[submitted++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&wheelQuad[wq]); }
+        } else if (::dlvr::FistSwapBadges(nullptr) || ::dlvr::HolsterWheelPointerHand() >= 0) {
+            static bool saidWheelCap = false;
+            if (!saidWheelCap) {
+                saidWheelCap = true;
+                // [PROBE: WHEELPTR] gate=none(shipped-on)  site=HEADSET  log-only=yes
+                LOG("overlay: [WHEELPTR] badges / pointer NOT submitted - the layer list is full (%u of %d layers); logged once", submitted,
+                    kLayerCap);
+            }
+        }
+    }
     // MENU TITLE (Jay 2026-11-11: above the panel, top left, outside it): its own quad beside the panel's, same budget rule as the
     // sphere (kLayerCap - 1 keeps the panel's slot). No ImGui frame (own draw list), so before OverlayRender is safe. Worst case
     // with it: one more than the sphere's 7 of 12. COST menu closed: two bool tests inside the call.
@@ -11479,6 +11681,48 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
     if (submitted < kLayerCap && ::dlvr::CalibScreenActive() &&
         ::dlvr::CalibScreenRender(s->viewSpace, s->appSpace, s->frameState.predictedDisplayTime, &calibQuad)) {
         layers[submitted++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&calibQuad);
+    }
+
+    // U-68 WINE LAYER SLOTS (a tester's patch, dlvr-linux-fixes-20261117; Jay 2026-12-01 "Yes"; trace
+    // docs/traces/20261201_1700_wine_layer_slots.md). Proton 11's wineopenxr (openxr_thunks.c,
+    // convert_XrCompositionLayerBaseHeader_pointer_array_win64_to_host) sizes EVERY converted layer slot by layer 0's type, so in a
+    // projection-first frame (48 B slots) each quad after it (112 B) is overwritten by the next one -> xrEndFrame -39 / -25 and every
+    // HUD / menu panel frame is dropped (black in play). Under Wine only, a 0.1 mm copy of the first quad goes in FRONT: every slot is
+    // then 112 B. It is drawn first (under the opaque projection) and is too small to see; every real layer keeps its order. Fixed
+    // upstream in Proton bleeding-edge deacfbe4 (PR #10377) - there it costs one invisible layer. Windows: no wine_get_version, the
+    // block is one bool test. The tester's patch fired on 2+ quads; this also covers ONE quad (it overruns its 48 B slot otherwise).
+    // [LOADBEARING: WINE-LAYER-SLOTS] removing it blacks out every in-play frame on Proton 11 (testers 11-02 SteamVR, 12-01 WiVRn).
+    XrCompositionLayerQuad wineLead{ XR_TYPE_COMPOSITION_LAYER_QUAD };
+    {
+        static const bool underWine = [] {
+            const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+            return ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr;
+        }();
+        static bool loggedFirst = false;
+        if (!loggedFirst) {
+            loggedFirst = true;
+            LOG("[WINESLOTS] FIRST (logged unconditionally): %s", underWine
+                ? "Wine - a projection-first frame with quads gets a 0.1 mm lead quad (Proton 11 layer slots)"
+                : "not Wine - the lead quad is never added");
+        }
+        if (underWine && submitted >= 2 && layers[0]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION &&
+            layers[1]->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
+            if (submitted < static_cast<uint32_t>(kLayerCap)) {
+                wineLead = *reinterpret_cast<const XrCompositionLayerQuad*>(layers[1]);
+                wineLead.next = nullptr;
+                wineLead.size = { 0.0001f, 0.0001f };
+                for (uint32_t i = submitted; i > 0; --i) {
+                    layers[i] = layers[i - 1];
+                }
+                layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&wineLead);
+                ++submitted;
+                LOG_FIRST(1, "[WINESLOTS] lead quad ADDED (first time): %u layers -> %u (projection + %u quad(s) behind the lead)",
+                          submitted - 1, submitted, submitted - 2);
+            } else {
+                LOG_FIRST(1, "[WINESLOTS] lead quad NOT added - the layer list is full (%u of %d); this frame's quads may be mangled",
+                          submitted, kLayerCap);
+            }
+        }
     }
 
     XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO };
@@ -12562,9 +12806,279 @@ static float CoopTpProgress(int* why, uintptr_t* player)
     return v;
 }
 
+// CHALLENGE PROMPT OFFER (trace docs/traces/20261205_1542_challenge_prompt_menu_latch.md; ENGINE_ARCHITECTURE "THE CHALLENGE PROMPTS";
+// Jay 2026-12-05: "I'd like it to be handled the same way" -> "Yes"). The HUD's "hold to start a challenge" prompt (HudChallengeAvailable,
+// single player and co-op) is ON OFFER while its component is ACTIVE and its hold fill (comp+184) reads [0, 1]. Read ONLY when the
+// menu-button machine asks AND the teleport is not on offer (the 500 ms hold decision), or during a CHALLENGE latch - never on an idle
+// poll. COST when read: buildrva's cached build test + uipin::ChallengeAvailableRead (~6 guarded reads cached; a <= 137-slot class scan at
+// most every 500 ms while the component is not found). *why: 0 read (see *active), 1 not found / no HUD manager / fault, 10 the gamedll
+// build is not STEAM / EGL (BETA only - the layout was checked on those two), 13 the gamedll is not loaded. Returns the fill (-1 unread).
+static float ChallengeOffer(int* why, int* active, int* id)
+{
+    *active = 0;
+    *id = -1;
+#if __has_include("../common/buildrva.h")
+    const ::dlvr::buildrva::Build b = ::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll);
+    if (b != ::dlvr::buildrva::kSteam && b != ::dlvr::buildrva::kEgl) {
+        *why = b == ::dlvr::buildrva::kNotLoaded ? 13 : 10;
+        return -1.0f;
+    }
+#endif
+    float fill = -1.0f;
+    const int r = ::dlvr::uipin::ChallengeAvailableRead(&fill, id);
+    if (r < 0) {
+        *why = 1;
+        return -1.0f;
+    }
+    *why = 0;
+    *active = r;
+    return fill;
+}
+
+// CHALLENGE INVENTORY BLOCK (trace docs/traces/20261205_1710_challenge_inventory_block.md; RUN CHL2, Jay: "It was the inventory and I
+// closed it" -> "Yes, build the inventory block"; replaces the option-1 grace block, D-428). The touchpad also carries the game's
+// inventory action (_ACTION_INVENTORY, id 70, EInputTarget_Module), which opens on the RELEASE and which no HUD blocker covers (OUR
+// BlockActionsOnButton +1110EB0 blocks input target 1 = Player only). So when a CHALLENGE latch is TAKEN, every input action with id 70
+// is blocked with the game's own InputAction::Block (OUR gamedll +1192A70: rcx = action, dl = block - a counter at +0x38 and the value at
+// +0x1C, no target notified; Epic +11920B0 via buildrva), found in the InputManager's flat action array ([GameDI + 0xC8] + 0x58, count
+// dword + 0x60 - the list the game's own wheel code +56D670 / +56E0E0 walks to block). The latch's press and release then change nothing
+// the inventory sees. menutap::InvUnblockDelayMs after the latch ends the same actions are unblocked (only those still in the same
+// manager's array); a safety cap lifts it kInvSafetyMs after it was placed whatever else happened. Pad-poll thread only (the engine's
+// pad-delivery thread - physcrouch.cpp's note; no second thread touches the InputManager).
+namespace {
+constexpr int       kInvActionId   = 70;          // _ACTION_INVENTORY (ida/r3a_ids_gamedll_out.txt:60)
+constexpr uintptr_t kInvBlockRva   = 0x1192A70;   // InputAction::Block (ida/chl10_block_out.txt)
+constexpr uintptr_t kInvGameDiRva  = 0x1C16348;   // GameDI; the InputManager at +0xC8 (ida/chl11_r10_out.txt)
+constexpr uintptr_t kInvArrOff     = 0x58;        // InputManager: InputAction* array
+constexpr uintptr_t kInvCountOff   = 0x60;        // InputManager: its count (dword)
+constexpr uintptr_t kInvMgrBackOff = 0x40;        // InputAction: its InputManager (the game's Block reads it there)
+constexpr unsigned  kInvMaxActions = 8192;        // a scan cap - the game holds a few hundred
+// The bindings of one action across every loaded layout / preset: RUN CHL3 read 2713 actions and filled a cap of 16 with BACK alone
+// (button 0x0F06) - the TOUCHPAD binding (0x0F0E) was never reached and its release opened the inventory. A hit of this cap is logged.
+constexpr unsigned  kInvMaxHeld    = 512;
+constexpr ULONGLONG kInvSafetyMs   = 5000;        // latch cap 3 s + kGraceMs + margin
+// The first 24 bytes of +1192A70 (Steam == Epic +11920B0, scratchpad prologue.py): movzx edx,dl / mov r8,rcx / lea r9d,[rdx*2-1] /
+// add r9d,[rcx+38h] / mov [rcx+38h],r9d / jns.
+constexpr unsigned char kInvBlockHead[24] = {0x0F, 0xB6, 0xD2, 0x4C, 0x8B, 0xC1, 0x44, 0x8D, 0x0C, 0x55, 0xFF, 0xFF,
+                                             0xFF, 0xFF, 0x44, 0x03, 0x49, 0x38, 0x44, 0x89, 0x49, 0x38, 0x79, 0x07};
+using InvBlockFn = void(__fastcall*)(void* action, unsigned char block);
+uintptr_t g_invHeld[kInvMaxHeld] = {};
+unsigned  g_invHeldN = 0;
+uintptr_t g_invMgr = 0;
+bool      g_invOn = false, g_invEndKnown = false;
+ULONGLONG g_invSinceMs = 0, g_invLiftAtMs = 0;
+}  // namespace
+
+static bool InvRead(uintptr_t addr, void* out, size_t n)
+{
+    __try {
+        memcpy(out, reinterpret_cast<const void*>(addr), n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static bool InvCall(uintptr_t fn, uintptr_t action, unsigned char block)
+{
+    __try {
+        reinterpret_cast<InvBlockFn>(fn)(reinterpret_cast<void*>(action), block);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The verified target and the current InputManager; 0 + *why on a refusal. The target is checked (24 bytes) on EVERY use.
+static uintptr_t InvTarget(uintptr_t* mgr, const char** why)
+{
+    *mgr = 0;
+#if __has_include("../common/buildrva.h")
+    const ::dlvr::buildrva::Build b = ::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll);
+    if (b != ::dlvr::buildrva::kSteam && b != ::dlvr::buildrva::kEgl) {
+        *why = b == ::dlvr::buildrva::kNotLoaded ? "the gamedll is not loaded" : "this gamedll build is not STEAM or EGL";
+        return 0;
+    }
+    const uintptr_t fnRva = ::dlvr::buildrva::Gd(kInvBlockRva);
+    const uintptr_t gdiRva = ::dlvr::buildrva::Gd(kInvGameDiRva);
+#else
+    const uintptr_t fnRva = kInvBlockRva;
+    const uintptr_t gdiRva = kInvGameDiRva;
+#endif
+    const uintptr_t gd = reinterpret_cast<uintptr_t>(GetModuleHandleA("gamedll_x64_rwdi.dll"));
+    if (!gd) {
+        *why = "the gamedll is not loaded";
+        return 0;
+    }
+    unsigned char head[sizeof(kInvBlockHead)] = {};
+    if (!InvRead(gd + fnRva, head, sizeof(head)) || memcmp(head, kInvBlockHead, sizeof(head)) != 0) {
+        *why = "the game's input-action block function is not this build's (its first bytes differ)";
+        return 0;
+    }
+    uintptr_t gdi = 0;
+    if (!InvRead(gd + gdiRva, &gdi, sizeof(gdi)) || !gdi || !InvRead(gdi + 0xC8, mgr, sizeof(*mgr)) || !*mgr) {
+        *why = "no InputManager at [GameDI + 0xC8]";
+        *mgr = 0;
+        return 0;
+    }
+    *why = nullptr;
+    return gd + fnRva;
+}
+
+// Every input action of the manager whose id is kInvActionId and whose manager back-pointer is the manager. *scanned = array size read
+// (-1 unreadable); *capHit = a further match was left out because `cap` was full. desc (optional) gets one "device/button/target xN"
+// entry per distinct binding (up to 12 distinct ones, then "+more").
+static unsigned InvCollect(uintptr_t mgr, uintptr_t* out, unsigned cap, int* scanned, bool* capHit, char* desc, size_t descCap)
+{
+    *scanned = -1;
+    *capHit = false;
+    if (desc && descCap) { desc[0] = 0; }
+    uintptr_t arr = 0;
+    unsigned count = 0;
+    if (!InvRead(mgr + kInvArrOff, &arr, sizeof(arr)) || !arr || !InvRead(mgr + kInvCountOff, &count, sizeof(count))) { return 0; }
+    if (count > kInvMaxActions) { count = kInvMaxActions; }
+    *scanned = static_cast<int>(count);
+    constexpr unsigned kKinds = 12;
+    int kDev[kKinds] = {}, kBtn[kKinds] = {}, kTgt[kKinds] = {};
+    unsigned kN[kKinds] = {}, kinds = 0;
+    bool moreKinds = false;
+    unsigned n = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        uintptr_t a = 0;
+        int id = -1;
+        uintptr_t back = 0;
+        if (!InvRead(arr + 8ull * i, &a, sizeof(a)) || !a) { continue; }
+        if (!InvRead(a, &id, sizeof(id)) || id != kInvActionId) { continue; }
+        if (!InvRead(a + kInvMgrBackOff, &back, sizeof(back)) || back != mgr) { continue; }
+        if (n >= cap) {
+            *capHit = true;
+            break;
+        }
+        out[n++] = a;
+        if (desc) {
+            int dev = -1, target = -1, button = -1;
+            InvRead(a + 4, &dev, sizeof(dev));
+            InvRead(a + 8, &target, sizeof(target));
+            InvRead(a + 12, &button, sizeof(button));
+            unsigned k = 0;
+            while (k < kinds && !(kDev[k] == dev && kBtn[k] == button && kTgt[k] == target)) { ++k; }
+            if (k < kinds) {
+                ++kN[k];
+            } else if (kinds < kKinds) {
+                kDev[kinds] = dev; kBtn[kinds] = button; kTgt[kinds] = target; kN[kinds] = 1; ++kinds;
+            } else {
+                moreKinds = true;
+            }
+        }
+    }
+    if (desc && descCap) {
+        size_t used = 0;
+        for (unsigned k = 0; k < kinds; ++k) {
+            const int w = _snprintf_s(desc + used, descCap - used, _TRUNCATE, "%s%d/0x%04X/%d x%u", k ? ", " : "", kDev[k], kBtn[k],
+                                      kTgt[k], kN[k]);
+            if (w <= 0) { break; }
+            used += static_cast<size_t>(w);
+        }
+        if (moreKinds && used + 8 < descCap) { _snprintf_s(desc + used, descCap - used, _TRUNCATE, ", +more"); }
+    }
+    return n;
+}
+
+// The poll a CHALLENGE latch is taken (menutap::InvBlockAtLatchStart) - before that poll's touchpad bit reaches the game.
+static void InventoryBlockStart(ULONGLONG now)
+{
+    if (g_invOn) {   // still held from a previous latch (inside its grace): keep it, re-arm the end
+        g_invEndKnown = false;
+        g_invSinceMs = now;
+        return;
+    }
+    uintptr_t mgr = 0;
+    const char* refuse = nullptr;
+    const uintptr_t fn = InvTarget(&mgr, &refuse);
+    if (!fn) {
+        // [PROBE: CHLATCH] gate=vr_menu_button  site=HEADSET  log-only=no
+        LOG("vr_menu_button (scepad): [CHLATCH] inventory block REFUSED - %s; the touchpad's release can open the inventory",
+            refuse ? refuse : "?");
+        return;
+    }
+    char desc[512];
+    int scanned = -1;
+    bool capHit = false;
+    const unsigned n = InvCollect(mgr, g_invHeld, kInvMaxHeld, &scanned, &capHit, desc, sizeof(desc));
+    if (n == 0) {
+        // [PROBE: CHLATCH] gate=vr_menu_button  site=HEADSET  log-only=no
+        LOG("vr_menu_button (scepad): [CHLATCH] inventory block REFUSED - no input action with id %d in the manager's array (%d read, "
+            "manager %p); the touchpad's release can open the inventory", kInvActionId, scanned, reinterpret_cast<void*>(mgr));
+        return;
+    }
+    unsigned ok = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        ok += InvCall(fn, g_invHeld[i], 1) ? 1u : 0u;
+    }
+    g_invHeldN = n;
+    g_invMgr = mgr;
+    g_invOn = true;
+    g_invEndKnown = false;
+    g_invSinceMs = now;
+    // [PROBE: CHLATCH] gate=vr_menu_button  site=HEADSET  log-only=no
+    LOG("vr_menu_button (scepad): [CHLATCH] inventory block ON - %u action(s) with id %d blocked (%u calls returned; device/button/target "
+        "x count: %s; %d actions read, manager %p)%s", n, kInvActionId, ok, desc, scanned, reinterpret_cast<void*>(mgr),
+        capHit ? " *** CAP REACHED - more bindings exist that are NOT blocked ***" : "");
+}
+
+// The poll a CHALLENGE latch ends: schedule the lift.
+static void InventoryBlockLatchEnded(ULONGLONG now, dlvr::menutap::EndWhy why)
+{
+    if (!g_invOn) { return; }
+    g_invEndKnown = true;
+    g_invLiftAtMs = now + dlvr::menutap::InvUnblockDelayMs(why);
+}
+
+// Every poll, outside the vr_menu_button gate: lift the block when due (or at the safety cap). Idle = one bool test.
+static void InventoryBlockTick(ULONGLONG now)
+{
+    if (!g_invOn) { return; }
+    const bool safety = now - g_invSinceMs >= kInvSafetyMs;
+    if (!safety && (!g_invEndKnown || now < g_invLiftAtMs)) { return; }
+    uintptr_t mgr = 0;
+    const char* refuse = nullptr;
+    const uintptr_t fn = InvTarget(&mgr, &refuse);
+    g_invOn = false;
+    if (!fn || mgr != g_invMgr) {
+        // A level change (or no callable target): the held actions went with the old manager - a -1 elsewhere would lift someone
+        // else's block, so nothing is called.
+        // [PROBE: CHLATCH] gate=vr_menu_button  site=HEADSET  log-only=no
+        LOG("vr_menu_button (scepad): [CHLATCH] inventory block DROPPED without the unblock calls - %s (manager then %p, now %p)",
+            fn ? "the InputManager changed" : (refuse ? refuse : "?"), reinterpret_cast<void*>(g_invMgr), reinterpret_cast<void*>(mgr));
+        g_invHeldN = 0;
+        return;
+    }
+    static uintptr_t cur[kInvMaxHeld];   // pad-poll thread only; 4 KB off the stack
+    int scanned = -1;
+    bool capHit = false;
+    const unsigned nc = InvCollect(mgr, cur, kInvMaxHeld, &scanned, &capHit, nullptr, 0);
+    unsigned lifted = 0, gone = 0;
+    for (unsigned i = 0; i < g_invHeldN; ++i) {
+        bool present = false;
+        for (unsigned j = 0; j < nc; ++j) {
+            if (cur[j] == g_invHeld[i]) { present = true; break; }
+        }
+        if (present && InvCall(fn, g_invHeld[i], 0)) { ++lifted; } else { ++gone; }
+    }
+    // [PROBE: CHLATCH] gate=vr_menu_button  site=HEADSET  log-only=no
+    LOG("vr_menu_button (scepad): [CHLATCH] inventory block OFF after %llu ms (%s) - %u lifted, %u no longer in the array", now - g_invSinceMs,
+        safety ? "the SAFETY cap" : "the latch ended + grace", lifted, gone);
+    g_invHeldN = 0;
+}
+
 static bool SnapTurnFilter(unsigned char* p, float rx)
 {
     static dlvr::snapturn::Edge s_edge;
+    if (dlvr::ClimbInputOwned()) {
+        s_edge.Reset();
+        p[0x06] = 128;
+        return true;
+    }
     static int s_lastMode = -1;
     static int s_lastStatus = -2;
     const int mode = dlvr::ComfortTurnMode;
@@ -12785,6 +13299,75 @@ void MenuPassRestore(unsigned char* p, const unsigned char* before)
         p[i] = before[i];
     }
 }
+
+// [PROBE: ARMSPRINT] gate=vr_arm_swing_sprint  site=HEADSET  log-only=yes
+bool ArmSwingSprintPoll(bool blocked)
+{
+    static dlvr::armsprint::ArmSwingSprint gesture;
+    static dlvr::armsprint::SprintButton button;
+    static bool wasEnabled = false;
+    const auto cancel = [&] { gesture.Reset(); button = {}; return false; };
+    if (!g_vrArmSwingSprint) {
+        if (wasEnabled) { wasEnabled = false; cancel(); }
+        return false;
+    }
+    wasEnabled = true;
+    if (!g_vrSprint || blocked || !dlvr::AfwData3Allowed() || dlvr::ClimbInputOwned()) { return cancel(); }
+    static const bool leftClickBound = [] {
+        const auto script = ReadPadBindingsScript();
+        constexpr std::string_view action = "AddAction(_ACTION_SPRINT_TOGGLE, EInputTarget_Player, EInputDevice_Analog, ";
+        std::size_t start = 0;
+        while ((start = script.find(action, start)) != std::string::npos) {
+            start += action.size();
+            const std::string_view line(script.data() + start, std::min(script.find('\n', start), script.size()) - start);
+            if (line.find(", EJoy__BUTTON_LEFTTHUMB, ") != std::string_view::npos) { return true; }
+        }
+        LOG("[ARMSPRINT] unavailable: native Sprint is not bound to left stick click");
+        return false;
+    }();
+    if (!leftClickBound) { return cancel(); }
+    bool click = false;
+    float x = 0, y = 0;
+    if ((dlvr::GetControllerStickClick(dlvr::kLeftHand, click) && click) ||
+        !dlvr::GetControllerStick(dlvr::kLeftHand, x, y) || !(y > 0.65f && std::fabs(x) < 0.65f)) { return cancel(); }
+
+    const ULONGLONG now = GetTickCount64();
+    dlvr::ControllerTrackingFrame frame{};
+    uintptr_t player = 0, walk = 0, body = 0;
+    int group = -1;
+    if (!dlvr::GetControllerTrackingFrame(frame) || !frame.allowed || !frame.headLocated ||
+        now < frame.receiptMs || now - frame.receiptMs > 80 || dlvr::RigClimbStateBlocked() ||
+        !dlvr::RoomscaleResolvePlayerWalk(player, walk, body, group) || !dlvr::RoomscaleOnFoot(group)) { return cancel(); }
+    const int sprinting = dlvr::ReadNativeSprint(player);
+    if (sprinting < 0) { return cancel(); }
+
+    dlvr::armsprint::ArmSwingInput input{};
+    input.allowed = !dlvr::ThrowableBusy() && !dlvr::LidHandCarrying(0) && !dlvr::LidHandCarrying(1) &&
+        !dlvr::BodyGrabHandActive(0) && !dlvr::BodyGrabHandActive(1) && !dlvr::ReloadWithholdsL1();
+    input.tracked = (frame.headFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
+    input.seconds = static_cast<double>(frame.displayTime) * 1e-9;
+    input.sequence = frame.sequence;
+    input.generation = frame.originEpoch;
+    const auto toVec = [&base = frame.appSpaceInReference](const XrVector3f& p) {
+        const auto& q = base.orientation;
+        const auto r = dlvr::climbing::TrackingReferencePosition({p.x, p.y, p.z},
+            {base.position.x, base.position.y, base.position.z}, {q.x, q.y, q.z}, q.w);
+        return dlvr::armsprint::Vec3{r.x, r.y, r.z};
+    };
+    input.head = toVec(frame.headPose.position);
+    for (int side = 0; side < 2; ++side) {
+        const auto hand = static_cast<dlvr::Hand>(side);
+        const auto& sample = frame.grip[side];
+        constexpr XrSpaceLocationFlags required = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+        input.tracked &= sample.located && (sample.flags & required) == required;
+        input.hand[side] = toVec(sample.pose.position);
+        float grip = 0, trigger = 0;
+        input.allowed &= dlvr::GetControllerSqueezeRaw(hand, grip) && grip < 0.35f &&
+            dlvr::GetControllerTrigger(hand, trigger) && trigger < 0.15f;
+    }
+    const bool wantsSprint = gesture.Update(input);
+    return button.Step(true, false, wantsSprint, sprinting != 0, now);
+}
 }  // namespace
 
 extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
@@ -12842,6 +13425,16 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     dlvr::StartEdgeStripOnce();
     dlvr::StartDecalSeatOnce();
     dlvr::StartDecalPlsOnce();
+#if defined(DLVR_SPAWN_PROBE)
+    // The spawn-on-load probe (build_probe only, trace docs/traces/20261205_2115_spawn_probe.md): starts its worker once, then owes the
+    // +3 s after-load position and the live session class lines from this game thread. Not in the shipping build.
+    dlvr::SpawnProbePoll();
+#else
+    // The bed spawn (trace docs/traces/20261205_2215_bed_spawn.md): starts its worker once - it hooks the save / load and the end of a sleep.
+    dlvr::StartBedSpawnOnce();
+#endif
+    // Fast travel (trace docs/traces/20261206_1704_fast_travel.md): starts its worker the first poll fast_travel reads true (off = one bool read).
+    dlvr::StartFastTravelOnce();
     dlvr::StartRastOccOnce();
     dlvr::StartJitVrOnce();
     dlvr::StartClipFarOnce();
@@ -12952,14 +13545,32 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // stick (unlike the trigger's max()-with-real-input approach) - there is
     // no sensible way to combine two different bipolar axis sources, unlike
     // a unipolar trigger where "whichever pulled harder" is well-defined.
-    // -1..1 to a centered byte (128 = neutral, matching Sony's public
-    // ScePadAnalogStick convention already confirmed for the trigger bytes).
-    // Game-menu input pass-through (MenuPassBegin above): read once per poll, used by the stick, grip and trigger rules below.
     const bool gameMenu = MenuPassBegin();
+    int lockController = -1, lockBlocks = -1;
+    const bool lockpicking = (dlvr::ClimbingEnable || g_vrArmSwingSprint) &&
+        SnapLockpickRunning(&lockController, &lockBlocks);
+    const bool physicalBlocked = gameMenu || lockpicking || dlvr::OverlayVisible() || dlvr::CalibScreenActive();
     auto stickToByte = [](float v) -> unsigned char {
-        const float c = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
-        return static_cast<unsigned char>(128 + static_cast<int>(c * 127.0f));
+        return static_cast<unsigned char>(128 + static_cast<int>(std::clamp(v, -1.0f, 1.0f) * 127.0f));
     };
+    unsigned containerGripMask = 0;
+    if (dlvr::LidHandHandInZone(1)) containerGripMask |= 1u << dlvr::kLeftHand;
+    if (dlvr::LidHandHandInZone(0)) containerGripMask |= 1u << dlvr::kRightHand;
+    const auto verticalClimb = dlvr::VerticalClimbPoll(physicalBlocked, containerGripMask);
+    const unsigned climbGripMask = dlvr::ClimbPadPoll(physicalBlocked, containerGripMask | verticalClimb.consumed);
+    const unsigned physicalGripMask = climbGripMask | verticalClimb.consumed;
+    static unsigned previousPhysicalGripMask = 0;
+    const unsigned newlyOwned = physicalGripMask & ~previousPhysicalGripMask;
+    if (newlyOwned & (1u << dlvr::kRightHand)) { dlvr::HolsterCancelRightGrip(); }
+    if (newlyOwned & (1u << dlvr::kLeftHand)) { dlvr::HolsterCancelLeftGrip(); }
+    previousPhysicalGripMask = physicalGripMask;
+    // Reserve the raw press before legacy consumers; the rig still sees real finger squeeze.
+    // Port (trace 20261127_1200, review C-1): the squeeze is hidden from the legacy consumers - and so from the L1 / R1 emit below -
+    // only for a hand climbing actually has (a hold, a pending handover / mantle, a contact claim) or a pipe / ladder grip. A
+    // no-contact catch-window reservation keeps the game's own bumper actions (Jay's binds: tackle, ROPE_THROW, QTE5 / QTE6, buggy
+    // skills, EXECUTE_TRIGGER2) on an empty hand. ClimbingEnable off: both masks are 0 (the intent machine never claims).
+    const unsigned legacyGripMask = dlvr::ClimbLegacyGripMask() | verticalClimb.consumed;
+    dlvr::ControllerGripInputScope physicalGripScope(legacyGripMask);
     if (g_vrMove) {
         float lx = 0.0f, ly = 0.0f;
         if (dlvr::GetControllerStick(dlvr::kLeftHand, lx, ly)) {
@@ -13188,6 +13799,13 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // the player lets go and the latch holds it until the teleport fires, the offer ends, an in-game menu opens, the button is pressed
     // again, or 3 s pass (menutap_logic.h, unit-tested). Not on offer = SELECT / START exactly as before. The offer is read only at
     // the hold decision and during the latch.
+    // CHALLENGE PROMPT LATCH (2026-12-05, Jay: "I'd like it to be handled the same way" -> "Yes"; trace 20261205_1542): when the teleport
+    // is NOT on offer, the hold decision reads the HUD's "hold to start a challenge" prompt (ChallengeOffer); up = the same latch, kind
+    // CHALLENGE, which ends when its fill reaches 1.0 (the game started the challenge) instead of on a drop. The teleport is read first.
+    // INVENTORY BLOCK (trace 20261205_1710): a challenge latch blocks the game's inventory action from its start to menutap::kGraceMs
+    // after its end (InventoryBlockStart / InventoryBlockLatchEnded); the tick that lifts it runs on every poll, outside the
+    // vr_menu_button gate, with a safety cap, so a setting change can never strand the block.
+    InventoryBlockTick(GetTickCount64());
     if (g_vrMenuButton) {
         constexpr uint32_t kSelectBit = 0x100000u;  // TOUCH_PAD
         constexpr uint32_t kStartBit = 0x8u;        // OPTIONS
@@ -13202,40 +13820,82 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         float prog = -1.0f;
         int tpWhy = -1;
         uintptr_t tpPlayer = 0;
+        dlvr::menutap::Kind kind = dlvr::menutap::Kind::Teleport;
+        int chWhy = -1, chActive = 0, chId = -1;
         if (dlvr::menutap::NeedsOffer(s_tap, down, now)) {
-            prog = CoopTpProgress(&tpWhy, &tpPlayer);
-            offer = tpWhy == 0 && dlvr::menutap::OfferFromProgress(prog);
-            static bool s_tpFirst = true;
-            if (s_tpFirst) {
-                s_tpFirst = false;
-                // [PROBE: COOPTP] gate=vr_menu_button  site=HEADSET  log-only=no
-                LOG("vr_menu_button (scepad): [COOPTP] first teleport-offer read (logged unconditionally) - read %d (0 read, 1-5 no local "
-                    "player, 6 the float faulted, 10 gamedll build not STEAM / EGL, 13 gamedll not loaded), player %p, progress %.3f -> %s",
-                    tpWhy, reinterpret_cast<void*>(tpPlayer), prog, offer ? "ON OFFER" : "not on offer");
+            const bool latched = s_tap.st == dlvr::menutap::State::TeleportLatch;
+            const bool chLatched = latched && s_tap.kind == dlvr::menutap::Kind::Challenge;
+            if (!chLatched) {
+                prog = CoopTpProgress(&tpWhy, &tpPlayer);
+                offer = tpWhy == 0 && dlvr::menutap::OfferFromProgress(prog);
+                static bool s_tpFirst = true;
+                if (s_tpFirst) {
+                    s_tpFirst = false;
+                    // [PROBE: COOPTP] gate=vr_menu_button  site=HEADSET  log-only=no
+                    LOG("vr_menu_button (scepad): [COOPTP] first teleport-offer read (logged unconditionally) - read %d (0 read, 1-5 no local "
+                        "player, 6 the float faulted, 10 gamedll build not STEAM / EGL, 13 gamedll not loaded), player %p, progress %.3f -> %s",
+                        tpWhy, reinterpret_cast<void*>(tpPlayer), prog, offer ? "ON OFFER" : "not on offer");
+                }
+                static bool s_tpBuildSaid = false;
+                if (tpWhy == 10 && !s_tpBuildSaid) {
+                    s_tpBuildSaid = true;
+                    // [PROBE: COOPTP] gate=vr_menu_button  site=HEADSET  log-only=no
+                    LOG("vr_menu_button (scepad): [COOPTP] REFUSED - this gamedll build is not STEAM or EGL (the PlayerDI+10340 offset was "
+                        "checked on those two only); the co-op teleport latch never engages, the 0.5 s hold is START as before");
+                }
             }
-            static bool s_tpBuildSaid = false;
-            if (tpWhy == 10 && !s_tpBuildSaid) {
-                s_tpBuildSaid = true;
-                // [PROBE: COOPTP] gate=vr_menu_button  site=HEADSET  log-only=no
-                LOG("vr_menu_button (scepad): [COOPTP] REFUSED - this gamedll build is not STEAM or EGL (the PlayerDI+10340 offset was "
-                    "checked on those two only); the co-op teleport latch never engages, the 0.5 s hold is START as before");
+            if (chLatched || (!latched && !offer)) {
+                const float fill = ChallengeOffer(&chWhy, &chActive, &chId);
+                const bool chOffer = chWhy == 0 && chActive == 1 && dlvr::menutap::OfferFromProgress(fill);
+                static bool s_chFirst = true;
+                if (s_chFirst) {
+                    s_chFirst = false;
+                    // [PROBE: CHLATCH] gate=vr_menu_button  site=HEADSET  log-only=no
+                    LOG("vr_menu_button (scepad): [CHLATCH] first challenge-prompt read (logged unconditionally) - read %d (0 read, 1 not "
+                        "found / no HUD manager / fault, 10 gamedll build not STEAM / EGL, 13 gamedll not loaded), component id %d, active %d, "
+                        "fill %.3f -> %s", chWhy, chId, chActive, fill, chOffer ? "ON OFFER" : "not on offer");
+                }
+                static bool s_chBuildSaid = false;
+                if (chWhy == 10 && !s_chBuildSaid) {
+                    s_chBuildSaid = true;
+                    // [PROBE: CHLATCH] gate=vr_menu_button  site=HEADSET  log-only=no
+                    LOG("vr_menu_button (scepad): [CHLATCH] REFUSED - this gamedll build is not STEAM or EGL (HudChallengeAvailable's "
+                        "layout was checked on those two only); the challenge latch never engages, the 0.5 s hold is START as before");
+                }
+                if (chLatched || chOffer) {
+                    offer = chOffer;
+                    prog = fill;
+                    kind = dlvr::menutap::Kind::Challenge;
+                }
             }
         }
-        const dlvr::menutap::Out o = dlvr::menutap::Step(s_tap, down, now, offer, prog, gameMenu);
+        const dlvr::menutap::Out o = dlvr::menutap::Step(s_tap, down, now, offer, prog, gameMenu, kind);
         auto* buttons = reinterpret_cast<uint32_t*>(p);
         if (o.touchpad) {
             *buttons |= kSelectBit;
         } else if (o.start) {
             *buttons |= kStartBit;
         }
+        if (dlvr::menutap::InvBlockAtLatchStart(before, s_tap.st, s_tap.kind)) {
+            InventoryBlockStart(now);   // this poll - before the latch's first touchpad press reaches the game
+        }
+        if (o.ended != dlvr::menutap::EndWhy::None && s_tap.kind == dlvr::menutap::Kind::Challenge) {
+            InventoryBlockLatchEnded(now, o.ended);
+        }
         // Logged on each state change only - unthrottled, since a tap lasts a few polls and a %-counter
         // throttle could miss it entirely.
         if (s_tap.st != before) {
-            if (s_tap.st == dlvr::menutap::State::TeleportLatch || o.ended != dlvr::menutap::EndWhy::None) {
+            const bool latchEvent = s_tap.st == dlvr::menutap::State::TeleportLatch || o.ended != dlvr::menutap::EndWhy::None;
+            if (latchEvent && s_tap.kind == dlvr::menutap::Kind::Challenge) {
+                // [PROBE: CHLATCH] gate=vr_menu_button  site=HEADSET  log-only=no
+                LOG("vr_menu_button (scepad): [CHLATCH] %s -> %s (%s), fill %.3f (read %d, active %d, component id %d), ended: %s, "
+                    "buttons=0x%08X", dlvr::menutap::StateName(before), dlvr::menutap::StateName(s_tap.st),
+                    dlvr::menutap::KindName(s_tap.kind), prog, chWhy, chActive, chId, dlvr::menutap::EndName(o.ended), *buttons);
+            } else if (latchEvent) {
                 // [PROBE: COOPTP] gate=vr_menu_button  site=HEADSET  log-only=no
-                LOG("vr_menu_button (scepad): [COOPTP] %s -> %s, progress %.3f (read %d), ended: %s, buttons=0x%08X",
-                    dlvr::menutap::StateName(before), dlvr::menutap::StateName(s_tap.st), prog, tpWhy,
-                    dlvr::menutap::EndName(o.ended), *buttons);
+                LOG("vr_menu_button (scepad): [COOPTP] %s -> %s (%s), progress %.3f (read %d), ended: %s, buttons=0x%08X",
+                    dlvr::menutap::StateName(before), dlvr::menutap::StateName(s_tap.st), dlvr::menutap::KindName(s_tap.kind), prog,
+                    tpWhy, dlvr::menutap::EndName(o.ended), *buttons);
             } else {
                 LOG("vr_menu_button (scepad): %s -> %s, buttons=0x%08X", dlvr::menutap::StateName(before),
                     dlvr::menutap::StateName(s_tap.st), *buttons);
@@ -13263,9 +13923,11 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // Selection wheels (plan 2026-10-27 Task 3): while a wheel is open (or confirming) it owns the RIGHT stick - full deflection
     // toward the slot to steer the game's cursor to; up = stickToByte(-y), the convention vr_move's p[0x05] uses. After the turn
     // block, so it overwrites this poll's turn byte; the turn block also skips while a wheel owns the stick. COST: two volatile reads.
+    bool wheelSteering=false;
     {
         float wx = 0.0f, wy = 0.0f;
         if (!gameMenu && dlvr::HolsterWheelStick(wx, wy)) {
+            wheelSteering=true;
             p[0x06] = stickToByte(wx);
             p[0x07] = stickToByte(-wy);
         }
@@ -13300,7 +13962,7 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // Physical crouch (plan 2026-10-27 Task 9): after the holsters, on this thread on purpose - it is the engine's pad-delivery
     // thread, so the 0x0F0F press reaches the InputManager before this frame's own pad events. Sends nothing to the pad bytes.
     // No new crouch in an in-game menu, our overlay or the calibration screen. physical_crouch_enable=0 -> one bool test.
-    dlvr::PhysCrouchPoll(gameMenu || dlvr::OverlayVisible() || dlvr::CalibScreenActive());
+    dlvr::PhysCrouchPoll(physicalBlocked || verticalClimb.mounted);
     // Manual reload (reload.cpp, plan 2026-11-01-manual-reload-pistol Task 5): publishes the left grip for the step machine; a press
     // that starts at the pistol's mag / slide, or mid-reload, is the reload's - not L1. AFTER HolsterLeftPoll (the pouch press is the
     // holster's own L1 withhold). manual_reload=0 -> false at one bool test.
@@ -13319,7 +13981,8 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     const bool twoHandSuppressL1 =
         dlvr::TwoHandPoll(g_vrGrip, dlvr::reload::TwoHandPressRefused(holsterSuppressL1, reloadSuppressL1), reloadSuppressL1);
     // Loot by hand (spec 2026-10-23-loot-by-hand-design): AFTER the holsters and the two-handed hold, which own the grip first. A
-    // grip held on a body (settling / searching) is the loot, not L1 / R1. loot_by_hand=0 -> both false at one bool test.
+    // grip held on a body (settling / searching / dragging) is the loot or the grab, not L1 / R1. loot_by_hand=0 AND body_grab=0 ->
+    // both false at one bool test (untangle 2026-12-04, trace 20261204_1405: the machine runs for body grab alone too).
     // [LOADBEARING: manual reload press arbitration - loot / push-grab] (manual_reload) rifle plan Task 5 fix round 1: a LEFT press the
     //      manual reload owns (reloadSuppressL1 - at the mag / handle or mid-reload, decided at its edge by ReloadPadPoll) is also
     //      "owned" for LootPoll and PushGrabPoll, so one press never starts a reload AND a loot search / an enemy grab. Before rifles
@@ -13330,7 +13993,9 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // loot's limb-reading wait (its withheld grip read as "owned"). The lid decides first; a press it claims is "owned elsewhere"
     // for loot (no wait, NO-ARM), so loot can never delay or refuse a lid press. Holsters / two-hand / reload still own first.
     bool lidSuppressL1 = false, lidSuppressR1 = false;
-    dlvr::LidHandPoll(g_vrGrip, holsterOwnsL || twoHandSuppressL1 || reloadSuppressL1, holsterOwnsR, lidSuppressL1, lidSuppressR1);
+    dlvr::LidHandPoll(g_vrGrip,
+        holsterOwnsL || twoHandSuppressL1 || reloadSuppressL1 || (physicalGripMask & (1u << dlvr::kLeftHand)),
+        holsterOwnsR || (physicalGripMask & (1u << dlvr::kRightHand)), lidSuppressL1, lidSuppressR1);
     bool lootSuppressL1 = false, lootSuppressR1 = false;
     dlvr::LootPoll(g_vrGrip, holsterOwnsL || twoHandSuppressL1 || reloadSuppressL1 || lidSuppressL1, holsterOwnsR || lidSuppressR1,
                    lootSuppressL1, lootSuppressR1);
@@ -13349,6 +14014,18 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     dlvr::PushGrabPoll(g_vrGrip, holsterOwnsL || twoHandSuppressL1 || lootSuppressL1 || reloadSuppressL1 || lidSuppressL1,
                        holsterOwnsR || lootSuppressR1 || camoSuppressR1 || lidSuppressR1,
                        pgSuppressL1, pgSuppressR1);
+    // An early squeeze can wait briefly for a falling/jumping ledge contact, but only after
+    // every contextual consumer has had its opportunity to own this exact press.
+    // The asynchronous limb query reserves almost every fresh grip temporarily.
+    // Preserve that undecided press, but never treat actual loot/body grab (or
+    // any other pending owner) as a free grip. A later no-owner result can claim
+    // only the remainder of the original catch window.
+    const unsigned lootWaitingMask = dlvr::LootGripWaitingMask();
+    const unsigned contextualGripMask = containerGripMask | verticalClimb.consumed |
+        ((holsterSuppressL1 || twoHandSuppressL1 || lidSuppressL1 || (lootSuppressL1 && !(lootWaitingMask & 1u)) || reloadSuppressL1 || pgSuppressL1 ||
+          dlvr::ReloadWithholdsL1()) ? 1u : 0u) |
+        ((holsterSuppressR1 || lidSuppressR1 || (lootSuppressR1 && !(lootWaitingMask & 2u)) || camoSuppressR1 || pgSuppressR1) ? 2u : 0u);
+    dlvr::ClimbPadFinalize(contextualGripMask, lootWaitingMask);
     // (Manual reload's ReloadPadPoll runs ABOVE, before TwoHandPoll - rifle plan Task 5.)
     // In an in-game menu the grips are plain L1 / R1 (game-menu pass-through, B) - a withhold that would have applied is counted.
     if (gameMenu && (holsterSuppressL1 || twoHandSuppressL1 || lootSuppressL1 || pgSuppressL1 || reloadSuppressL1 || lidSuppressL1)) {
@@ -13357,17 +14034,19 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     if (gameMenu && (holsterSuppressR1 || lootSuppressR1 || camoSuppressR1 || pgSuppressR1 || lidSuppressR1)) { ++g_mp.supR1; }
     if (g_vrGrip) {
         constexpr float kGripThreshold = 0.5f;
+        // Inventory tabs use the original bumpers even when a gameplay handler owns the grip.
+        const auto readSqueeze = gameMenu ? dlvr::GetControllerSqueezeRaw : dlvr::GetControllerSqueeze;
         auto* buttons = reinterpret_cast<uint32_t*>(p);
         float squeezeL = 0.0f, squeezeR = 0.0f;
         bool anyGripPressed = false;
         // (+ ReloadWithholdsL1: Jay after RUN XB1 - no L1 from the left grip while a manual crossbow is not loaded. One call.)
-        if (dlvr::GetControllerSqueeze(dlvr::kLeftHand, squeezeL) && squeezeL >= kGripThreshold &&
+        if (readSqueeze(dlvr::kLeftHand, squeezeL) && squeezeL >= kGripThreshold &&
             (gameMenu || (!holsterSuppressL1 && !twoHandSuppressL1 && !lootSuppressL1 && !pgSuppressL1 && !reloadSuppressL1 &&
                           !lidSuppressL1 && !dlvr::ReloadWithholdsL1()))) {
             *buttons |= 0x400u;  // L1
             anyGripPressed = true;
         }
-        if (dlvr::GetControllerSqueeze(dlvr::kRightHand, squeezeR) &&
+        if (readSqueeze(dlvr::kRightHand, squeezeR) &&
             squeezeR >= kGripThreshold &&
             (gameMenu || (!holsterSuppressR1 && !lootSuppressR1 && !camoSuppressR1 && !pgSuppressR1 && !lidSuppressR1))) {
             *buttons |= 0x800u;  // R1
@@ -13476,7 +14155,59 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     if (dlvr::BodyGrabHandActive(0) && !dlvr::ThrowableHoldsL2()) {
         p[0x08] = 0;
     }
+    // grapple_rope_swing (trace 20261202_1330): RT withheld while a rope holds (it is the pull); LT held back while the throw waits for a
+    // target. AFTER every trigger rule above (the hook is not a throwable - ThrowablePadByte never owns L2 with it), BEFORE the climbing
+    // block and the mod-menu block. COST: off = one bool test (+ two volatile reads); on = see GrappleRopePadByte.
+    dlvr::GrappleRopePadByte(p);
 
+    if (!gameMenu && dlvr::ClimbingEnable) {
+        // Port (trace 20261127_1200, review C-1): the patch cleared L1 AND R1 here on every poll while the option was on, which took
+        // the game's own bumper actions away from both grips everywhere (incl. the buggy). Now only the bumper of a hand climbing
+        // actually has (legacyGripMask above; the scope already hides that squeeze from the emit - this is the belt and braces).
+        if (legacyGripMask & (1u << dlvr::kLeftHand))  { *reinterpret_cast<uint32_t*>(p) &= ~0x400u; }   // L1 = left grip
+        if (legacyGripMask & (1u << dlvr::kRightHand)) { *reinterpret_cast<uint32_t*>(p) &= ~0x800u; }   // R1 = right grip
+    }
+    if (ArmSwingSprintPoll(physicalBlocked || wheelSteering || wheelOwnsStick || verticalClimb.mounted)) {
+        *reinterpret_cast<uint32_t*>(p) |= 0x2u;
+    }
+    const bool climbOwnsInput = dlvr::ClimbInputOwned();
+    static dlvr::PhysicalJumpReleaseLatch jumpRelease;
+    static dlvr::PhysicalJumpPulse jumpPulse;
+    auto* finalButtons = reinterpret_cast<uint32_t*>(p);
+    dlvr::PadJumpBindings jump{};
+    if (dlvr::ClimbingEnable && dlvr::AfwData3Allowed()) {
+        static const auto configuredJump=ReadPadJumpBindings();
+        jump=configuredJump;
+    }
+    const bool physicalJumpDown=jump.Down(*finalButtons,wheelSteering?128:p[7]);
+    {   // trace 20261129_2140 (climbing item 3): the jump press EDGE while climbing owns the input - a pole hold jumps off toward the look
+        // (climbing.cpp takes it; a ledge hold ignores it, as before). The press itself is still cleared below.
+        static bool poleJumpWasDown = false;
+        if (climbOwnsInput && !gameMenu && !physicalBlocked && !wheelSteering && physicalJumpDown && !poleJumpWasDown) {
+            dlvr::ClimbPoleJumpPress();
+        }
+        poleJumpWasDown = physicalJumpDown;
+    }
+    const bool suppressLongJump=jumpPulse.Suppress(dlvr::ClimbingEnable,
+        physicalBlocked || wheelSteering || !dlvr::ClimbJumpPulseAvailable(),physicalJumpDown,GetTickCount64());
+    if (jumpRelease.Suppress(climbOwnsInput, gameMenu, physicalJumpDown) || suppressLongJump) {
+        unsigned char unusedAxis=128;
+        jump.Clear(*finalButtons,wheelSteering?unusedAxis:p[7]);
+    }
+    if (!gameMenu && climbOwnsInput) {
+        // Keep menu access; native collision still owns body movement while anchored.
+        *reinterpret_cast<uint32_t*>(p) &= (0x8u | 0x100000u);
+        p[4] = p[5] = p[6] = p[7] = 128;
+        p[8] = p[9] = 0;
+    }
+    // Deliberate pull-to-hip completion. Physics has already acknowledged return
+    // of the walk body to the native controller. The normal traversal evaluator
+    // keeps all target/clearance/animation checks; this never calls a phase setter.
+    if ((jump.cross || jump.stickUp || jump.stickDown) && dlvr::ClimbMantlePadRequest(physicalBlocked || wheelSteering)) {
+        jump.Press(*finalButtons,p[7]);
+    }
+    // trace 20261129_2140 (climbing item 3): the verticalclimb stick push (CLIMB_UP on the left stick Y while mounted on the game's ladder)
+    // is gone - pipes / poles / ladders are held by our motor now (climbing.cpp [CLIMBPOLE]); VerticalClimbPoll returns {}.
     // Game-menu pass-through (A): undo the trigger / button rules above while an in-game menu is up - BEFORE the mod-menu block,
     // which still neutralises everything when our own menu is open.
     if (gameMenu) {
@@ -13499,6 +14230,13 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         auto* buttons = reinterpret_cast<uint32_t*>(p);
         if (s_holdL3) { *buttons &= ~0x2u; }
         if (s_holdR3) { *buttons &= ~0x4u; }
+    }
+    // FAST TRAVEL X (trace docs/traces/20261206_1704_fast_travel.md, spec 6.5 VERDICT: the map's Track Quest is pad X = Square): while a
+    // secured safe zone is focused on the map with fast_travel on (and after a hold fires, until left X is let go) Square does not reach the
+    // game. AFTER every writer of 0x8000 (face block, arrow wheel, LootPadByte) and after MenuPassRestore, before the mod-menu block.
+    // COST: one bool read when fast travel is not live.
+    if (dlvr::FastTravelWithholdsX()) {
+        *reinterpret_cast<uint32_t*>(p) &= ~0x8000u;
     }
 
     // Mod-menu input block, scePad path (dlvr_MenuInputPolicy above): LAST, after every injection, so neither a real

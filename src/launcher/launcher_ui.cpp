@@ -424,11 +424,11 @@ void SettingRow(App& a, const SchemaRow& r)
     }
 }
 
-void SettingsSection(App& a, const char* tab, const char* section, bool settledOnly, bool skipSettled)
+// Jay 2026-12-05: no "Settled" section in the launcher (trace 20261205_1149) - every row of a section is drawn.
+void SettingsSection(App& a, const char* tab, const char* section)
 {
     for (int i : RowsIn(a.snap.schema, tab, section)) {
         const SchemaRow& r = a.snap.schema[static_cast<size_t>(i)];
-        if ((settledOnly && !r.settled) || (skipSettled && r.settled)) { continue; }
         if (!Visible(r, a.snap.ovr2xr, a.snap.schema)) { continue; }
         ImGui::PushID(i);
         SettingRow(a, r);
@@ -468,7 +468,7 @@ void DrawPlay(App& a)
     ImGui::BeginDisabled(a.busy);
     if (ImGui::Button("Change folder...")) {
         const std::wstring f = BrowseFolder(a.hwnd);
-        if (!f.empty()) { a.model.SelectGame(f); a.snap = a.model.Snap(); }
+        if (!f.empty()) { a.model.ChooseGame(f); a.snap = a.model.Snap(); }
     }
     ImGui::EndDisabled();
     ImGui::EndChild();
@@ -535,10 +535,9 @@ void DrawComfort(App& a)
 {
     if (!SettingsReady(a)) { return; }
     ImGui::BeginDisabled(!CanWrite(a.snap.view) || a.busy);
-    SettingsSection(a, "comfort", "main", false, true);
-    if (ImGui::CollapsingHeader("Hands & Arms")) { SettingsSection(a, "comfort", "hands_arms", false, false); }
-    if (ImGui::CollapsingHeader("Hand Steadiness")) { SettingsSection(a, "comfort", "hand_steady", false, false); }
-    if (ImGui::CollapsingHeader("Settled")) { SettingsSection(a, "comfort", "main", true, false); }
+    SettingsSection(a, "comfort", "main");
+    if (ImGui::CollapsingHeader("Hands & Arms")) { SettingsSection(a, "comfort", "hands_arms"); }
+    if (ImGui::CollapsingHeader("Hand Steadiness")) { SettingsSection(a, "comfort", "hand_steady"); }
     ImGui::EndDisabled();
 }
 
@@ -568,16 +567,18 @@ void DrawConfig(App& a)
             ImGui::EndCombo();
         }
     }
+    // Jay 2026-12-05 (trace 20261205_1149): Alternate Frame Warp + the desktop mirror, as on the in-game Anti-Aliasing tab.
+    if (s.schemaOk) { SettingsSection(a, "config", "graphics"); }
     ImGui::EndDisabled();
     ImGui::Spacing();
     Heading(a, "HUD");
     if (!SettingsReady(a)) { return; }
     ImGui::BeginDisabled(!CanWrite(a.snap.view) || a.busy);
-    if (ImGui::CollapsingHeader("Menu panel")) { SettingsSection(a, "hud", "menu_panel", false, false); }
-    if (ImGui::CollapsingHeader("HUD panel")) { SettingsSection(a, "hud", "hud_panel", false, false); }
+    if (ImGui::CollapsingHeader("Menu panel")) { SettingsSection(a, "hud", "menu_panel"); }
+    if (ImGui::CollapsingHeader("HUD panel")) { SettingsSection(a, "hud", "hud_panel"); }
     if (ImGui::CollapsingHeader("Wrist HUD")) {
         Colored(kDim, "The layout presets and placing pieces by hand are in the in-game menu (HUD tab).");
-        SettingsSection(a, "hud", "wrist", false, false);
+        SettingsSection(a, "hud", "wrist");
     }
     ImGui::EndDisabled();
 }

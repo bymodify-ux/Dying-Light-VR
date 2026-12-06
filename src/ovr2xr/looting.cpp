@@ -23,11 +23,14 @@
 #include "boneblend.h"      // InstallSingleGameDetour - the shared verify / suspend / commit path
 #include "calibscreen.h"    // CalibScreenActive - a blocked input for body grab
 #include "camhook.h"        // CamHookGetOpenXrToGameYaw, CamHookGetRenderedViewMatrix
+#include "climbing.h"       // ClimbPoleHidesPrompt - the ladder's use prompt hidden while its start is refused (trace 20261129_2140)
 #include "controllers.h"
 #include "headpose.h"       // GetHeadPose, NeckPivotReportedPos
 #include "camogesture.h"    // CamoGesturePadPoll - the camouflage wipe, beside body grab's hand publish
 #include "looting_logic.h"
+#include "loot_grip_arbitration.h"
 #include "lidhand.h"        // LidHandOnNearby - hand-open lids publish / null pick inside NearbyHook (trace 20261118_1711)
+#include "fusehand.h"       // FuseHandOnNearby - the fuse panels' hand-over / null pick beside it (trace 20261204_1118)
 #include "lidhand_logic.h"  // lidhand::PromptKeepsGameText - the carriable prompt keeps "Take" (trace 20261126_1815)
 #include "overlay.h"        // OverlayVisible - a blocked input for body grab
 #include "promptquad.h"     // PromptQuadOnSlot - the in-world prompt reads the X slot here (trace 20261123_1356)
@@ -57,14 +60,19 @@
 
 namespace dlvr {
 
-// [DEP: loot_by_hand] required-for=looting a body by grip and hold (LootByHand) - spec 2026-10-23-loot-by-hand-design.
-//      tree=INERT at 0: LootPoll / LootPadByte return at their first test, nothing is installed, no game memory is read.
+// [DEP: loot_by_hand] required-for=searching a body / plain container by grip and hold (LootByHand) - spec 2026-10-23-loot-by-hand-design.
+//      UNTANGLED 2026-12-04 (trace 20261204_1405, spec 2026-12-04-loot-by-hand-untangle-design): this key is the SEARCH only - the
+//      grip glyph, LootPadByte's Square / hold, onTorso, plain containers in the gather. The gather, the per-hand machine and the hip
+//      yield it shares with body grab run while loot_by_hand OR body_grab. At 0 with body_grab=1 every press in reach drags.
+//      Both 0: LootPoll / LootPadByte / NearbyHook's gather / LootYieldAt return at their first test.
 //      HEADSET: needs both GRIP poses + squeeze, the head pose, the rendered view matrix and the OpenXR->game yaw (camhook),
 //      and the GetNearbyTriggers detour (+B9BBB0, Steam gamedll 97046bba; the Epic build's rvas from buildrva_table.h family 8;
 //      any other gamedll REFUSES by its bytes). Compiled default 1 since 2026-10-24 (3) (Jay: "They should be switched on" ->
 //      "Yes." - for the tester package; verified loot_hand_run3b). Was 0 / held until the native interactions ship together.
 bool  LootByHand = true;
-// [DEP: loot_reach_m] required-for=how close the hand must be to a body's world box (LootReachM). tree=INERT at loot_by_hand=0.
+// [DEP: loot_reach_m] required-for=how close the hand must be to a body's world box (LootReachM). NOT inert at loot_by_hand=0
+//      (corrected 2026-12-04, trace 20261204_1405): it stays in LootPoll's outer candidate reach for body grab (max with
+//      body_grab_reach_m), and lidhand.cpp reads it for its own reach.
 float LootReachM = 0.25f;
 // [DEP: loot_still_speed] required-for=the "hold still" rule (LootStillSpeed), m/s in tracking space over a ~100 ms window
 //      (looting::SpeedWindow, D-269). tree=INERT at loot_by_hand=0. Compiled 0.75 = Jay's disk, the value loot_hand_run3b was
@@ -270,6 +278,7 @@ volatile LONG      g_nCamoWithheld = 0, g_nCamoSeen = 0;
 looting::PressLatch g_camoLatch;
 
 looting::HandMachine g_machine[2];
+climbintent::LootQueryReservation g_climbQuery[2]; // Observation only; never feeds loot/native state.
 looting::SpeedWindow g_speed[2];   // tracking-space grip samples; reset on a press edge and when the pose drops out
 bool g_prevGripDown[2] = {};
 
@@ -1094,7 +1103,11 @@ void __fastcall NearbyHook(void* player, void* out)
     {
         const GameVec* lv = static_cast<const GameVec*>(out);
         void* promptLid = nullptr;
-        if (LidHandOnNearby(player, lv->data, lv->count, gz.data, gz.count, &promptLid)) {
+        // the fuse panels by hand (trace 20261204_1118): called on EVERY hook call (not short-circuited - it is also the gathered
+        // panels' hand-over); true = the pick is a fuse panel it is READY on and OFF -> the same game null pick, no prompt
+        const bool lidNull = LidHandOnNearby(player, lv->data, lv->count, gz.data, gz.count, &promptLid);
+        const bool fuseNull = FuseHandOnNearby(player, lv->data, lv->count, gz.data, gz.count);
+        if (lidNull || fuseNull) {
             if (!CallSetterNull(player)) {
                 InterlockedIncrement(&g_nFault);
             } else {
@@ -1116,7 +1129,8 @@ void __fastcall NearbyHook(void* player, void* out)
                 reinterpret_cast<void*>(pick), static_cast<unsigned long long>(kInfectedSlot1Rva), GetCurrentThreadId());
         }
     }
-    if (!LootByHand) { return; }
+    // untangle (trace 20261204_1405): the gather is body grab's too - it runs while loot_by_hand OR body_grab
+    if (!LootByHand && !BodyGrab) { return; }
     // the search hold's lookup target (INV-765): this HUD's player = the local player
     InterlockedExchange64(&g_lootTarget, static_cast<LONG64>(reinterpret_cast<uintptr_t>(player) + kLookupTargetOff));
     const GameVec* v = static_cast<const GameVec*>(out);
@@ -1145,6 +1159,8 @@ void __fastcall NearbyHook(void* player, void* out)
         }
         if (!ReadPtr(obj, &vt)) { fault = true; continue; }
         if (vt == bodyVt || vt == contVt) {   // a standalone container (loot_hand_run1's body), or a plain search Container
+            // untangle (trace 20261204_1405): a plain container is only ever searched - with loot_by_hand off it is not gathered
+            if (vt == contVt && !LootByHand) { continue; }
             haveA[n] = ReadBox(reinterpret_cast<void*>(obj), boxA[n]);
             haveC[n] = false;
             if (!haveA[n]) { fault = true; continue; }
@@ -1294,6 +1310,10 @@ bool SetGripGlyph(uintptr_t s, uint32_t* presetOut, uintptr_t* elOut)
 
 void __fastcall SlotUpdateHook(void* slot, void* trigger)
 {
+    // trace 20261129_2140 (climbing item 3): a ladder / pipe offers the game's own ladder climb, which climbing refuses while its pole
+    // grab is live - the slot is updated as if nothing were targeted (the game's own null-trigger path; the leoamaro01 fork's
+    // looting.cpp:1301), so neither the HUD prompt nor the in-world copy (PromptQuadOnSlot, skipped below on null) shows.
+    if (ClimbPoleHidesPrompt(trigger)) { trigger = nullptr; }
     ++t_inSlotUpdate;   // the camouflage hide applies only to the action queries made inside this call (CamoOfferHook)
     g_origSlot(slot, trigger);
     --t_inSlotUpdate;
@@ -1562,7 +1582,7 @@ void LogTotals()
 
 }  // namespace
 
-// COST per poll while loot_by_hand=1: per hand one squeeze read, the grip / head poses and the camera matrix (cached reads, the
+// COST per poll while loot_by_hand=1 or body_grab=1: per hand one squeeze read, the grip / head poses and the camera matrix (cached reads, the
 // throwables' mapping), a distance to <= 16 boxes; one speed-window push + a backward scan of <= 128 samples (stops at the first
 // >= 100 ms old, ~57 at 570 polls/s); one machine step; with a body in reach, ContainerState (<= 5 guarded reads) and with
 // body_grab two lock-free hand-offs (BodyGrabPublishCandidate / BodyGrabTorsoOf - the bone reads run on the game thread). Off: one
@@ -1571,7 +1591,8 @@ void LootPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bo
 {
     withholdL1 = false;
     withholdR1 = false;
-    if (!LootByHand) {
+    // untangle (trace 20261204_1405): the machine runs for body grab too - with loot_by_hand off every press drags (onTorso below)
+    if (!LootByHand && !BodyGrab) {
         g_lootHand = -1;
         return;
     }
@@ -1608,6 +1629,14 @@ void LootPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bo
         void* body = nullptr;
         bool isPlain = false;   // a plain search Container (trace 20261122_1620): no body-grab reading, never a drag
         if (havePos && NearestBox(pos, &dist, &body, &distOwn, &distCont, &isPlain) < 0) { dist = -1.0f; }
+        // untangle (trace 20261204_1405): a plain entry left from the last gather (<= one re-pick after loot_by_hand went off) is nothing
+        if (isPlain && !LootByHand) {
+            dist = -1.0f;
+            body = nullptr;
+            distOwn = -1.0f;
+            distCont = -1.0f;
+            isPlain = false;
+        }
         if (BodyGrab && havePos) { BodyGrabPublishHand(hi, pos, rot, now); }
         CamoGesturePadPoll(hi, trk, havePos, now);   // the camouflage wipe (camo_gesture off: one bool test)
         // Severed limbs (Jay: "Yes please"): bodygrab looks for them on the game thread while this grip is squeezed; one nearer than
@@ -1658,7 +1687,8 @@ void LootPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bo
         // keep the game's own X; a body as before (unread = searchable)
         const bool searchable = isPlain ? cstate == static_cast<int>(kStateSearchable)
                                         : (cstate < 0 || cstate == static_cast<int>(kStateSearchable));
-        const bool onTorso = (skelTorso >= 0 ? skelTorso == 1 : boxTorso) && searchable;
+        // untangle (trace 20261204_1405): with loot_by_hand off nothing is the torso - every press in reach drags (Press, dragEnabled)
+        const bool onTorso = LootByHand && (skelTorso >= 0 ? skelTorso == 1 : boxTorso) && searchable;
         looting::Params prm = prmBase;
         if (isPlain) { prm.dragEnabled = false; }   // a press on a bag / bin / payphone never becomes a body-grab drag
         if (BodyGrab && !onTorso && !isPlain) { prm.reachM = BodyGrabReachM; }
@@ -1679,6 +1709,7 @@ void LootPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bo
         in.blocked = blocked;
         in.limbPending = BodyGrab && BodyGrabRelictPending(hi);
         const looting::Output o = g_machine[hi].Step(in, prm);
+        g_climbQuery[hi].Observe(in, prm, o, havePos);
         if (!s_firstSample && hi == 1) {
             s_firstSample = true;
             // [PROBE: LOOTHAND] gate=loot_by_hand  site=HEADSET  log-only=yes
@@ -1747,6 +1778,14 @@ void LootPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bo
     g_lootHand = active;
 }
 
+unsigned LootGripWaitingMask()
+{
+    // Includes unresolved timeout-to-Idle and early-return polls. A false
+    // withhold flag alone is not an explicit no-owner query result.
+    return (g_climbQuery[0].Pending() ? 1u : 0u) |
+           (g_climbQuery[1].Pending() ? 2u : 0u);
+}
+
 // Hip yield (spec 2026-10-26-roomscale-physical-crouch-design §2.4, plan Task 4): the same reach and limb rule LootPoll applies, read
 // for the hip holsters BEFORE LootPoll runs this poll (same scePad thread). Yes = a gathered body within the press's outer reach
 // (loot_reach_m, or body_grab_reach_m when larger and body_grab is on) - without body_grab only a searchable one, since LootPoll gives
@@ -1765,14 +1804,17 @@ holster::Yield LootYieldAt(int hand, bool pressEdge, float* outDist, bool* outLi
     if (pressEdge) { s_pressS[hand] = now; }
     const double waited = now - s_pressS[hand];
     if (outWaitS) { *outWaitS = waited; }
-    if (!LootByHand || g_installState != 1) { return holster::Yield::No; }
+    // untangle (trace 20261204_1405): yields to what a grip would take - runs while loot_by_hand OR body_grab
+    if ((!LootByHand && !BodyGrab) || g_installState != 1) { return holster::Yield::No; }
     float pos[3] = {}, trk[3] = {}, rot[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
     if (!HandWorld(hand == 0 ? kLeftHand : kRightHand, pos, trk, rot)) { return holster::Yield::No; }
-    const float reach = (BodyGrab && BodyGrabReachM > LootReachM) ? BodyGrabReachM : LootReachM;
+    // with loot_by_hand off every press drags at body_grab_reach_m (LootPoll: onTorso false)
+    const float reach = !LootByHand ? BodyGrabReachM : ((BodyGrab && BodyGrabReachM > LootReachM) ? BodyGrabReachM : LootReachM);
     float dist = -1.0f, distOwn = -1.0f, distCont = -1.0f;
     void* body = nullptr;
     bool isPlain = false;
-    if (NearestBox(pos, &dist, &body, &distOwn, &distCont, &isPlain) >= 0 && body && dist >= 0.0f &&
+    // untangle: a plain entry left from the last gather never yields with loot_by_hand off
+    if (NearestBox(pos, &dist, &body, &distOwn, &distCont, &isPlain) >= 0 && body && dist >= 0.0f && !(isPlain && !LootByHand) &&
         dist <= (isPlain ? LootReachM : reach)) {
         const int cs = ContainerState(body);
         // a plain search container (trace 20261122_1620) takes the hip press only while LootPoll would search it: state 1 exactly

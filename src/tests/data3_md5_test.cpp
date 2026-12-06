@@ -19,12 +19,16 @@ static void match_is_ours()
 }
 static void case_is_ignored()
 {
-    CHECK(Data3Verdict(true, "935318518B7A3D0624CA4FFB84DF18BE") == kData3Ours);
+    CHECK(Data3Verdict(true, "6CEF73ECB9EF974375BF6304F334E6AC") == kData3Ours);
 }
 static void other_md5_is_not_ours()
 {
     CHECK(Data3Verdict(true, "00000000000000000000000000000000") == kData3NotOurs);
-    CHECK(Data3Verdict(true, "935318518b7a3d0624ca4ffb84df18b") == kData3NotOurs);   // one hex digit short
+    CHECK(Data3Verdict(true, "6cef73ecb9ef974375bf6304f334e6a") == kData3NotOurs);   // one hex digit short
+    CHECK(Data3Verdict(true, "5eb35bd8c784e14a711474bc2c53fa4a") == kData3NotOurs);  // the previous pin (GORE1 test pak, 12-06; trace 20261206_1608)
+    CHECK(Data3Verdict(true, "e17c42db5f683516bc2ca336ce4cb611") == kData3NotOurs);  // the previous pin (Better DL port, 12-06; trace 20261206_1552)
+    CHECK(Data3Verdict(true, "b887906f7304e7a8cf95a18ea9dcbf66") == kData3NotOurs);  // the previous pin (weather at any hour, 12-06; trace 20261206_1419)
+    CHECK(Data3Verdict(true, "935318518b7a3d0624ca4ffb84df18be") == kData3NotOurs);  // before that (per-eye reflection history, 11-24; 1.07)
     CHECK(Data3Verdict(true, "60556476ae500fc3db9cd18a7f69b3b9") == kData3NotOurs);  // the previous pin (grip glyph, 11-22)
     CHECK(Data3Verdict(true, "394248e75c65b83ad2f26151a9b3566a") == kData3NotOurs);  // before that (Melee_VRShove, 10-31; 1.0 - 1.065)
     CHECK(Data3Verdict(true, "9b5a4c7fffa7f8352b93b1f0819a9cf4") == kData3NotOurs);  // the previous pin (Controls tab, 10-28)

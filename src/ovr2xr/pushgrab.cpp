@@ -40,8 +40,8 @@ namespace dlvr {
 
 // [DEP: enemy_push_grab] required-for=the open-hand push on a live enemy (EnemyPushGrab) - spec 2026-10-31-open-hand-push-and-grab.
 //      tree=INERT at 0: PushGrabTick returns at its first test; nothing of the game's is read or called.
-//      HEADSET: needs hand_collision=1 (the contact - its own HEADSET chain: the tail solve, controller poses), body_grab=1 and
-//      loot_by_hand=1 (the grab's spring - BodyGrabTick runs only with loot by hand) - READY refuses naming each; vr_grip (the grab's
+//      HEADSET: needs hand_collision=1 (the contact - its own HEADSET chain: the tail solve, controller poses), body_grab=1
+//      (the grab's spring; loot_by_hand is not needed since the 2026-12-04 untangle, trace 20261204_1405) - READY refuses naming each; vr_grip (the grab's
 //      squeeze); the game's own single-player test (the grab's, 2026-10-31 (5): GameDI -> +0x540 the session, its vftable one of
 //      the three Session classes, dword +0xD0 == 0 - 16 sites in OUR gamedll); the Steam gamedll 97046bba or the Epic build
 //      (buildrva family 14) - READY byte-checks every called function; any other build REFUSES. FLAT: READY only.
@@ -467,13 +467,12 @@ void InstallRange(uintptr_t base, char* status, size_t n)
 bool SwitchesOn()
 {
     static int s_said = -1;   // -1 never, 0 said missing, 1 said all on
-    const bool ok = HandCollision && BodyGrab && LootByHand;
+    const bool ok = HandCollision && BodyGrab;   // untangle (trace 20261204_1405): loot_by_hand no longer needed
     if (static_cast<int>(ok) != s_said) {
         s_said = ok ? 1 : 0;
         // [PROBE: PUSHGRAB] gate=enemy_push_grab  site=FLAT  log-only=yes
-        LOG("pushgrab: [PUSHGRAB] %s - hand_collision=%s, body_grab=%s, loot_by_hand=%s (the push needs the hand collision's contact, "
-            "the grab body grab's spring, which runs only with loot by hand)", ok ? "SWITCHES ON" : "WAITING FOR SWITCHES",
-            HandCollision ? "1" : "0", BodyGrab ? "1" : "0", LootByHand ? "1" : "0");
+        LOG("pushgrab: [PUSHGRAB] %s - hand_collision=%s, body_grab=%s (the push needs the hand collision's contact, the grab body "
+            "grab's spring)", ok ? "SWITCHES ON" : "WAITING FOR SWITCHES", HandCollision ? "1" : "0", BodyGrab ? "1" : "0");
     }
     return ok;
 }
@@ -929,7 +928,7 @@ void PushGrabPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1
     withholdL1 = false;
     withholdR1 = false;
     ApplyHelperSize();   // INV-669 - every poll, menus included, so the helper is built at the wanted size
-    if (!EnemyPushGrab || g_resolved != 1 || !vrGrip || !HandCollision || !BodyGrab || !LootByHand) {
+    if (!EnemyPushGrab || g_resolved != 1 || !vrGrip || !HandCollision || !BodyGrab) {   // untangle: loot_by_hand dropped
         for (int a = 0; a < 2; ++a) {
             InterlockedExchange(&g_padHolding[a], 0);
             InterlockedExchange(&g_canGrab[a], 0);

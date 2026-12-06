@@ -75,6 +75,15 @@ int HudShowing();
 // guarded. Any thread (the game thread edits the list; a torn read faults into -1). COST: <= 19 guarded pointer reads.
 int HudHiddenForPause();
 
+// CHALLENGE PROMPT LATCH (ovr2xr.cpp menu block, menutap_logic.h; trace docs/traces/20261205_1542_challenge_prompt_menu_latch.md):
+// the HUD component HudChallengeAvailable - "hold to start a challenge", single player and co-op - in the HUD manager (gamedll
+// +1C16358, components at +72 + 8 x id, INV-642). Returns 1 = registered and ACTIVE (flags +0x30 bit 0), 0 = registered, not active,
+// -1 = no gamedll / no manager / not registered / fault. `fill` (when found) = its hold fill, the float at +184 (OUR gamedll +537B50:
+// +3.33 / s while action 269 is held, the challenge starts at 1.0 and the fill stays there - ENGINE_ARCHITECTURE "THE CHALLENGE
+// PROMPTS"); `idOut` = its component id (-1 = not found). Reads only, SEH-guarded. PAD-POLL THREAD ONLY (its cache is its own, not
+// ChallengeBriefActive's). COST: ~6 guarded reads with the id cached; a scan of <= 137 slots at most every 500 ms while not found.
+int ChallengeAvailableRead(float* fill, int* idOut);
+
 // LOADING-SCREEN VOID (loadscreen.cpp, amendment 1): how many screens the first level whose RTTI class is `cls` shows in its
 // visible list. 0 = no such level, or none visible; -1 = not readable this frame. Plain reads, no setting. Submit thread only.
 // COST: the level walk with one RTTI class read per listed level (a few dozen pointer reads).

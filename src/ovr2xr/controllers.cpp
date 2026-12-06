@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -166,6 +167,57 @@ bool g_gripValid[2] = { false, false };
 // candidate-path instrument (swing.cpp, Stage 1 redo 4) to tell a TRACKED position from an inferred one. A plain
 // 32-bit store, read separately from the pose: diagnostic only, never a gate. -1 = never located.
 volatile LONG g_gripFlags[2] = { -1, -1 };
+
+// Physical interactions need pose, validity and freshness from one publication. Keep this separate from the
+// legacy seqlocks: their hold-last-pose behavior must not change for existing rig / weapon consumers.
+SRWLOCK g_gripSampleLock = SRWLOCK_INIT;
+ControllerGripSample g_gripSample[2];
+XrTime g_gripNewestTime[2] = { 0, 0 };
+XrSpace g_gripNewestSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
+ControllerTrackingFrame g_trackingFrame{};
+XrTime g_trackingNewestTime = 0;
+unsigned long long g_trackingNewestOrigin = 0;
+volatile LONG64 g_trackingOriginSerial = 0;
+thread_local unsigned g_gripInputMask = 0;
+
+void ResetGripSamples()
+{
+    AcquireSRWLockExclusive(&g_gripSampleLock);
+    for (int h = 0; h < 2; ++h) {
+        g_gripSample[h] = {};
+        g_gripSample[h].pose = Identity();
+        g_gripNewestTime[h] = 0;
+        g_gripNewestSpace[h] = XR_NULL_HANDLE;
+    }
+    g_trackingFrame = {};
+    g_trackingNewestTime = 0;
+    g_trackingNewestOrigin = 0;
+    ReleaseSRWLockExclusive(&g_gripSampleLock);
+}
+
+ControllerGripSample PublishGripSample(int h, XrTime displayTime, XrSpace appSpace, const XrSpaceLocation* location)
+{
+    AcquireSRWLockExclusive(&g_gripSampleLock);
+    ControllerGripSample& sample = g_gripSample[h];
+    const bool contextValid = appSpace != XR_NULL_HANDLE && displayTime > 0;
+    const bool older = appSpace == g_gripNewestSpace[h] && displayTime < g_gripNewestTime[h];
+    const bool fresh = contextValid && (appSpace != g_gripNewestSpace[h] || displayTime > g_gripNewestTime[h]);
+    if (fresh) {
+        ++sample.sequence;
+        sample.receiptMs = GetTickCount64();
+        g_gripNewestTime[h] = displayTime;
+        g_gripNewestSpace[h] = appSpace;
+    }
+    // Invalid calls must not erase the watermark: retrying the previous display time cannot make an old pose fresh.
+    sample.located = location && contextValid && !older;
+    sample.pose = sample.located ? location->pose : Identity();
+    sample.flags = sample.located ? location->locationFlags : 0;
+    sample.displayTime = displayTime;
+    sample.appSpace = appSpace;
+    const ControllerGripSample result = sample;
+    ReleaseSRWLockExclusive(&g_gripSampleLock);
+    return result;
+}
 
 // Hand steadiness: one filter per hand per pose, and the published steady copies - written INSIDE the same seqlock
 // write as the raw pose (g_poseSeq / g_gripSeq), so GetController*Steady is exactly as tear-free as the raw getters.
@@ -394,6 +446,7 @@ volatile LONG g_latchGeneration = 0;
 
 bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
 {
+    ResetGripSamples();
     if (instance == XR_NULL_HANDLE || session == XR_NULL_HANDLE || appSpace == XR_NULL_HANDLE) {
         return false;
     }
@@ -1445,9 +1498,14 @@ static void RotateByQuat(const XrQuaternionf& q, const float v[3], float out[3])
     out[2] = v[2] + q.w * tz + (q.x * ty - q.y * tx);
 }
 
-void ControllersLocate(XrTime predictedDisplayTime, XrSpace appSpace)
+void ControllersLocate(XrTime predictedDisplayTime, XrSpace appSpace, ControllerGripSample* exactGripPair)
 {
+    auto publish = [&](int h, const XrSpaceLocation* location) {
+        const ControllerGripSample sample = PublishGripSample(h, predictedDisplayTime, appSpace, location);
+        if (exactGripPair) { exactGripPair[h] = sample; }
+    };
     if (appSpace == XR_NULL_HANDLE || !predictedDisplayTime) {
+        for (int h = 0; h < 2; ++h) { publish(h, nullptr); }
         return;
     }
     constexpr XrSpaceLocationFlags kNeeded =
@@ -1466,6 +1524,7 @@ void ControllersLocate(XrTime predictedDisplayTime, XrSpace appSpace)
     bool gripSeen = false;   // any grip located valid in this call - the HANDOFFSET line waits for one
     for (int h = 0; h < 2; ++h) {
         if (g_handSpace[h] == XR_NULL_HANDLE) {
+            publish(h, nullptr);
             continue;
         }
         // The grip is located FIRST (same display time, same app space) so the hand offset's world delta - the grip-frame
@@ -1487,6 +1546,7 @@ void ControllersLocate(XrTime predictedDisplayTime, XrSpace appSpace)
         }
         XrSpaceLocation loc{ XR_TYPE_SPACE_LOCATION };
         if (XR_FAILED(xrLocateSpace_(g_handSpace[h], appSpace, predictedDisplayTime, &loc))) {
+            publish(h, nullptr);
             continue;
         }
         InterlockedIncrement64(&g_poseFrames[h]);
@@ -1530,9 +1590,11 @@ void ControllersLocate(XrTime predictedDisplayTime, XrSpace appSpace)
         // g_poseSeq - this is written by the frame thread and read by the rig
         // on a different one.
         if (g_gripSpace[h] == XR_NULL_HANDLE) {
+            publish(h, nullptr);
             continue;
         }
         if (!gripLocated) {   // located above, before the aim block
+            publish(h, nullptr);
             continue;
         }
         InterlockedExchange(&g_gripFlags[h], static_cast<LONG>(gloc.locationFlags));
@@ -1574,6 +1636,9 @@ void ControllersLocate(XrTime predictedDisplayTime, XrSpace appSpace)
             g_meleeGrip[h].Reset();
             InterlockedIncrement64(&g_gripMissRun[h]);
         }
+        // Publish the same calibrated grip point used by the rig, with the
+        // exact tracking flags and frame identity needed by physical climbing.
+        publish(h, &gloc);
     }
     // The HANDOFFSET line: logged unconditionally at the first located grip, then when a value changes (at most once a second; a value
     // changed inside that second is logged by the next call after it). COST: a 6-float compare per call.
@@ -1667,6 +1732,100 @@ bool GetControllerGripPose(Hand hand, XrPosef& outPose)
     return false;
 }
 
+bool GetControllerGripSample(Hand hand, ControllerGripSample& outSample)
+{
+    if (hand != kLeftHand && hand != kRightHand) { return false; }
+    AcquireSRWLockShared(&g_gripSampleLock);
+    outSample = g_gripSample[hand];
+    ReleaseSRWLockShared(&g_gripSampleLock);
+    return true;
+}
+
+void ControllersPublishTrackingFrame(const XrPosef& head, XrViewStateFlags headFlags,
+    const ControllerGripSample* exactGripPair, XrTime displayTime, XrSpace appSpace,
+    const XrPosef& appSpaceInReference, float appBaseYawRadians, unsigned long long originEpoch, bool allowed)
+{
+    auto finitePose = [](const XrPosef& p) {
+        const auto& q = p.orientation;
+        const float norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+        return std::isfinite(p.position.x) && std::isfinite(p.position.y) && std::isfinite(p.position.z) &&
+            std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w) &&
+            std::isfinite(norm) && norm > 0.5f && norm < 1.5f;
+    };
+    constexpr XrViewStateFlags valid = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+    constexpr XrViewStateFlags tracked = XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
+    AcquireSRWLockExclusive(&g_gripSampleLock);
+    const bool context = originEpoch != 0 && appSpace != XR_NULL_HANDLE && displayTime > 0;
+    const bool older = originEpoch < g_trackingNewestOrigin ||
+        (originEpoch == g_trackingNewestOrigin && displayTime < g_trackingNewestTime);
+    const bool fresh = context && !older &&
+        (originEpoch > g_trackingNewestOrigin || displayTime > g_trackingNewestTime);
+    if (fresh) {
+        ++g_trackingFrame.sequence;
+        g_trackingFrame.receiptMs = GetTickCount64();
+        g_trackingNewestOrigin = originEpoch;
+        g_trackingNewestTime = displayTime;
+    }
+    const auto sequence = g_trackingFrame.sequence, receipt = g_trackingFrame.receiptMs;
+    ControllerTrackingFrame frame{};
+    frame.sequence = sequence; frame.receiptMs = receipt;
+    frame.displayTime = displayTime; frame.appSpace = appSpace; frame.originEpoch = originEpoch;
+    frame.appSpaceInReference = appSpaceInReference;
+    frame.appBaseYawRadians = appBaseYawRadians;
+    frame.headFlags = headFlags;
+    frame.headLocated = context && !older && finitePose(head) && finitePose(appSpaceInReference) &&
+        std::isfinite(appBaseYawRadians) && (headFlags & valid) == valid;
+    frame.headPose = frame.headLocated ? head : Identity();
+    frame.allowed = allowed && frame.headLocated && (headFlags & tracked) == tracked;
+    for (int h = 0; h < 2; ++h) {
+        const ControllerGripSample input = exactGripPair ? exactGripPair[h] : ControllerGripSample{};
+        frame.grip[h] = input;
+        frame.grip[h].displayTime = displayTime; frame.grip[h].appSpace = appSpace;
+        frame.grip[h].sequence = sequence; frame.grip[h].receiptMs = receipt;
+        frame.grip[h].located = context && !older && input.located && input.displayTime == displayTime &&
+            input.appSpace == appSpace && finitePose(input.pose);
+        if (!frame.grip[h].located) { frame.grip[h].pose = Identity(); frame.grip[h].flags = 0; }
+    }
+    g_trackingFrame = frame;
+    ReleaseSRWLockExclusive(&g_gripSampleLock);
+}
+
+bool GetControllerTrackingFrame(ControllerTrackingFrame& outFrame)
+{
+    AcquireSRWLockShared(&g_gripSampleLock);
+    outFrame = g_trackingFrame;
+    ReleaseSRWLockShared(&g_gripSampleLock);
+    return outFrame.sequence != 0;
+}
+
+void ControllersInvalidateTrackingFrame()
+{
+    AcquireSRWLockExclusive(&g_gripSampleLock);
+    g_trackingFrame.allowed = false;
+    g_trackingFrame.headLocated = false;
+    g_trackingFrame.headFlags = 0;
+    for (auto& grip : g_trackingFrame.grip) { grip.located = false; grip.flags = 0; }
+    // Keep the watermark and receipt: an old successful retry must not resurrect stale tracking.
+    ReleaseSRWLockExclusive(&g_gripSampleLock);
+}
+
+unsigned long long ControllersNewTrackingOrigin()
+{
+    AcquireSRWLockExclusive(&g_gripSampleLock);
+    const auto epoch = static_cast<unsigned long long>(InterlockedIncrement64(&g_trackingOriginSerial));
+    // Advance the watermark during invalidation, before the first new-origin observation. An older
+    // in-flight publisher must not resurrect a valid old-origin frame in that intervening interval.
+    g_trackingNewestOrigin = epoch;
+    g_trackingNewestTime = 0;
+    g_trackingFrame.originEpoch = epoch;
+    g_trackingFrame.allowed = false;
+    g_trackingFrame.headLocated = false;
+    g_trackingFrame.headFlags = 0;
+    for (auto& grip : g_trackingFrame.grip) { grip.located = false; grip.flags = 0; }
+    ReleaseSRWLockExclusive(&g_gripSampleLock);
+    return epoch;
+}
+
 // Hand steadiness - the filtered copies, same seqlocks and same contract as the raw getters above (false, output
 // untouched, when the hand has no valid pose). See controllers.h for who may read them.
 bool GetControllerPoseSteady(Hand hand, XrPosef& outPose)
@@ -1709,6 +1868,138 @@ bool GetControllerGripPoseSteady(Hand hand, XrPosef& outPose)
         }
     }
     return false;
+}
+
+// ===== THE POINTER POSE (trace docs/traces/20261202_1700_left_aim_mirror.md) =====
+// Jay 2026-12-02: the left hand's pointer / grapple aim "is pointing in a NW direction from the hand, unlike the right hands" -> "it's
+// treating both controllers offsets on the same direction" -> "Just do the fix ... 13' sounds about right in terms of how far the offset
+// is pushing it". The RIGHT hand = its runtime aim pose, unchanged. The LEFT hand = its runtime aim with the SIDEWAYS lean removed: the
+// aim's yaw in the left GRIP's frame (about the grip's +Y) taken out, its pitch kept - the ~13 deg sideways offset Jay sees goes, whatever
+// the runtime does per hand (a "mirror the right" construction is an exact no-op when the runtime already mirrors, as VDXR 6da20fe4's
+// source says it does - so it was not used). Used ONLY by the selection-wheel pointer and the grapple's hand aim (holster.cpp,
+// overlay.cpp, grappleaim.cpp, aimhook.cpp ComputeAbsoluteAim); every other aim reader keeps the runtime's pose. No left grip -> the
+// left's runtime aim (said once). SUPERSEDED in part by trace 20261202_1730 (option 1): the left aim is now turned by the baked grip
+// constants' mismatch (RigGripLeftPointerRot), not its yaw - the yaw undo measured 0.0 deg in FB4 (D-418).
+bool RigGripLeftPointerRot(float R[9], float* deg);   // boneblend.cpp (boneblend.h) - declared here to keep this file's includes
+namespace {
+XrQuaternionf PtrQMul(const XrQuaternionf& a, const XrQuaternionf& b)
+{
+    return { a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+             a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z };
+}
+XrQuaternionf PtrQConj(const XrQuaternionf& q) { return { -q.x, -q.y, -q.z, q.w }; }
+XrVector3f PtrQRot(const XrQuaternionf& q, const XrVector3f& v)
+{
+    const float tx = 2.0f * (q.y * v.z - q.z * v.y), ty = 2.0f * (q.z * v.x - q.x * v.z), tz = 2.0f * (q.x * v.y - q.y * v.x);
+    return { v.x + q.w * tx + (q.y * tz - q.z * ty), v.y + q.w * ty + (q.z * tx - q.x * tz), v.z + q.w * tz + (q.x * ty - q.y * tx) };
+}
+// inv(grip) x aim: the aim in the grip's frame.
+XrPosef PtrInGrip(const XrPosef& grip, const XrPosef& aim)
+{
+    const XrQuaternionf gi = PtrQConj(grip.orientation);
+    const XrVector3f d = { aim.position.x - grip.position.x, aim.position.y - grip.position.y, aim.position.z - grip.position.z };
+    XrPosef r{};
+    r.orientation = PtrQMul(gi, aim.orientation);
+    r.position = PtrQRot(gi, d);
+    return r;
+}
+// yaw (toward +x, deg) and pitch (up, deg) of a local -Z forward
+void PtrYawPitch(const XrQuaternionf& q, float& yaw, float& pitch)
+{
+    const XrVector3f f = PtrQRot(q, XrVector3f{ 0.0f, 0.0f, -1.0f });
+    yaw = atan2f(f.x, -f.z) * 57.2957795f;
+    pitch = asinf(f.y < -1.0f ? -1.0f : (f.y > 1.0f ? 1.0f : f.y)) * 57.2957795f;
+}
+volatile LONG g_ptrLines = 0;
+volatile LONG g_ptrNoGrip = 0;
+volatile LONG g_ptrLastDeg10 = -1;   // the last logged raw-vs-corrected angle, tenths of a degree
+bool PointerLeft(bool steady, XrPosef& outPose)
+{
+    XrPosef gL{}, aL{};
+    const bool haveL = steady ? GetControllerGripPoseSteady(kLeftHand, gL) : GetControllerGripPose(kLeftHand, gL);
+    const bool rawL = steady ? GetControllerPoseSteady(kLeftHand, aL) : GetControllerPose(kLeftHand, aL);
+    if (!rawL) { return false; }
+    if (!haveL) {
+        if (InterlockedCompareExchange(&g_ptrNoGrip, 1, 0) == 0) {
+            // [PROBE: AIMMIRROR] gate=none(shipped-on)  site=HEADSET  log-only=yes
+            LOG("controllers: [AIMMIRROR] the left pointer fell back to the runtime's left aim (no left grip pose) - said once");
+        }
+        outPose = aL;
+        return true;
+    }
+    // OPTION 1 (trace 20261202_1730; the yaw undo of trace _1700 measured 0.0 deg in FB4 - D-418): turn the aim, in the left GRIP's frame,
+    // by the rotation that carries the mirror of the RIGHT baked hand axis onto the LEFT's (boneblend.cpp GripLeftPointerRot), so the
+    // left beam sits on the DRAWN left hand as the right beam sits on the drawn right hand. Pre-multiplied in the grip frame.
+    const XrPosef rel = PtrInGrip(gL, aL);
+    float yaw = 0.0f, pitch = 0.0f;
+    PtrYawPitch(rel.orientation, yaw, pitch);
+    float M[9], turnDeg = 0.0f;
+    RigGripLeftPointerRot(M, &turnDeg);   // identity when the baked constants do not draw the hands
+    XrQuaternionf undo{ 0.0f, 0.0f, 0.0f, 1.0f };   // M as a quaternion (row-major rotation matrix)
+    {
+        const float tr = M[0] + M[4] + M[8];
+        if (tr > 0.0f) {
+            const float s = sqrtf(tr + 1.0f) * 2.0f;
+            undo = { (M[7] - M[5]) / s, (M[2] - M[6]) / s, (M[3] - M[1]) / s, 0.25f * s };
+        } else if (M[0] > M[4] && M[0] > M[8]) {
+            const float s = sqrtf(1.0f + M[0] - M[4] - M[8]) * 2.0f;
+            undo = { 0.25f * s, (M[1] + M[3]) / s, (M[2] + M[6]) / s, (M[7] - M[5]) / s };
+        } else if (M[4] > M[8]) {
+            const float s = sqrtf(1.0f + M[4] - M[0] - M[8]) * 2.0f;
+            undo = { (M[1] + M[3]) / s, 0.25f * s, (M[5] + M[7]) / s, (M[2] - M[6]) / s };
+        } else {
+            const float s = sqrtf(1.0f + M[8] - M[0] - M[4]) * 2.0f;
+            undo = { (M[2] + M[6]) / s, (M[5] + M[7]) / s, 0.25f * s, (M[3] - M[1]) / s };
+        }
+        const float qn = sqrtf(undo.x * undo.x + undo.y * undo.y + undo.z * undo.z + undo.w * undo.w);
+        if (qn > 0.5f && qn < 1.5f) { undo = { undo.x / qn, undo.y / qn, undo.z / qn, undo.w / qn }; }
+        else { undo = { 0.0f, 0.0f, 0.0f, 1.0f }; }
+    }
+    XrPosef out{};
+    out.orientation = PtrQMul(gL.orientation, PtrQMul(undo, rel.orientation));
+    out.position = aL.position;   // the ray's origin stays the runtime's
+    // [AIMMIRROR]: the first call, then when the left's raw-vs-corrected angle moves by > 2 deg (cap 40). Both hands' aim-in-grip yaw /
+    // pitch - the asymmetry Jay sees, in numbers.
+    {
+        const XrVector3f fa = PtrQRot(aL.orientation, XrVector3f{ 0.0f, 0.0f, -1.0f });
+        const XrVector3f fb = PtrQRot(out.orientation, XrVector3f{ 0.0f, 0.0f, -1.0f });
+        float c = fa.x * fb.x + fa.y * fb.y + fa.z * fb.z;
+        c = c > 1.0f ? 1.0f : (c < -1.0f ? -1.0f : c);
+        const LONG deg10 = static_cast<LONG>(acosf(c) * 572.957795f + 0.5f);
+        const LONG last = g_ptrLastDeg10;
+        if ((last < 0 || deg10 > last + 20 || deg10 < last - 20) && g_ptrLines < 40 &&
+            InterlockedCompareExchange(&g_ptrLastDeg10, deg10, last) == last) {
+            InterlockedIncrement(&g_ptrLines);
+            float yR = 0.0f, pR = 0.0f;
+            XrPosef gR{}, aR{};
+            const bool haveR = GetControllerGripPose(kRightHand, gR) && GetControllerPose(kRightHand, aR);
+            if (haveR) { PtrYawPitch(PtrInGrip(gR, aR).orientation, yR, pR); }
+            float yN = 0.0f, pN = 0.0f;
+            PtrYawPitch(PtrQMul(undo, rel.orientation), yN, pN);
+            // [PROBE: AIMMIRROR] gate=none(shipped-on)  site=HEADSET  log-only=yes
+            LOG("controllers: [AIMMIRROR] %sleft pointer turned onto the drawn left hand (the baked constants' mismatch %.2f deg): the ray "
+                "turned %.1f deg | aim in grip (yaw toward the grip's +x / pitch up, deg): LEFT runtime %+.1f / %+.1f -> pointer %+.1f / "
+                "%+.1f | RIGHT (unchanged) %s%+.1f / %+.1f%s", last < 0 ? "FIRST (logged unconditionally) - " : "", turnDeg,
+                deg10 / 10.0f, yaw, pitch, yN, pN, haveR ? "" : "(no pose) ", yR, pR, steady ? " [steady]" : "");
+        }
+    }
+    outPose = out;
+    return true;
+}
+}  // namespace
+
+bool GetControllerPointerPose(Hand hand, XrPosef& outPose)
+{
+    if (hand == kRightHand) { return GetControllerPose(kRightHand, outPose); }
+    if (hand != kLeftHand) { return false; }
+    return PointerLeft(false, outPose);
+}
+
+bool GetControllerPointerPoseSteady(Hand hand, XrPosef& outPose)
+{
+    if (hand == kRightHand) { return GetControllerPoseSteady(kRightHand, outPose); }
+    if (hand != kLeftHand) { return false; }
+    return PointerLeft(true, outPose);
 }
 
 // The melee copies (comfort_melee_steady) - same seqlocks, same contract.
@@ -1797,13 +2088,31 @@ bool GetControllerStickClick(Hand hand, bool& outPressed)
     return true;
 }
 
-bool GetControllerSqueeze(Hand hand, float& outValue)
+bool GetControllerSqueezeRaw(Hand hand, float& outValue)
 {
     if ((hand != kLeftHand && hand != kRightHand) || !g_squeezeActive[hand]) {
         return false;
     }
     outValue = g_squeezeValue[hand];
     return true;
+}
+
+bool GetControllerSqueeze(Hand hand, float& outValue)
+{
+    if (!GetControllerSqueezeRaw(hand, outValue)) { return false; }
+    if (g_gripInputMask & (1u << static_cast<unsigned>(hand))) { outValue = 0.0f; }
+    return true;
+}
+
+ControllerGripInputScope::ControllerGripInputScope(unsigned mask) noexcept
+    : previousMask_(g_gripInputMask)
+{
+    g_gripInputMask |= mask & 3u;
+}
+
+ControllerGripInputScope::~ControllerGripInputScope() noexcept
+{
+    g_gripInputMask = previousMask_;
 }
 
 bool GetControllerFingerInputs(int h, ft::Inputs* out)
@@ -1892,6 +2201,7 @@ bool GetHapticStats(Hand hand, long& outOk, long& outFail, int& outLastResult)
 
 void ControllersShutdown()
 {
+    ResetGripSamples();
     for (int h = 0; h < 2; ++h) {
         if (g_handSpace[h] != XR_NULL_HANDLE && xrDestroySpace_) {
             xrDestroySpace_(g_handSpace[h]);

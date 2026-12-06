@@ -54,6 +54,7 @@ public:
     // gameDir empty = discovery (the first candidate); releaseDir empty = GitHub (kRepoUrl) or nothing
     void Init(const fs::path& gameDir, const std::wstring& releaseDir);
     void SelectGame(const fs::path& game);
+    void ChooseGame(const fs::path& game);   // "Change folder...": SelectGame + remember it (launcher_game.txt) for the next start
     void Refresh();
     const Snapshot& Snap() const { return s_; }
 

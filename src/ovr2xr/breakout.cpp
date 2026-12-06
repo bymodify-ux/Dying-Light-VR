@@ -475,4 +475,92 @@ void BreakoutTick(void* playerVis)
     }
 }
 
+// ---- rig_finisher_standdown: the finisher grab read (trace docs/traces/20261206_2106_finisher_standdown_dropattack.md) ----
+// The player's GrabController holds the game's canned finishers as grab types (OUR gamedll ToString, GrabController slot 25 +D294C0;
+// ENGINE_ARCHITECTURE "Finishers / Takedown", BINARY READ 2026-12-06): 7 JumpAttack, 8 JumpAttackBlunt (the Drop Attack), 10 Scalping (the
+// Stun Kill), 11 FinisherBack, 12 FinisherBackFast (the Takedown). Same reads and thread as BreakoutTick, its own state: it never calls
+// the game and never switches the breakout off. g_finMs is read by FinisherGrabActive from boneblend.cpp cutscene::Before (game thread).
+namespace {
+volatile ULONGLONG g_finMs = 0;     // last tick a finisher grab was held (GetTickCount64), 0 = not
+volatile LONG g_finType = -1;       // its grab type, -1 = none
+bool g_finWas = false;
+uintptr_t g_finEnemy = 0;
+int g_finTypeNow = -1;
+bool g_finSaidOff = false;
+long g_finLines = 0;
+bool IsFinisherType(int t) { return t == 7 || t == 8 || t == 10 || t == 11 || t == 12; }
+}  // namespace
+
+void FinisherGrabTick(void* playerVis, bool on)
+{
+    if (!on) {
+        g_finMs = 0;
+        g_finType = -1;
+        g_finWas = false;
+        g_finEnemy = 0;
+        return;
+    }
+    if (!playerVis) { return; }
+    uintptr_t player = 0;
+    if (!ReadPtr(reinterpret_cast<uintptr_t>(playerVis) + kVisPlayerOff, &player) || !player) { return; }
+    if (!CheckPlayer(player)) {
+        g_finMs = 0;
+        if (!g_finSaidOff) {
+            g_finSaidOff = true;
+            // [PROBE: FINISHER] gate=rig_finisher_standdown  site=FLAT  log-only=yes
+            LOG("breakout: [FINISHER] OFF - the player build check refused or the breakout read faulted earlier (see the [BREAKOUT] "
+                "line): no finisher grab is read this launch, so rig_finisher_standdown stands down only for the Drop Attack's melee "
+                "state 16");
+        }
+        return;
+    }
+    uintptr_t gc = 0, ea = 0, eb = 0;
+    unsigned char active = 0;
+    if (!ReadPtr(player + kGcOff, &gc) || !gc || !ReadByte(gc + kGcActiveOff, &active) || !ReadPtr(gc + kGcEnemyAOff, &ea) ||
+        !ReadPtr(gc + kGcEnemyBOff, &eb)) {
+        g_finMs = 0;   // a player being built / torn down: nothing held
+        g_finWas = false;
+        g_finEnemy = 0;
+        return;
+    }
+    const bool grabbed = active != 0 && ea != 0 && eb != 0;
+    const breakout::GrabEdge edge = breakout::Edges(g_finWas, g_finEnemy, grabbed, ea);
+    if (edge.ended && g_finLines < kMaxEventLines && IsFinisherType(g_finTypeNow)) {
+        ++g_finLines;
+        // [PROBE: FINISHER] gate=rig_finisher_standdown  site=HEADSET  log-only=yes
+        LOG("breakout: [FINISHER] GRAB END - type %d", g_finTypeNow);
+    }
+    if (edge.ended) { g_finTypeNow = -1; }
+    if (edge.started) {
+        int type = -1;
+        if (!VCallInt(player, kTypeSlotOff, &type)) { type = -1; }
+        g_finTypeNow = type;
+        if (g_finLines < kMaxEventLines) {
+            ++g_finLines;
+            // [PROBE: FINISHER] gate=rig_finisher_standdown  site=HEADSET  log-only=yes
+            LOG("breakout: [FINISHER] GRAB START - type %d (%s) | game thread %lu", type,
+                IsFinisherType(type) ? "a finisher: the rig stands down" : "not a finisher (7/8/10/11/12): the rig keeps the arms",
+                GetCurrentThreadId());
+        }
+    }
+    g_finWas = grabbed;
+    g_finEnemy = grabbed ? ea : 0;
+    if (grabbed && IsFinisherType(g_finTypeNow)) {
+        g_finType = g_finTypeNow;
+        g_finMs = GetTickCount64();
+    } else {
+        g_finType = -1;
+        g_finMs = 0;
+    }
+}
+
+bool FinisherGrabActive()
+{
+    const ULONGLONG t = g_finMs;
+    const ULONGLONG now = GetTickCount64();
+    return t != 0 && now >= t && now - t < 250;
+}
+
+int FinisherGrabType() { return FinisherGrabActive() ? static_cast<int>(g_finType) : -1; }
+
 }  // namespace dlvr

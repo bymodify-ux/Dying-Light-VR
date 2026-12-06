@@ -46,6 +46,47 @@ int main()
         CHECK(!EpicAppName("{not json", &app));
         CHECK(EpicAppName("\xEF\xBB\xBF{\"DisplayName\": \"Dying Light\", \"AppName\": \"Fox\"}", &app) && app == "Fox");
     }
+    {   // the Epic PREVIEW launcher's installations.jsonl - a tester's file (2026-12-01), shape kept, long fields trimmed
+        const std::string f =
+            "{\"version\":1,\"writtenAt\":\"2026-11-30T17:23:30Z\",\"entries\":6}\n"
+            "{\"installationId\":\"643B\",\"complete\":true,\"dir\":\"C:\\\\Games\\\\DyingLight\",\"namespace\":\"2c42\",\"itemId\":\"c747\","
+            "\"artifactId\":\"f653\",\"version\":\"FOLL_1.55.1\",\"parentInstallationId\":\"F7A6\",\"sidecar\":{\"revision\":0},"
+            "\"launchCommand\":\"\",\"launchExecutable\":\"\"}\n"
+            "{\"installationId\":\"AD22\",\"dir\":\"C:\\\\Games\\\\Fortnite\",\"namespace\":\"fn\",\"itemId\":\"4fe7\",\"artifactId\":\"Fortnite\","
+            "\"launchExecutable\":\"FortniteGame/Binaries/Win64/FortniteBootstrapper.exe\"}\n"
+            "{\"installationId\":\"F7A6\",\"complete\":true,\"dir\":\"C:\\\\Games\\\\DyingLight\",\"platform\":\"Windows\",\"namespace\":\"2c42\","
+            "\"itemId\":\"9421\",\"artifactId\":\"04a5\",\"version\":\"DL_1.55.1\",\"tags\":[\"\"],\"sidecar\":{\"revision\":0},"
+            "\"launchCommand\":\"\",\"launchExecutable\":\"DyingLightGame.exe\"}\r\n"
+            "{\"installationId\":\"AD22\",\"dir\":\"C:\\\\Games\\\\Fortnite\",\"namespace\":\"fn\",\"dependencyConfig\":{\"entries\":{\"x\":"
+            "{\"namespace\":\"fn\"}}},\"launchExecutable\":\"FortniteGame/Binaries/Win64/FortniteBootstrapper.exe\"}\n";
+        const auto v = EpicPreviewInstalls(f);
+        CHECK(v.size() == 1);
+        CHECK(v.size() == 1 && v[0].dir == "C:\\Games\\DyingLight" && v[0].launchId == "2c42:9421:04a5");
+        const LaunchCmd c = LaunchFor(Store::Epic, L"C:\\Games\\DyingLight", v.empty() ? "" : v[0].launchId, "", L"");
+        CHECK(c.file == L"com.epicgames.launcher://apps/2c42:9421:04a5?action=launch&silent=true" && c.viaShell);
+        // MADE TO MISS: a DLC record (parentInstallationId set) and a look-alike exe name are refused
+        CHECK(EpicPreviewInstalls("{\"installationId\":\"A\",\"dir\":\"D:\\\\DL\",\"namespace\":\"n\",\"itemId\":\"i\",\"artifactId\":\"a\","
+                                  "\"parentInstallationId\":\"B\",\"launchExecutable\":\"DyingLightGame.exe\"}\n").empty());
+        CHECK(EpicPreviewInstalls("{\"installationId\":\"A\",\"dir\":\"D:\\\\DL\",\"namespace\":\"n\",\"itemId\":\"i\",\"artifactId\":\"a\","
+                                  "\"launchExecutable\":\"DyingLightGame.exe.bak\"}\n").empty());
+        // a path prefix and any case are the same exe
+        CHECK(EpicPreviewInstalls("{\"installationId\":\"A\",\"dir\":\"D:\\\\DL\",\"namespace\":\"n\",\"itemId\":\"i\",\"artifactId\":\"a\","
+                                  "\"launchExecutable\":\"bin/DYINGLIGHTGAME.EXE\"}").size() == 1);
+        // APPENDED: a later record for the same id replaces the earlier - here it moved the game, then it stopped matching
+        const std::string moved =
+            "{\"installationId\":\"A\",\"dir\":\"D:\\\\Old\",\"namespace\":\"n\",\"itemId\":\"i\",\"artifactId\":\"a\",\"launchExecutable\":\"DyingLightGame.exe\"}\n"
+            "{\"installationId\":\"A\",\"dir\":\"E:\\\\New\",\"namespace\":\"n\",\"itemId\":\"i\",\"artifactId\":\"a\",\"launchExecutable\":\"DyingLightGame.exe\"}\n";
+        const auto m = EpicPreviewInstalls(moved);
+        CHECK(m.size() == 1 && m[0].dir == "E:\\New");
+        CHECK(EpicPreviewInstalls(moved + "{\"installationId\":\"A\",\"dir\":\"E:\\\\New\",\"launchExecutable\":\"\"}\n").empty());
+        // a missing id part, malformed lines, an empty file
+        CHECK(EpicPreviewInstalls("{\"installationId\":\"A\",\"dir\":\"D:\\\\DL\",\"namespace\":\"n\",\"itemId\":\"\",\"artifactId\":\"a\","
+                                  "\"launchExecutable\":\"DyingLightGame.exe\"}\n").empty());
+        CHECK(EpicPreviewInstalls("{not json\n\n[1,2]\n").empty());
+        CHECK(EpicPreviewInstalls("").empty());
+        CHECK(EpicPreviewInstalls("\xEF\xBB\xBF{\"installationId\":\"A\",\"dir\":\"D:\\\\DL\",\"namespace\":\"n\",\"itemId\":\"i\",\"artifactId\":\"a\","
+                                  "\"launchExecutable\":\"DyingLightGame.exe\"}").size() == 1);
+    }
     {
         std::string id;
         CHECK(GogIdFromInfoName("goggame-1207658997.info", &id) && id == "1207658997");

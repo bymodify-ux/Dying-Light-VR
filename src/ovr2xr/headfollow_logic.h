@@ -49,6 +49,53 @@ inline Step Update(State& s, unsigned long long obj, float h, bool fold)
     return st;
 }
 
+// ===== PHYSICAL CLIMBING: the fold during a hold and after it (trace 20261128_1430 B1; Jay: "What's going to look the best. Not having
+// the arms break." -> "Yes, build all three"). RUN CL23: with the fold frozen through a hold, the release folded the whole head turn in
+// ONE update (132-145 deg) and both arms flipped. Here the fold moves toward a TARGET at a limited rate: during a hold the target is the
+// grab-time fold plus the head turn, capped, and only while the head is turned away from the wall (a mantle is only requested with the
+// head within 70 deg of the wall, and the game's start gates read the body frame - so there the body stays where it was at the grab);
+// after the hold the target is the head, reached at the same rate. The camera addend is always h - folded: the view never moves.
+constexpr float kClimbFoldCapDeg      = 60.0f;    // the most the body turns off its grab-time facing during a hold (starting value)
+constexpr float kClimbFoldRateDegPerS = 450.0f;   // the fold's speed in a hold and in the catch-up after it (starting value)
+constexpr float kClimbFacingDot       = 0.342f;   // cos 70 deg - mantle_logic's FacingWall test
+
+// Fold toward target, at most maxStep degrees this update (maxStep < 0: no limit). Same fields as Update.
+inline Step UpdateToward(State& s, unsigned long long obj, float h, float target, float maxStep)
+{
+    if (obj != s.obj) {
+        s.obj = obj;
+        s.folded = 0.0f;
+    }
+    Step st{ 0.0f, 0.0f };
+    float d = Wrap180(target - s.folded);
+    if (!std::isfinite(d)) { d = 0.0f; }
+    if (maxStep >= 0.0f && std::fabs(d) > maxStep) { d = d > 0.0f ? maxStep : -maxStep; }
+    st.addToFields = d;
+    s.folded = Wrap180(s.folded + d);
+    st.addend = Wrap180(h - s.folded);
+    return st;
+}
+
+// The hold's fold target: the grab-time fold plus the head's turn from it, capped to +-capDeg.
+inline float ClimbFoldTarget(float ref, float h, float capDeg)
+{
+    float t = Wrap180(h - ref);
+    if (t > capDeg) { t = capDeg; }
+    if (t < -capDeg) { t = -capDeg; }
+    return Wrap180(ref + t);
+}
+
+// How far the body may turn: 0 while the head faces the wall within 70 deg (headIntoWallDot >= cos 70), rising to 1 at 90 deg (dot 0)
+// and beyond. NaN (no wall direction known) = 0: the body stays as at the grab, as before this change.
+inline float ClimbAwayWeight(float headIntoWallDot)
+{
+    if (!std::isfinite(headIntoWallDot)) { return 0.0f; }
+    float w = (kClimbFacingDot - headIntoWallDot) / kClimbFacingDot;
+    if (w < 0.0f) { w = 0.0f; }
+    if (w > 1.0f) { w = 1.0f; }
+    return w;
+}
+
 // ===== The arm solve's BODY-FACING yaw - docs/SPEC-BODY-FACING-YAW-2026-10-19.md =====
 // The solve's own yaw (bodyYaw) is the OpenXR->game MAPPING yaw; the body the engine turned sits `folded` degrees away from
 // it. §6.1: +d degrees in the player's yaw fields is -d * pi/180 in the solve's convention (a READING - §6.4 checks it).

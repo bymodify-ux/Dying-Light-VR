@@ -35,6 +35,42 @@ std::string ReadText(const fs::path& p)
     return s;
 }
 
+fs::path ExeDirPath()
+{
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    return fs::path(exe).parent_path();
+}
+
+// The folder the player picked with "Change folder..." (a tester, 2026-12-01: the launcher forgot it on every start - nothing
+// saved it). One UTF-8 line beside the exe, like launcher.log.
+fs::path SavedGamePath() { return ExeDirPath() / L"launcher_game.txt"; }
+
+bool HoldsGame(const fs::path& g)
+{
+    std::error_code ec;
+    return !g.empty() && fs::exists(g / L"DyingLightGame.exe", ec);
+}
+
+// The Epic Games launcher PREVIEW's install list (launcher_launch.h EpicPreviewInstalls). The negative path says so.
+std::vector<EpicPreviewInstall> ReadEpicPreview()
+{
+    wchar_t la[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH) == 0) {
+        Log("epic preview: LOCALAPPDATA not set - installations.jsonl not read");
+        return {};
+    }
+    const fs::path f = fs::path(la) / L"com.epicgames.eglv2" / L"installations.jsonl";
+    std::string text;
+    if (!ReadAllBytes(f, &text)) {
+        Log("epic preview: no " + W2U(f.wstring()));
+        return {};
+    }
+    const auto v = EpicPreviewInstalls(text);
+    Log("epic preview: " + std::to_string(v.size()) + " Dying Light record(s) in " + W2U(f.wstring()));
+    return v;
+}
+
 setup::VcVersion FileVersion(const fs::path& f)
 {
     DWORD h = 0;
@@ -104,6 +140,35 @@ void LauncherApp::Init(const fs::path& gameDir, const std::wstring& releaseDir)
     releaseDir_ = releaseDir;
     s_.candidates.clear();
     for (const auto& c : setup::FindGames(setup::DiscoveryOptions{})) { s_.candidates.push_back(c.folder); }
+    for (const auto& e : ReadEpicPreview()) {   // the preview launcher keeps no Manifests\*.item, which FindGames reads
+        const fs::path g = fs::u8path(e.dir);
+        if (!HoldsGame(g)) {
+            Log("epic preview: " + e.dir + " has no DyingLightGame.exe - skipped");
+            continue;
+        }
+        bool known = false;
+        for (const auto& c : s_.candidates) {
+            std::error_code ec;
+            if (fs::equivalent(c, g, ec)) { known = true; }
+        }
+        if (!known) {
+            s_.candidates.push_back(g);
+            Log("found Dying Light (Epic preview installations.jsonl): " + e.dir);
+        }
+    }
+    fs::path saved;
+    {
+        std::string t = ReadText(SavedGamePath());
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) { t.pop_back(); }
+        if (!t.empty()) {
+            if (HoldsGame(fs::u8path(t))) {
+                saved = fs::u8path(t);
+                Log("game folder: saved choice " + t);
+            } else {
+                Log("game folder: saved choice " + t + " has no DyingLightGame.exe - ignored");
+            }
+        }
+    }
     const setup::Gpu g = setup::BestGpu();
     const setup::Recommendation rec = setup::Recommend(g.name, g.vendor);
     s_.gpuName = g.name;
@@ -121,7 +186,25 @@ void LauncherApp::Init(const fs::path& gameDir, const std::wstring& releaseDir)
     } else {
         s_.releaseWhy = "Press Check for updates to get the latest version.";
     }
-    SelectGame(!gameDir.empty() ? gameDir : (s_.candidates.empty() ? fs::path() : s_.candidates[0]));
+    SelectGame(!gameDir.empty() ? gameDir : !saved.empty() ? saved : (s_.candidates.empty() ? fs::path() : s_.candidates[0]));
+}
+
+void LauncherApp::ChooseGame(const fs::path& game)
+{
+    SelectGame(game);
+    if (!HoldsGame(game)) {
+        Log("game folder: NOT saved - " + W2U(game.wstring()) + " has no DyingLightGame.exe");
+        return;
+    }
+    const std::string t = W2U(game.wstring()) + "\n";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, SavedGamePath().c_str(), L"wb") != 0 || !f) {
+        Log("game folder: NOT saved - could not write " + W2U(SavedGamePath().wstring()));
+        return;
+    }
+    const bool ok = std::fwrite(t.data(), 1, t.size(), f) == t.size();
+    std::fclose(f);
+    Log(std::string("game folder: ") + (ok ? "saved to " : "NOT saved - short write to ") + W2U(SavedGamePath().wstring()));
 }
 
 void LauncherApp::SelectGame(const fs::path& game)
@@ -153,7 +236,15 @@ void LauncherApp::SelectGame(const fs::path& game)
                 epicApp_ = app;
             }
         }
-        Log("epic: AppName " + (epicApp_.empty() ? std::string("NOT FOUND") : epicApp_));
+        if (!epicApp_.empty()) {
+            Log("epic: AppName " + epicApp_);
+        } else {
+            for (const auto& e : ReadEpicPreview()) {
+                if (fs::equivalent(fs::u8path(e.dir), game, ec)) { epicApp_ = e.launchId; }
+            }
+            Log(epicApp_.empty() ? std::string("epic: AppName NOT FOUND (Manifests and preview installations.jsonl)")
+                                 : "epic: launch id " + epicApp_ + " (preview launcher)");
+        }
     } else if (s_.store == setup::Store::Gog) {
         std::error_code ec;
         for (auto it = fs::directory_iterator(game, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {

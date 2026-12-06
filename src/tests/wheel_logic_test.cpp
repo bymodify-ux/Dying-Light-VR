@@ -3,6 +3,7 @@
 #include "wheel_logic.h"
 
 #include <cstdio>
+#include <limits>
 
 using namespace dlvr::wheel;
 
@@ -155,8 +156,57 @@ static void target_slot()
     CHECK(TargetSlot(Slot::None, 4) == Slot::None);
 }
 
+// The fists badge (trace 20261202_1545): centre 248 units below the wheel centre, hit radius 36, scaled from the crop's width. Two
+// headsets' crop widths (any width works - the unit is width / 1000) and the controls that must MISS.
+static void fists_badge()
+{
+    const float quest[4] = { -0.50f, 0.50f, -0.26f, 0.26f };   // a 1.00 m crop -> 1 mm per unit
+    const float other[4] = { -0.31f, 0.29f, -0.15f, 0.16f };   // a 0.60 m, off-centre crop -> 0.6 mm per unit
+    CHECK(FistsBadgeUnit(quest) > 0.00099f && FistsBadgeUnit(quest) < 0.00101f);
+    // layout 1 (trace 20261202_1640): fists 70 units LEFT, drop 70 units RIGHT, both 248 below the centre
+    CHECK(BadgeAt(quest, -0.070f, -0.248f) == kBadgeFists);     // the fists badge's centre
+    CHECK(BadgeAt(quest, 0.070f, -0.248f) == kBadgeDrop);       // the drop badge's centre
+    CHECK(BadgeAt(quest, -0.070f + 0.035f, -0.248f) == kBadgeFists);   // inside the fists' hit radius
+    CHECK(BadgeAt(quest, -0.070f + 0.037f, -0.248f) == kBadgeNone);    // just outside it (and not yet the drop's)
+    CHECK(BadgeAt(quest, 0.0f, -0.248f) == kBadgeNone);         // between them: neither (2 x 36 < 140)
+    CHECK(BadgeAt(quest, 0.0f, -0.186f) == kBadgeNone);         // the bottom slot's lower edge: NOT a badge
+    CHECK(BadgeAt(quest, 0.0f, 0.0f) == kBadgeNone);            // the wheel centre: NOT a badge
+    CHECK(BadgeAt(other, 0.070f * 0.6f, -0.248f * 0.6f) == kBadgeDrop);   // scales with the crop
+    CHECK(BadgeAt(other, 0.070f, -0.248f) == kBadgeNone);       // the other headset's unscaled point misses
+    const float bad[4] = { 0.5f, -0.5f, 0.0f, 0.0f };           // inverted extents: unusable
+    CHECK(FistsBadgeUnit(bad) == 0.0f && BadgeAt(bad, -0.070f, -0.248f) == kBadgeNone);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(BadgeAt(quest, nan, -0.248f) == kBadgeNone);
+}
+
+// The pointer (trace 20261202_1640): a ray against the wheel plane. Plane: centre (0, 1.5, -1), right +x, up +y, normal +z (toward the
+// viewer at the origin). Hits, and the misses that must not pick.
+static void pointer_ray()
+{
+    const float c[3] = { 0.0f, 1.5f, -1.0f }, r[3] = { 1.0f, 0.0f, 0.0f }, u[3] = { 0.0f, 1.0f, 0.0f }, n[3] = { 0.0f, 0.0f, 1.0f };
+    float dx = 0, dy = 0, t = 0;
+    const float o[3] = { 0.1f, 1.2f, 0.0f };
+    const float d[3] = { 0.0f, 0.0f, -1.0f };                     // straight at the plane
+    CHECK(WheelRayHit(o, d, c, r, u, n, &dx, &dy, &t) == 1);
+    CHECK(dx > 0.099f && dx < 0.101f && dy > -0.301f && dy < -0.299f && t > 0.999f && t < 1.001f);
+    const float s = 0.70710678f;
+    const float d2[3] = { s, 0.0f, -s };                          // 45 deg to the right: dx = +1 m at t = sqrt 2
+    CHECK(WheelRayHit(o, d2, c, r, u, n, &dx, &dy, &t) == 1 && dx > 1.099f && dx < 1.101f && t > 1.41f && t < 1.42f);
+    const float away[3] = { 0.0f, 0.0f, 1.0f };                   // pointing away: miss
+    CHECK(WheelRayHit(o, away, c, r, u, n, &dx, &dy, &t) == 0);
+    const float flat[3] = { 1.0f, 0.0f, 0.0f };                   // parallel to the plane: miss
+    CHECK(WheelRayHit(o, flat, c, r, u, n, &dx, &dy, &t) == 0);
+    const float behind[3] = { 0.0f, 1.5f, -2.0f };                // origin behind the plane, pointing further away: miss
+    CHECK(WheelRayHit(behind, d, c, r, u, n, &dx, &dy, &t) == 0);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float dn[3] = { nan, 0.0f, -1.0f };
+    CHECK(WheelRayHit(o, dn, c, r, u, n, &dx, &dy, &t) == 0);
+}
+
 int main()
 {
+    fists_badge();
+    pointer_ray();
     tap_before_lead();
     release_after_lead_is_game_tap();
     open_at_750();

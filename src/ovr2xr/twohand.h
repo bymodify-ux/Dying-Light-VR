@@ -115,5 +115,12 @@ bool TwoHandGrippingMelee();
 // The same published state for ANY kind (gun or melee): the left hand is on the weapon. Lock-free. handcoll.cpp: a gripping
 // left hand is not an empty hand.
 bool TwoHandGripping();
+// PISTOL two-hand (trace 20261204_2017): true while the right hand holds a pistol / revolver and the drawn left palm is inside its
+// two-hand zone (Jay's line) or the pistol is gripped two-handed - the manual reload's mag grab gives way there (reload.cpp DriveSteps).
+// Lock-free: one bool test + two interlocked reads. Written by TwoHandFeedPlaced (HookTail), read by ReloadTick after it, same thread.
+bool TwoHandPistolClaimsLeft();
+// HookTail (trace 20261204_2036): true = the right hand holds a PISTOL - read its grip element ("Holder" / "holder_0") world this update
+// and pass it as TwoHandFeedPlaced's holder34. One bool test + one interlocked read.
+bool TwoHandWantsPistolFrame();
 
 }  // namespace dlvr

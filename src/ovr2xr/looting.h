@@ -11,7 +11,7 @@
 
 namespace dlvr {
 
-extern bool  LootByHand;       // loot_by_hand - master. DEFAULT ON (was OFF, Tier C).
+extern bool  LootByHand;       // loot_by_hand - the SEARCH by hand. DEFAULT ON. The gather / machine / yield below run while it OR body_grab (2026-12-04)
 extern float LootReachM;       // loot_reach_m - hand to the body's world box
 extern float LootStillSpeed;   // loot_still_speed - m/s, the hand counts as still below it
 extern float LootSettleS;      // loot_settle_s - still this long before the search starts
@@ -19,13 +19,17 @@ extern bool  DiagLootWhy;      // diag_loot_why - the [LOOTWHY] probe (log-only,
 
 // Once per scePad poll, AFTER HolsterPoll / HolsterLeftPoll / TwoHandPoll and BEFORE the grip block. The *Owns flags = those already
 // took this press of that grip. withholdL1 / withholdR1 come back true while that hand is settling or searching on a body.
-// loot_by_hand=0 -> returns at its first test, both false.
+// loot_by_hand=0 AND body_grab=0 -> returns at its first test, both false. loot_by_hand=0, body_grab=1 -> every press in reach drags.
 void LootPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bool& withholdR1);
+
+// Pad-thread only, after LootPoll: left=1/right=2 lack a completed limb-query
+// decision, including an unresolved timeout. Does not alter loot state.
+unsigned LootGripWaitingMask();
 
 // Hip yield (spec 2026-10-26-roomscale-physical-crouch-design §2.4): from HolsterPoll / HolsterLeftPoll (the same scePad poll, BEFORE
 // LootPoll), on a hip press edge (pressEdge true - starts the wait clock) and while that press is Pending. hand 0 = LEFT, 1 = RIGHT.
 // Yes = a body / severed limb under the hand takes the press; Pending = the limb reading is due; No = the holster fires (also
-// loot_by_hand off / not installed / no hand pose). outDist = that body's / limb's distance (-1 = none), outLimb = it is a limb,
+// loot_by_hand and body_grab off / not installed / no hand pose; a plain container never with loot_by_hand off). outDist = that body's / limb's distance (-1 = none), outLimb = it is a limb,
 // outWaitS = seconds since the edge. (A lid / chest item under the hand is asked of lidhand by the hips BEFORE this - trace 20261119_1240.)
 holster::Yield LootYieldAt(int hand, bool pressEdge, float* outDist, bool* outLimb, double* outWaitS);
 

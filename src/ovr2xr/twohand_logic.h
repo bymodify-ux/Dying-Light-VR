@@ -126,7 +126,8 @@ inline bool NormMesh(const char* in, char* out, size_t n)
 }
 
 // ---- classification (spec section 2) ----
-enum class Kind { None = 0, Firearm = 1, Melee = 2 };
+// Pistol (2026-12-04, trace 20261204_2017): the pistols / revolvers - the left hand drawn holding the grip, the right hand aims alone.
+enum class Kind { None = 0, Firearm = 1, Melee = 2, Pistol = 3 };
 struct Class { Kind kind; const char* why; };
 
 inline bool InList(const char* s, const char* const* list, unsigned n)
@@ -649,6 +650,34 @@ inline Class ClassifyWithType(const char* cls, const char* meshNorm, bool descOk
     // BETA (2026-10-28, beta_textscan hit): this reason ships as readable text (a %s value) - the INV reference is dropped here
     // (leak hardening); src/ keeps it.
     return { Kind::Melee, "two-handed melee by the ItemType (15..17) - the TwoHanded flag is clear or unreadable" };
+}
+// PISTOL two-hand (Jay 2026-12-04, trace 20261204_2017): ItemType 18 (INV-670: the held pistol and the Walker revolver) with a pistol /
+// revolver mesh. Type 18 ALSO covers the SMGs (wn_smg_harraneagle, wn_submachine_a / _d - 708 archived classify lines), which Jay did not
+// ask for - the mesh test keeps them out. Applied only to a None answer, so no table / melee / chainsaw verdict changes.
+inline bool IsPistolMesh(const char* m)
+{
+    return m && (std::strncmp(m, "wn_pistol", 9) == 0 || std::strncmp(m, "wn_revolver", 11) == 0);
+}
+inline Class ClassifyPistol(const Class& c, const char* cls, const char* meshNorm, bool typeOk, int itemType)
+{
+    if (c.kind != Kind::None || !cls || std::strcmp(cls, "FireWeaponVis") != 0 || !typeOk || itemType != 18 || !IsPistolMesh(meshNorm)) {
+        return c;
+    }
+    return { Kind::Pistol, "pistol - the two-hand hold (the game's own stand pose)" };
+}
+// The pistol grab zone (twohand_pistol.inc, Jay's line): p = the drawn left palm in the right frame. Inside = within the ball (c, r) -
+// enter below r, stay up to 1.2 r (SphereZone's hysteresis) - AND on the kept side of both planes (plane.xyz . p >= plane.w; no
+// hysteresis on the planes). dist = |p - c|.
+inline bool PistolZone(bool wasIn, const float p[3], const float c[3], float r, const float plane[2][4], float* dist)
+{
+    const float dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
+    *dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const bool ball = wasIn ? (*dist <= r * 1.2f) : (*dist < r);
+    if (!ball) { return false; }
+    for (int i = 0; i < 2; ++i) {
+        if (plane[i][0] * p[0] + plane[i][1] * p[1] + plane[i][2] * p[2] < plane[i][3]) { return false; }
+    }
+    return true;
 }
 // w expressed in frame f (f.R orthonormal): f.R^T (w - f.t).
 inline void PointInFrame(const Xf& f, const float w[3], float out[3])

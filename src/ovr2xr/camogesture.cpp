@@ -43,7 +43,7 @@
 namespace dlvr {
 
 // [DEP: camo_gesture] required-for=the camouflage gesture master (CamoGesture): the wipe detector (CamoGesturePadPoll), the limb
-//      detour (+21B480) and the start (CamoGestureTick). Needs body_grab=1 + loot_by_hand=1 (both ship ON). Compiled ON - Jay
+//      detour (+21B480) and the start (CamoGestureTick). Needs body_grab=1 (ships ON; loot_by_hand not needed since the 2026-12-04 untangle). Compiled ON - Jay
 //      2026-11-07 after RUN CG1 (INV-705, "bodies do work"): "Ship on." tree=INERT at 0 (no detour installed, one bool test per poll /
 //      update).
 bool  CamoGesture = true;
@@ -282,7 +282,8 @@ __int64 __fastcall SpawnHook(__int64 a1, void* a2, __int64 a3, int a4, float* a5
 
 const char* Resolve()   // nullptr = live; else why it refused
 {
-    if (!BodyGrab || !LootByHand) { return "body_grab and loot_by_hand must both be 1 (the gesture reads body grab's hold)"; }
+    // untangle (trace 20261204_1405): loot_by_hand no longer needed - body grab's hold runs without it
+    if (!BodyGrab) { return "body_grab must be 1 (the gesture reads body grab's hold)"; }
     HMODULE gd = GetModuleHandleA("gamedll_x64_rwdi.dll");
     HMODULE en = GetModuleHandleA("engine_x64_rwdi.dll");
     if (!gd || !en) { return "gamedll / engine not loaded"; }
@@ -320,13 +321,12 @@ const char* Resolve()   // nullptr = live; else why it refused
     // [PROBE: CAMOWIPE] gate=camo_gesture  site=FLAT  log-only=no
     LOG("camogesture: [CAMOWIPE] LIVE (logged unconditionally at camo_gesture=1) - build %s | start +%llX, duration +%llX, mode +%llX "
         "(argument 1 only), offer gate +%llX, skill-used +%llX, camouflage module vftable +%llX: heads MATCH | relict spawner detour "
-        "+%llX %s (%d attempt(s)) | zone fwd %.2f m, radius %.2f m, sweep %.2f m within %.2f s | body_grab %d, loot_by_hand %d | "
-        "thread %lu",
+        "+%llX %s (%d attempt(s)) | zone fwd %.2f m, radius %.2f m, sweep %.2f m within %.2f s | body_grab %d | thread %lu",
         DLVR_CAMO_BUILD_NAME(), static_cast<unsigned long long>(g_rStart), static_cast<unsigned long long>(g_rDur),
         static_cast<unsigned long long>(g_rMode), static_cast<unsigned long long>(g_rGate), static_cast<unsigned long long>(g_rSkill),
         static_cast<unsigned long long>(g_rCamoVt), static_cast<unsigned long long>(at - g_gd),
         g_detourLive ? "LIVE" : "*** REFUSED - cut limbs will read \"not recorded\" (the corpse wipe still works) ***", attempts,
-        CamoWipeFwdM, CamoWipeRadiusM, CamoWipeSweepM, CamoWipeMaxS, BodyGrab ? 1 : 0, LootByHand ? 1 : 0, GetCurrentThreadId());
+        CamoWipeFwdM, CamoWipeRadiusM, CamoWipeSweepM, CamoWipeMaxS, BodyGrab ? 1 : 0, GetCurrentThreadId());
     return nullptr;
 }
 

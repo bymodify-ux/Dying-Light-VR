@@ -87,7 +87,8 @@ namespace dlvr {
 
 // [DEP: body_grab] required-for=grabbing a dead body by hand - drag / fling / throw (BodyGrab) - spec 2026-10-23-body-grab-design.
 //      tree=INERT at 0: BodyGrabTick returns at its first test, LootPoll never sees a drag (the machine's dragEnabled is false).
-//      HEADSET: needs loot_by_hand=1 (its gather and machine), both grip poses + squeeze, the head pose, the rendered view matrix
+//      HEADSET: needs looting.cpp's gather and machine (they run while loot_by_hand OR body_grab - untangled 2026-12-04, trace
+//      20261204_1405; loot_by_hand itself is NOT needed), both grip poses + squeeze, the head pose, the rendered view matrix
 //      and the OpenXR->game yaw (looting.cpp HandWorld), the player-update tail detour (boneblend.cpp HookTail), and the Steam
 //      gamedll 97046bba or the Epic build (its rvas from buildrva_table.h family 8) - HumanAI's slot 37 is checked against
 //      IsDead at READY; any other build REFUSES by that read.
@@ -1130,10 +1131,11 @@ bool Resolve()
     // [PROBE: BODYGRAB] gate=body_grab  site=FLAT  log-only=no
     LOG("bodygrab: [BODYGRAB] READY (logged unconditionally with body_grab=1) - engine exports resolved, HumanAI IsDead slot %zu = "
         "+%llX verified | reach %.2f m, hitbox margin %.2f m, spring %.2f Hz, damping %.2f, cap %.1f m/s^2 (severed limbs %.1f) | "
-        "loot_by_hand=%d (%s) | one force per player update, after the frame's physics step - substeps not compensated | thread %lu",
+        "loot_by_hand=%d (the body search by hand %s) | one force per player update, after the frame's physics step - substeps not "
+        "compensated | thread %lu",
         kIsDeadSlot, static_cast<unsigned long long>(g_rIsDead), BodyGrabReachM, BodyGrabHitboxMarginM, BodyGrabHz,
         BodyGrabDamping, BodyGrabMaxAccel, BodyGrabLimbMaxAccel,
-        LootByHand ? 1 : 0, LootByHand ? "the gather and the press machine run" : "*** OFF - no grab can start: body grab needs it ***",
+        LootByHand ? 1 : 0, LootByHand ? "on" : "off - grips on a body drag it",
         GetCurrentThreadId());
     return true;
 }
@@ -2712,18 +2714,13 @@ void BodyGrabTick()
         }
         return;
     }
-    if (!Resolve()) { return; }   // READY / REFUSED once - READY names loot_by_hand=0 if it is off
+    if (!Resolve()) { return; }   // READY / REFUSED once - READY says whether the body search by hand is on
     NpcTick();                    // AFW item 5: afw_rb_fg_mask off -> one bool test
     for (int h = 0; h < 2; ++h) {   // final review I4: a stiff-hold release that could not validate is retried here
         if (g_st[h].on && g_st[h].pending && !g_g[h].active) { StiffRelease(h, "retried"); }
     }
-    if (!LootByHand) {
-        for (int h = 0; h < 2; ++h) {
-            g_rr[h].pending = false;
-            if (g_g[h].active) { Finish(h, "loot_by_hand switched off"); }
-        }
-        return;
-    }
+    // untangle (trace 20261204_1405): no loot_by_hand refusal here any more - looting.cpp's gather and machine run while
+    // loot_by_hand OR body_grab, and body_grab=1 is guaranteed past the first test of this function.
     void* pl = g_player;
     if (pl && !g_idSelfTestSaid) {
         g_idSelfTestSaid = true;

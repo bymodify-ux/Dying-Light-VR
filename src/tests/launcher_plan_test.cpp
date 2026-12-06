@@ -104,6 +104,42 @@ int main()
         CHECK(a.empty());
         CHECK(refusal.find("Data3") != std::string::npos && refusal.find("erify") != std::string::npos);
     }
+    {   // 1.07's Data3 left on disk (935318518, before the weather entries), no mod, no stock copy -> refused (trace 20261206_1151)
+        DetectedState s;
+        InstallInputs in = Fresh(r, s);
+        in.diskMd5 = {{"dw/data3.pak", "935318518b7a3d0624ca4ffb84df18be"}};
+        std::string refusal;
+        const auto a = PlanLauncherInstall(in, &refusal);
+        CHECK(a.empty());
+        CHECK(refusal.find("Data3") != std::string::npos && refusal.find("erify") != std::string::npos);
+    }
+    {   // the weather Data3 left on disk (b887906f, Jay's disk 12-06 before the Better DL port) -> refused (trace 20261206_1419)
+        DetectedState s;
+        InstallInputs in = Fresh(r, s);
+        in.diskMd5 = {{"dw/data3.pak", "b887906f7304e7a8cf95a18ea9dcbf66"}};
+        std::string refusal;
+        const auto a = PlanLauncherInstall(in, &refusal);
+        CHECK(a.empty());
+        CHECK(refusal.find("Data3") != std::string::npos && refusal.find("erify") != std::string::npos);
+    }
+    {   // the Better DL port Data3 left on disk (e17c42db, Jay's disk 12-06 before the gore test) -> refused (trace 20261206_1552)
+        DetectedState s;
+        InstallInputs in = Fresh(r, s);
+        in.diskMd5 = {{"dw/data3.pak", "e17c42db5f683516bc2ca336ce4cb611"}};
+        std::string refusal;
+        const auto a = PlanLauncherInstall(in, &refusal);
+        CHECK(a.empty());
+        CHECK(refusal.find("Data3") != std::string::npos && refusal.find("erify") != std::string::npos);
+    }
+    {   // the GORE1 test Data3 left on disk (5eb35bd8, Jay's disk 12-06) -> refused (trace 20261206_1608)
+        DetectedState s;
+        InstallInputs in = Fresh(r, s);
+        in.diskMd5 = {{"dw/data3.pak", "5eb35bd8c784e14a711474bc2c53fa4a"}};
+        std::string refusal;
+        const auto a = PlanLauncherInstall(in, &refusal);
+        CHECK(a.empty());
+        CHECK(refusal.find("Data3") != std::string::npos && refusal.find("erify") != std::string::npos);
+    }
     {   // any OTHER Data3 (the game's own) -> not refused, saved as stock
         DetectedState s;
         InstallInputs in = Fresh(r, s);
