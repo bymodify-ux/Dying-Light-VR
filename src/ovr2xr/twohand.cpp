@@ -197,6 +197,13 @@ namespace {
 #include "twohand_butt.inc"     // kMeleeButts[N] - tools/twohand_melee_butt.py (INV-510)
 #include "twohand_grip.inc"     // kMeleeGrips[N] - tools/twohand_grip.py (INV-644, Jay-approved renders)
 #include "twohand_shotgun.inc"  // kShotgunStd[N] (+ curl / thumb), kShotgunThumbRest - tools/twohand_shotgun.py (Jay-approved renders)
+#include "twohand_pistol.inc"   // kPistolHold - tools/twohand_pistol.py (the game's two-hand stance + Jay's zone line, trace 20261204_2017)
+
+// PISTOL two-hand (trace 20261204_2017). FeedPistol (HookTail) writes the claim; TwoHandPistolClaimsLeft reads it (ReloadTick, same
+// thread, after). g_pistolSaidItem = the item the PISTOL READY line was printed for (HookTail). Counters for the status / ARMED lines.
+volatile LONG   g_pistolClaim = 0;
+uintptr_t       g_pistolSaidItem = 0;
+volatile LONG64 g_pistolStdApplied = 0, g_pistolFingerWrites = 0;
 
 // The per-mesh butt row for the classified / held item (-1 = none). Classify writes g_classButt; NoteHeld publishes g_heldButt
 // (both HookTail thread). FeedMelee writes g_meleeLift; TwoHandMeleeRel reads it (same thread).
@@ -449,7 +456,10 @@ twohand::Pose ToPose(const XrPosef& p)
     return { { p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w },
              { p.position.x, p.position.y, p.position.z } };
 }
-const char* KindName(Kind k) { return k == Kind::Firearm ? "FIREARM" : (k == Kind::Melee ? "MELEE" : "NONE"); }
+const char* KindName(Kind k)
+{
+    return k == Kind::Firearm ? "FIREARM" : (k == Kind::Melee ? "MELEE" : (k == Kind::Pistol ? "PISTOL" : "NONE"));
+}
 
 void Publish(bool newLatch, const twohand::GunLatch& latch)
 {
@@ -639,6 +649,92 @@ void FeedMelee(bool haveRight, const twohand::Xf& right, bool haveHolder, const 
     InterlockedExchange(&g_meleeReady, 1);
 }
 
+// PISTOL two-hand (Jay 2026-12-04, trace 20261204_2017): after ItemCtlPlace placed the pistol from the right frame. Everything is in that
+// frame (Ortho3 of the drawn right hand at the achieved right handholder = the gun's holder - LatchRel's comment), so no gun element is
+// read (the Beretta's holderl is named holderl_0 and the lookup above would not find it). The pin target = the hold's palm in the frame
+// (g_hlRel = identity offset by kPistolHold.palm, set once per item); the zone = the drawn left palm inside kPistolHold's ball AND above
+// both of Jay's planes; the CLAIM = in the zone or gripping - the manual reload's mag grab gives way while it is set.
+void FeedPistol(bool haveRight, const twohand::Xf& right, bool haveHolder, const float holder34[12], bool haveLeft,
+                const float leftGripWorld[3], bool haveLeftDrawn, const float leftDrawn[9], const float leftAchieved[3])
+{
+    InterlockedExchange(&g_zoneSlideUm, 0);   // the pin never slides (the rifle's handguard strip)
+    const bool gripping = InterlockedCompareExchange(&g_gripping, 0, 0) != 0;
+    // trace 20261204_2036 (RUN PT1, Jay: "Pose is being fought by offsets, rotation"): the frame is the GUN's own grip element
+    // ("Holder" / "holder_0", boneblend.cpp), NOT the right frame - the game places the pistol at the stand clip's r_handholder
+    // ([RELHOLD] memory grip offset 0.0731 0.0226 -0.0280), 3.5 cm from the authored one the right frame sits on, and blends that
+    // relation live. kPistolHold was measured in this element's frame. Re-latched EVERY update: the gun follows the right hand only
+    // (melee's rule), so the left hand rides the gun as drawn and nothing feeds back.
+    twohand::Xf f = right;
+    twohand::Xf g{};
+    const bool okRight = haveRight && twohand::Ortho3(right.R, f.R);
+    bool okGun = false;
+    if (haveHolder) {
+        g = twohand::XfFrom34(holder34);
+        okGun = twohand::Ortho3(g.R, g.R);   // strip the item scale (INV-136); in place - Ortho3 reads x / y before writing
+    }
+    twohand::Xf rel{};
+    const bool okRel = okRight && okGun && twohand::LatchRel(right, g, &rel);
+    if (g_pistolSaidItem != g_heldItem && (okRel || !haveHolder)) {
+        g_pistolSaidItem = g_heldItem;
+        const float off = okRel ? std::sqrt(rel.t[0] * rel.t[0] + rel.t[1] * rel.t[1] + rel.t[2] * rel.t[2]) : -1.0f;
+        float relDeg = -1.0f;
+        if (okRel) {
+            const float tr = rel.R[0] + rel.R[4] + rel.R[8];
+            const float c = (tr - 1.0f) * 0.5f;
+            relDeg = std::acos(c > 1.0f ? 1.0f : (c < -1.0f ? -1.0f : c)) * 57.29578f;
+        }
+        // [PROBE: TWOHAND] gate=rig_two_hand_grip  site=HEADSET  log-only=yes
+        LOG("twohand: [TWOHAND] PISTOL %s for item %p - the right hand aims alone; left hand q (%+.4f %+.4f %+.4f %+.4f), palm "
+            "(%+.4f %+.4f %+.4f) m in the gun's grip frame, 16 fingers + palm bone from the stand pose | the gun's grip element sits "
+            "(%+.4f %+.4f %+.4f) m / %.4f m and %.1f deg from the right frame | zone: ball %.3f m at (%+.3f %+.3f %+.3f) above planes "
+            "(%+.3f %+.3f %+.3f | %+.4f) (%+.3f %+.3f %+.3f | %+.4f) | the manual reload's mag grab gives way inside it",
+            okRel ? "READY" : "REFUSED - the gun's grip element (Holder / holder_0) could not be read: no hold, no zone",
+            reinterpret_cast<void*>(g_heldItem), kPistolHold.q[0], kPistolHold.q[1], kPistolHold.q[2], kPistolHold.q[3],
+            kPistolHold.palm[0], kPistolHold.palm[1], kPistolHold.palm[2], okRel ? rel.t[0] : 0.0f, okRel ? rel.t[1] : 0.0f,
+            okRel ? rel.t[2] : 0.0f, off, relDeg, kPistolHold.zoneR, kPistolHold.zoneC[0], kPistolHold.zoneC[1],
+            kPistolHold.zoneC[2], kPistolHold.plane[0][0], kPistolHold.plane[0][1], kPistolHold.plane[0][2],
+            kPistolHold.plane[0][3], kPistolHold.plane[1][0], kPistolHold.plane[1][1], kPistolHold.plane[1][2],
+            kPistolHold.plane[1][3]);
+    }
+    if (!okRel) {
+        InterlockedExchange(&g_zoneValid, 0);
+        InterlockedExchange(&g_pistolClaim, gripping ? 1 : 0);
+        return;
+    }
+    {
+        const twohand::Xf pin = twohand::OffsetRel(rel, kPistolHold.palm);   // the hold's palm on the gun, in the right frame
+        AcquireSRWLockExclusive(&g_lock);
+        g_hlItem = g_heldItem;
+        g_hlRel = pin;
+        g_hlName = "pistol hold";
+        ReleaseSRWLockExclusive(&g_lock);
+    }
+    f = g;   // from here on: the gun's grip frame (HANDPOSE + the zone)
+    if (haveLeftDrawn && gripping) { NoteDrawnHand(f, leftDrawn, leftAchieved); }   // HANDPOSE: palm vs kPistolHold.palm
+    if (!haveLeft) {
+        InterlockedExchange(&g_zoneValid, 0);
+        InterlockedExchange(&g_pistolClaim, gripping ? 1 : 0);
+        return;
+    }
+    // [LOADBEARING: rig_two_hand_zone_drawn] the zone tests the DRAWN left palm (INV-507), as every two-hand zone
+    float zp[3];
+    {
+        float hand[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+        const bool ok = RigTwoHandZoneDrawn && haveLeftDrawn && twohand::Ortho3(leftDrawn, hand);
+        twohand::ZonePoint(ok, leftAchieved, hand, kPalmFromHandholder, leftGripWorld, zp);
+        InterlockedExchange(&g_zoneDrawnUsed, ok ? 1 : 0);
+    }
+    float d[3];
+    twohand::PointInFrame(f, zp, d);
+    float dist = 0.0f;
+    g_zoneState.in = twohand::PistolZone(g_zoneState.in, d, kPistolHold.zoneC, kPistolHold.zoneR, kPistolHold.plane, &dist);
+    InterlockedExchange(&g_zoneDistMm, static_cast<LONG>(dist * 1000.0f));
+    InterlockedExchange(&g_zoneIn, g_zoneState.in ? 1 : 0);
+    InterlockedExchange(&g_zoneValid, 1);
+    // [LOADBEARING: rig_two_hand_grip] the reload's mag grab gives way here (reload.cpp DriveSteps reads it, after this, same thread)
+    InterlockedExchange(&g_pistolClaim, (g_zoneState.in || gripping) ? 1 : 0);
+}
+
 }  // namespace
 
 void TwoHandFeedPlaced(bool haveRight, const float rightDrawn[9], const float rightAchieved[3], bool haveHl,
@@ -657,9 +753,20 @@ void TwoHandFeedPlaced(bool haveRight, const float rightDrawn[9], const float ri
                                      { rightAchieved[0], rightAchieved[1], rightAchieved[2] } };
         FeedMelee(haveRight, rightM, haveHolder, holder34, haveHl, hl34, hlName, haveLeft, leftGripWorld, haveLeftDrawn,
                   leftDrawn, leftAchieved);
+        InterlockedExchange(&g_pistolClaim, 0);
         return;
     }
     InterlockedExchange(&g_meleeReady, 0);
+    // [LOADBEARING: rig_two_hand_grip] PISTOL two-hand (trace 20261204_2017): its own frame / pin / zone / reload claim, before the firearm
+    // path (which needs a holderl the Beretta pistols name holderl_0). Not a pistol: the claim is cleared and the path below is unchanged.
+    if (heldKind == static_cast<LONG>(Kind::Pistol)) {
+        const twohand::Xf rightP = { { rightDrawn[0], rightDrawn[1], rightDrawn[2], rightDrawn[3], rightDrawn[4], rightDrawn[5],
+                                       rightDrawn[6], rightDrawn[7], rightDrawn[8] },
+                                     { rightAchieved[0], rightAchieved[1], rightAchieved[2] } };
+        FeedPistol(haveRight, rightP, haveHolder, holder34, haveLeft, leftGripWorld, haveLeftDrawn, leftDrawn, leftAchieved);
+        return;
+    }
+    InterlockedExchange(&g_pistolClaim, 0);
     const bool firearm = heldKind == static_cast<LONG>(Kind::Firearm);
     if (!firearm || !haveRight || !haveHl) {
         InterlockedExchange(&g_zoneValid, 0);
@@ -897,6 +1004,22 @@ bool TwoHandLeftPin(const float rightDrawn[9], const float rightAchieved[3], con
             InterlockedIncrement64(&g_meleeStdApplied);
         }
     }
+    // [LOADBEARING: rig_two_hand_grip] PISTOL two-hand (trace 20261204_2017): the left hand takes the stand pose's rotation in the right
+    // frame (kPistolHold.q - measured relative to the gun's holder, which the runtime builds from this frame), blended in by t; rel already
+    // carries the hold's palm (FeedPistol). Only a PISTOL grip of a weapon still held as a pistol (review I-2's rule).
+    if (gripKind == Kind::Pistol && InterlockedCompareExchange(&g_kind, 0, 0) == static_cast<LONG>(Kind::Pistol)) {
+        twohand::Xf rf = right;
+        twohand::Ortho3(right.R, rf.R);
+        const twohand::Xf fr0 = twohand::XfMul(rf, rel);
+        float fr[9], cStd[9];
+        const twohand::Q4 pq = { kPistolHold.q[0], kPistolHold.q[1], kPistolHold.q[2], kPistolHold.q[3] };
+        if (twohand::Ortho3(fr0.R, fr) && twohand::StandardCWorld(fr, pq, grip, post, cStd)) {
+            float blended[9];
+            twohand::SlerpM3(cWorld, cStd, tNow, blended);
+            for (int i = 0; i < 9; ++i) { cWorld[i] = blended[i]; }
+            InterlockedIncrement64(&g_pistolStdApplied);
+        }
+    }
     // POSITION (INV-501): cWorld - the grab-latched left rotation, or on a rifle the standard above - is passed in and not
     // changed by the pin; only the wrist target is returned.
     // [LOADBEARING: rig_two_hand_palm] which point of the hand the pin puts on holderl - palm centre or handholder (INV-502)
@@ -987,9 +1110,12 @@ void TwoHandClassifyItem(uintptr_t item, const char* cls, const char* meshRaw, b
     const bool haveMesh = twohand::NormMesh(meshRaw, norm, sizeof(norm));
     const twohand::Class table = twohand::Classify(cls, haveMesh ? norm : nullptr, kTwoHandedMeshes, kTwoHandedMeshesN,
                                                    kTwoHandedAmbiguous, kTwoHandedAmbiguousN);
-    const twohand::Class c = twohand::ClassifyWithType(cls, haveMesh ? norm : nullptr, descOk, descTwoHanded, typeOk, itemType,
-                                                       kTwoHandedMeshes, kTwoHandedMeshesN, kTwoHandedAmbiguous,
-                                                       kTwoHandedAmbiguousN);
+    // [LOADBEARING: rig_two_hand_grip] PISTOL two-hand (trace 20261204_2017): a None answer for a type-18 pistol / revolver mesh becomes
+    // Kind::Pistol; every other verdict is returned unchanged.
+    const twohand::Class c = twohand::ClassifyPistol(
+        twohand::ClassifyWithType(cls, haveMesh ? norm : nullptr, descOk, descTwoHanded, typeOk, itemType, kTwoHandedMeshes,
+                                  kTwoHandedMeshesN, kTwoHandedAmbiguous, kTwoHandedAmbiguousN),
+        cls, haveMesh ? norm : nullptr, typeOk, itemType);
     g_classItem = item;
     g_classKind = static_cast<LONG>(c.kind);
     g_classRifle = (haveMesh && c.kind == Kind::Firearm && std::strncmp(norm, "wn_rifle", 8) == 0) ? 1 : 0;
@@ -1143,12 +1269,20 @@ bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
     twohand::Zone z{ false, 0.0f, 0.0f };
     const bool pinZone = InterlockedCompareExchange(&g_zoneValid, 0, 0) != 0;
     const bool melee = in.kind == Kind::Melee;
+    const bool pistol = in.kind == Kind::Pistol;
     if (melee) {
         // phase 2: only the shaft strip (FeedMelee). No AIM-ray fallback - a melee weapon whose strip is not ready is not grabbable.
         if (pinZone && InterlockedCompareExchange(&g_meleeReady, 0, 0)) {
             z.in = InterlockedCompareExchange(&g_zoneIn, 0, 0) != 0;
             z.off = static_cast<float>(InterlockedCompareExchange(&g_zoneDistMm, 0, 0)) / 1000.0f;
             z.along = static_cast<float>(InterlockedCompareExchange(&g_meleeAlongUm, 0, 0)) * 1.0e-6f;
+        }
+    } else if (pistol) {
+        // [LOADBEARING: rig_two_hand_grip] PISTOL (trace 20261204_2017): only FeedPistol's zone (Jay's line). No AIM-ray fallback - the
+        // capsule ahead of the right hand would put the grab in front of the muzzle.
+        if (pinZone) {
+            z.in = InterlockedCompareExchange(&g_zoneIn, 0, 0) != 0;
+            z.off = static_cast<float>(InterlockedCompareExchange(&g_zoneDistMm, 0, 0)) / 1000.0f;
         }
     } else if (pinZone) {
         // phase 1b: the zone around the gun's holderl, measured in game space after ItemCtlPlace (TwoHandFeedPlaced)
@@ -1164,7 +1298,7 @@ bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
     in.inZone = z.in;
     // Near-grab hint (Jay): a faint pulse when the left hand ENTERS the zone around a two-handed gun, not while gripping.
     static bool s_wasIn = false;
-    if (z.in && !s_wasIn && (in.kind == Kind::Firearm || (melee && RigTwoHandMelee)) && g_machine.state() == State::Free &&
+    if (z.in && !s_wasIn && (in.kind == Kind::Firearm || pistol || (melee && RigTwoHandMelee)) && g_machine.state() == State::Free &&
         RigTwoHandHaptic > 0.0f &&
         g_hintGate.Allow(GetTickCount64(), 500)) {
         PulseController(kLeftHand, RigTwoHandHaptic * 0.35f, 15);
@@ -1184,8 +1318,10 @@ bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
         g_grabAt = in.now;
         ++g_grabs;
         if (RigTwoHandHaptic > 0.0f) { PulseController(kLeftHand, RigTwoHandHaptic, 40); }
-    } else if (st.grab && melee) {
+    } else if (st.grab && (melee || pistol)) {
         // melee: no gun latch (the right controller aims, TwoHandAdjustCtl leaves it alone); the pin never slides along a strip
+        // [LOADBEARING: rig_two_hand_grip] PISTOL (trace 20261204_2017): the same - the right hand aims alone (Jay's A), and LatchGun's
+        // minimum span would refuse hands that hold one grip 5 cm apart.
         g_grabAt = in.now;
         ++g_grabs;
         AcquireSRWLockExclusive(&g_lock);
@@ -1236,7 +1372,7 @@ bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
             st.grab ? "GRAB" : byReload ? "NOT A GRAB (the manual reload's press - not sent as L1)" : "NOT A GRAB (sent as L1)",
             byReload ? "the manual reload took this press (at the mag / handle, or mid-reload)" : st.why, KindName(in.kind),
             z.along, z.off,
-            melee ? "MELEE SHAFT" : (pinZone ? "HOLDERL" : "AIM-RAY"), RigTwoHandPinRadius, RigTwoHandGunMin, RigTwoHandGunMax, RigTwoHandGunRadius,
+            melee ? "MELEE SHAFT" : pistol ? "PISTOL" : (pinZone ? "HOLDERL" : "AIM-RAY"), RigTwoHandPinRadius, RigTwoHandGunMin, RigTwoHandGunMax, RigTwoHandGunRadius,
             rOk ? 1 : 0, lOk ? 1 : 0, aOk ? 1 : 0, holsterBusyL ? 1 : 0, reloadOwnsL ? 1 : 0, g_grabs, g_refused,
             (InterlockedCompareExchange(&g_heldRifle, 0, 0) && RigTwoHandSlideLen > 0.0f) ? "ON" : "OFF",
             RigTwoHandSlideLen, RigTwoHandZoneX,
@@ -1281,6 +1417,15 @@ bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
                 static_cast<float>(InterlockedCompareExchange(&g_meleeTopUm, 0, 0)) * 1.0e-6f, g_pinned, g_pinRefused,
                 g_pinWhy[0] ? g_pinWhy : "-", g_wCalls[0], g_wPast[0], g_wStill[0], g_wCalls[1], g_wPast[1], g_wStill[1],
                 g_hints);
+        } else if (pistol) {
+            // PISTOL (trace 20261204_2017): no gun latch to report (the firearm line below would print a stale one)
+            LOG_PERIODIC("twohand: [TWOHAND] PISTOL GRIPPING t %.2f | hand span %.3f m | left pose applied %lld, finger writes %lld (%s) | "
+                "PIN pinned %lld refused %lld (%s) | wrist R calls %lld past %lld still %lld | L calls %lld past %lld still %lld | "
+                "haptics hints %ld shots %ld",
+                st.t, twohand::Len(span), static_cast<long long>(g_pistolStdApplied), static_cast<long long>(g_pistolFingerWrites),
+                InterlockedCompareExchange(&g_fingerBad, 0, 0) ? "REFUSED - rest mismatch" : "ON", g_pinned, g_pinRefused,
+                g_pinWhy[0] ? g_pinWhy : "-", g_wCalls[0], g_wPast[0], g_wStill[0], g_wCalls[1], g_wPast[1], g_wStill[1], g_hints,
+                static_cast<long>(g_shotsL));
         } else {
         LOG_PERIODIC("twohand: [TWOHAND] GRIPPING t %.2f | hand span %.3f m | gun turned %.1f deg from the right controller, "
             "left hand %.1f deg from the left controller | AIM: share setting %.2f, applied %.2f (last right solve), the hand "
@@ -1340,7 +1485,10 @@ bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
             palm[2], cq[0], cq[1], cq[2], cq[3], cmdOffDeg, det, dn, cn, RigTwoHandRiflePose ? "ON" : "OFF",
             static_cast<long>(InterlockedCompareExchange(&g_heldRifle, 0, 0)), static_cast<long long>(g_stdApplied),
             static_cast<long>(shotNow), static_cast<long long>(g_shotApplied), static_cast<long long>(g_thumbWrites),
-            twohand::QAngleDeg(twohand::Q4{ dq[0], dq[1], dq[2], dq[3] }, melee ? meleeStdNow : (shotNow >= 0 ? shotQ : kRifleLeftStd)),
+            twohand::QAngleDeg(twohand::Q4{ dq[0], dq[1], dq[2], dq[3] },
+                               melee ? meleeStdNow
+                                     : pistol ? twohand::Q4{ kPistolHold.q[0], kPistolHold.q[1], kPistolHold.q[2], kPistolHold.q[3] }
+                                              : (shotNow >= 0 ? shotQ : kRifleLeftStd)),
             pinSlide,
             RigTwoHandPinReach ? "ON" : "OFF", static_cast<long long>(g_pinReachN),
             g_pinReachN > 0 ? static_cast<double>(g_pinReachUm) / static_cast<double>(g_pinReachN) / 1000.0 : 0.0);
@@ -1521,7 +1669,10 @@ bool TwoHandLeftFingerT(float* t)
     const bool shotThumb = kind == static_cast<LONG>(Kind::Firearm) && RigTwoHandRiflePose &&
                            InterlockedCompareExchange(&g_shotReady, 0, 0) >= 0 &&
                            !InterlockedCompareExchange(&g_shotThumbBad, 0, 0);
-    if (!shotThumb) {
+    // [LOADBEARING: rig_two_hand_grip] PISTOL (trace 20261204_2017): the stand pose's 16 fingers + palm bone (kPistolHold), unless a pin's
+    // rest check refused (the same g_fingerBad the shotgun / melee rows use - one hand, one check).
+    const bool pistolHold = kind == static_cast<LONG>(Kind::Pistol) && !InterlockedCompareExchange(&g_fingerBad, 0, 0);
+    if (!shotThumb && !pistolHold) {
         if (!RigTwoHandMelee) { return false; }
         if (kind != static_cast<LONG>(Kind::Melee)) { return false; }
         if (InterlockedCompareExchange(&g_fingerBad, 0, 0)) { return false; }
@@ -1532,7 +1683,8 @@ bool TwoHandLeftFingerT(float* t)
     const float s = g_slideS;
     const Kind gk = g_gripKind;
     ReleaseSRWLockShared(&g_lock);
-    if (st == State::Free || gk != (shotThumb ? Kind::Firearm : Kind::Melee)) { return false; }   // review I-2: that kind's grip only
+    const Kind want = shotThumb ? Kind::Firearm : (pistolHold ? Kind::Pistol : Kind::Melee);
+    if (st == State::Free || gk != want) { return false; }   // review I-2: that kind's grip only
     const float u = twohand::BlendAt(b, NowS(), s);
     if (!(u > 0.0f)) { return false; }
     *t = u;
@@ -1555,6 +1707,13 @@ int TwoHandFingerRow(const char* pinName)
 // COST: two interlocked reads + a 12-float blend, once per pass for the one l_hand1 pin.
 bool TwoHandLeftPalm1Local(const float authored12[12], float t, float out12[12])
 {
+    // [LOADBEARING: rig_two_hand_grip] PISTOL (trace 20261204_2017): the stand pose's l_hand1 local (kPistolHold.palm1)
+    if (InterlockedCompareExchange(&g_kind, 0, 0) == static_cast<LONG>(Kind::Pistol)) {
+        if (!kPistolHold.hasPalm1) { return false; }
+        twohand::FingerBlend(authored12, kPistolHold.palm1, t, out12);
+        InterlockedIncrement64(&g_pistolFingerWrites);
+        return true;
+    }
     if (InterlockedCompareExchange(&g_kind, 0, 0) != static_cast<LONG>(Kind::Firearm)) { return false; }
     const LONG shot = InterlockedCompareExchange(&g_shotReady, 0, 0);
     if (shot < 0 || shot >= static_cast<LONG>(kShotgunStdN)) { return false; }
@@ -1569,6 +1728,29 @@ bool TwoHandLeftFingerLocal(int row, const float authored12[12], float t, float 
 {
     if (row < 0 || row >= static_cast<int>(kMeleeFingersN) || row >= 32) { return false; }
     const MeleeFinger& f = kMeleeFingers[row];
+    // [LOADBEARING: rig_two_hand_grip] PISTOL (trace 20261204_2017): all 16 pins from the stand pose (kPistolHold.fingers16, the posed
+    // locals in kMeleeFingers' row order), after the per-pin rest check the shotgun fingers16 rows get.
+    if (InterlockedCompareExchange(&g_kind, 0, 0) == static_cast<LONG>(Kind::Pistol)) {
+        float a9[9];
+        for (int r = 0; r < 3; ++r) { for (int c = 0; c < 3; ++c) { a9[3 * r + c] = authored12[4 * r + c]; } }
+        if (!g_fingerChecked[row]) {
+            g_fingerChecked[row] = true;
+            const float d = twohand::MaxAbsDiff(a9, f.rest, 9);
+            if (d > g_fingerMaxDiff) { g_fingerMaxDiff = d; }
+            if (d > 0.02f) {
+                InterlockedExchange(&g_fingerBad, 1);
+                // [PROBE: TWOHAND] gate=rig_two_hand_grip  site=HEADSET  log-only=yes
+                LOG("twohand: [TWOHAND] PISTOL FINGERS REFUSED - '%s': the authored pin differs from the rest the stand pose was read on "
+                    "by %.4f (limit 0.0200). That finger keeps the authored pose.", f.name, d);
+            }
+        }
+        if (InterlockedCompareExchange(&g_fingerBad, 0, 0)) { return false; }
+        float g[9];
+        for (int i = 0; i < 9; ++i) { g[i] = kPistolHold.fingers16[row][i]; }
+        twohand::FingerBlend(authored12, g, t, out12);
+        InterlockedIncrement64(&g_pistolFingerWrites);
+        return true;
+    }
     // [LOADBEARING: rig_two_hand_rifle_pose] shotgun grip (TwoHandLeftFingerT let it through on a FIREARM): that gun's row
     // (twohand_shotgun.inc, Jay's r7 contact fit) - the thumb's base pin = authored * row.thumb, fingers 1-4 = the authored pin
     // curled row.curl[k] at every joint about kMeleeCurlAxis (twohand::CurlFinger, as the melee grip); blended by t. The thumb's
@@ -1665,6 +1847,17 @@ bool TwoHandGrippingMelee()
 bool TwoHandGripping()
 {
     return RigTwoHandGrip && InterlockedCompareExchange(&g_gripping, 0, 0) != 0;
+}
+
+bool TwoHandWantsPistolFrame()
+{
+    return RigTwoHandGrip && InterlockedCompareExchange(&g_kind, 0, 0) == static_cast<LONG>(Kind::Pistol);
+}
+
+bool TwoHandPistolClaimsLeft()
+{
+    return RigTwoHandGrip && InterlockedCompareExchange(&g_kind, 0, 0) == static_cast<LONG>(Kind::Pistol) &&
+           InterlockedCompareExchange(&g_pistolClaim, 0, 0) != 0;
 }
 
 }  // namespace dlvr

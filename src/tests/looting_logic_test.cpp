@@ -674,8 +674,61 @@ static void square_is_a_start_tap_with_the_lookup_hold()
     CHECK(!looting::SquareForSearch(false, 0.0, false));
 }
 
+// 2026-12-04 loot untangle (trace docs/traces/20261204_1405_loot_untangle.md, spec 2026-12-04-loot-by-hand-untangle-design 10.4 A):
+// with loot_by_hand off and body_grab on, looting.cpp feeds onTorso = false and dragEnabled = true. These PIN the machine rule that
+// makes that "drag, never search" - the header is not changed by the untangle, so a later header change must break these first.
+static void untangle_drag_enabled_off_torso_always_drags()
+{
+    HandMachine m;
+    const Params p = DragOn();
+    m.Step(In(false, 0.10f, 0.0f, 0.0), p);
+    const Output e = m.Step(In(true, 0.10f, 0.0f, 0.01), p);   // a STILL hand, in reach, onTorso false
+    CHECK(Is(e.event, "DRAG"));
+    CHECK(e.state == State::Dragging);
+    CHECK(!e.wantSquare);
+    bool everSettledOrSearched = false, everSquare = false, leftDrag = false;
+    double t = 0.01;
+    for (int i = 0; i < 200; ++i) {   // 2 s still on the body - far past settleS
+        t += 0.01;
+        const Output o = m.Step(In(true, 0.10f, 0.0f, t), p);
+        everSettledOrSearched = everSettledOrSearched || o.state == State::Settling || o.state == State::Searching;
+        everSquare = everSquare || o.wantSquare;
+        leftDrag = leftDrag || o.state != State::Dragging;
+    }
+    CHECK(!everSettledOrSearched);
+    CHECK(!everSquare);
+    CHECK(!leftDrag);
+}
+static void untangle_no_drag_press_off_torso_settles()
+{
+    // why E4b exists: a press reaching the machine with dragEnabled false (a plain container, :1675) and onTorso false ARMS
+    HandMachine m;
+    Params p;   // dragEnabled false
+    m.Step(In(false, 0.10f, 0.0f, 0.0), p);
+    const Output o = m.Step(In(true, 0.10f, 0.0f, 0.01), p);
+    CHECK(Is(o.event, "ARM"));
+    CHECK(o.state == State::Settling);
+}
+static void untangle_settling_ignores_torso_search_reached_only_from_settling()
+{
+    // spec 10.5: loot switched off mid-settle -> onTorso goes false, the Settling exits do not read it, the search is still reached
+    HandMachine m;
+    const Params p = DragOn();
+    m.Step(Torso(In(false, 0.10f, 0.0f, 0.0)), p);
+    const Output a = m.Step(Torso(In(true, 0.10f, 0.0f, 0.01)), p);
+    CHECK(a.state == State::Settling);
+    const Output b = m.Step(In(true, 0.10f, 0.0f, 0.10), p);   // onTorso now false
+    CHECK(b.state == State::Settling);
+    const Output c = m.Step(In(true, 0.10f, 0.0f, 0.40), p);
+    CHECK(c.state == State::Searching);
+    CHECK(Is(c.event, "SEARCH"));
+}
+
 int main()
 {
+    untangle_drag_enabled_off_torso_always_drags();
+    untangle_no_drag_press_off_torso_settles();
+    untangle_settling_ignores_torso_search_reached_only_from_settling();
     square_is_a_start_tap_with_the_lookup_hold();
     late_reading_arms_a_drag();
     late_reading_none_is_a_no_arm();

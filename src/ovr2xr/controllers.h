@@ -33,7 +33,8 @@ void ControllersSync(XrSession session);
 // LocateViews() for the head - call this wherever the view pose is located,
 // with the same predicted display time and app space, so the controller pose
 // is predicted for the same instant as the frame being built.
-void ControllersLocate(XrTime predictedDisplayTime, XrSpace appSpace);
+struct ControllerGripSample;
+void ControllersLocate(XrTime predictedDisplayTime, XrSpace appSpace, ControllerGripSample* exactGripPair = nullptr);
 
 // hand is kLeftHand/kRightHand. False if this hand has never been reported
 // active (space create failed, or the runtime has never located it) - the
@@ -71,6 +72,46 @@ bool ControllerPoseValid(Hand hand);
 // pose no matter what should fall back to the aim pose rather than an identity.
 bool GetControllerGripPose(Hand hand, XrPosef& outPose);
 bool ControllerGripPoseValid(Hand hand);
+// A coherent RAW grip sample for physical interactions that must reject lost/stale tracking.
+// Unlike the legacy pose getters, every locate outcome is published, including failure.
+struct ControllerGripSample {
+    XrPosef pose{};
+    XrSpaceLocationFlags flags = 0;
+    XrTime displayTime = 0;
+    XrSpace appSpace = XR_NULL_HANDLE;
+    unsigned long long receiptMs = 0;   // GetTickCount64: local monotonic time, not XrTime
+    unsigned long long sequence = 0;    // advances only for a newer display time / changed app space
+    bool located = false;              // locate succeeded; caller must also require VALID + TRACKED flags
+};
+// False only for a bad hand (output untouched). A real hand always copies the whole sample, even reset/invalid.
+// Repeated displayTime/appSpace does not refresh receiptMs or sequence; older times are published invalid.
+bool GetControllerGripSample(Hand hand, ControllerGripSample& outSample);
+// One complete interaction observation. Poses remain in appSpace for existing camera/holster mapping;
+// appSpaceInReference converts them to the stable LOCAL/STAGE reference for physical movement deltas.
+// originEpoch changes for real tracking-origin resets, never routine roomscale/bleed space recreation.
+struct ControllerTrackingFrame {
+    XrPosef headPose{};
+    XrViewStateFlags headFlags = 0;
+    ControllerGripSample grip[2]{};
+    XrPosef appSpaceInReference{};
+    float appBaseYawRadians = 0.0f;
+    XrTime displayTime = 0;
+    XrSpace appSpace = XR_NULL_HANDLE;
+    unsigned long long originEpoch = 0, receiptMs = 0, sequence = 0;
+    bool headLocated = false, allowed = false;
+};
+// Publish only after head location, using the exact pair returned by the same ControllersLocate call.
+// Caller supplies flags/allowed; failed, mismatched or backwards observations are explicitly invalidated.
+void ControllersPublishTrackingFrame(const XrPosef& head, XrViewStateFlags headFlags,
+    const ControllerGripSample* exactGripPair, XrTime displayTime, XrSpace appSpace,
+    const XrPosef& appSpaceInReference, float appBaseYawRadians, unsigned long long originEpoch, bool allowed);
+// Copies invalid observations too; false only before publication/reset. Duplicate display time + origin
+// never refreshes sequence/receipt, including when the application merely recreated its appSpace handle.
+bool GetControllerTrackingFrame(ControllerTrackingFrame& outFrame);
+void ControllersInvalidateTrackingFrame();
+// Real session/recenter transition: allocate a process-unique origin token and invalidate the old frame.
+// Routine roomscale appSpace replacement must retain its token and must NOT call this function.
+unsigned long long ControllersNewTrackingOrigin();
 // The grip's raw XrSpaceLocationFlags from the latest locate (valid or not), -1 = never located / bad hand.
 // Diagnostic only - read separately from the pose, so it can belong to a different locate than a pose read beside it.
 long ControllerGripFlags(Hand hand);
@@ -87,6 +128,12 @@ XrSpace ControllerGripSpace(Hand hand);
 // that measures speed: the swing detector and the holster read the raw getters above.
 bool GetControllerPoseSteady(Hand hand, XrPosef& outPose);
 bool GetControllerGripPoseSteady(Hand hand, XrPosef& outPose);
+// THE POINTER POSE (trace docs/traces/20261202_1700_left_aim_mirror.md; Jay: the left hand's pointer / grapple aim "is pointing in a NW
+// direction from the hand, unlike the right hands"): RIGHT = GetControllerPose / GetControllerPoseSteady unchanged; LEFT = its runtime aim
+// with the sideways lean (yaw in the left grip's frame) removed, pitch and origin kept. ONLY for the selection-wheel pointer and the
+// grapple's hand aim; every other reader keeps the runtime's aim. Same contract: false = no pose.
+bool GetControllerPointerPose(Hand hand, XrPosef& outPose);
+bool GetControllerPointerPoseSteady(Hand hand, XrPosef& outPose);
 extern bool ComfortHandSteady;          // comfort_hand_steady
 extern int  ComfortHandSteadyStrength;  // comfort_hand_steady_strength 0-100
 extern int  ComfortHandSteadyResponse;  // comfort_hand_steady_response 0-100
@@ -144,6 +191,20 @@ bool GetControllerStickClick(Hand hand, bool& outPressed);
 // index_grip_force=0) through a 0.5 on / 0.3 off hysteresis, reported >= 0.5 while pressed and < 0.5 while not, so
 // a caller's own 0.5 threshold sees the hysteresis. Every other profile: the runtime's value, unchanged.
 bool GetControllerSqueeze(Hand hand, float& outValue);
+// The original squeeze getter, bypassing interaction ownership only. Index conditioning is preserved.
+bool GetControllerSqueezeRaw(Hand hand, float& outValue);
+// Temporarily release selected squeeze inputs to legacy interaction consumers on THIS thread only.
+// Bits are (1u << Hand). Nested scopes combine masks, then restore the previous mask on destruction.
+// Raw reads and finger tracking are untouched. A masked active hand still returns true, with value 0.
+class ControllerGripInputScope {
+public:
+    explicit ControllerGripInputScope(unsigned mask) noexcept;
+    ~ControllerGripInputScope() noexcept;
+    ControllerGripInputScope(const ControllerGripInputScope&) = delete;
+    ControllerGripInputScope& operator=(const ControllerGripInputScope&) = delete;
+private:
+    unsigned previousMask_;
+};
 
 // FINGER TRACKING (2026-11-11, spec 2026-11-11-controller-finger-tracking-design). h is a Hand (kLeftHand 0 / kRightHand 1 -
 // NOTE the rig's side index is the other way round, 0 = right). Inputs: this frame's trigger touch, any-thumb touch and the raw

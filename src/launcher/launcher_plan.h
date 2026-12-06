@@ -70,7 +70,11 @@ inline LAction FromSetup(const setup::Action& a)
 // For the fresh-install refusal only - the bootstrap's own verdict stays exactly this build's (fixed_data3_md5.h).
 inline bool IsModData3(const std::string& md5)
 {
-    return md5 == kFixedData3Md5 || md5 == "394248e75c65b83ad2f26151a9b3566a";   // 1.0 - 1.065
+    return md5 == kFixedData3Md5 || md5 == "5eb35bd8c784e14a711474bc2c53fa4a"    // GORE1 test pak, 12-06 (trace 20261206_1608)
+        || md5 == "e17c42db5f683516bc2ca336ce4cb611"                             // Better DL port, 12-06 (trace 20261206_1552)
+        || md5 == "b887906f7304e7a8cf95a18ea9dcbf66"                             // weather at any hour, 12-06 (trace 20261206_1419)
+        || md5 == "935318518b7a3d0624ca4ffb84df18be"                             // 1.07 (trace 20261206_1151)
+        || md5 == "394248e75c65b83ad2f26151a9b3566a";   // 1.0 - 1.065
 }
 
 // Which game-folder paths the scan (launcher_sys.cpp Detect) keeps - lower-case, forward slashes. EVERY folder a release puts a file in must be

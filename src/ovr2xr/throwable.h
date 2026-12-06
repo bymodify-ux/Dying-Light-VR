@@ -49,6 +49,9 @@ bool ThrowableReleasePending();
 // True while the latest poll wrote L2 = 255 (a readied or cancelling throwable). For a caller that would otherwise zero
 // L2 after this filter (the mod-menu block): L2 dropping while the game state is 2 throws (INV-566).
 bool ThrowableHoldsL2();
+// The grappling hook is the selected item, on foot (pad thread; false while throwable_hand_enable is off - its poll returns early).
+// grapple_rope_swing's throw wait (trace 20261202_1330).
+bool ThrowableHookSelected();
 
 // Ruling R24: true while the throwable decision is not Idle - Readying / Readied / Releasing or any cancel wait (as of
 // the latest scePad poll; false while throwable_hand_enable=0 and nothing is in flight). The melee throw (throw_enable)

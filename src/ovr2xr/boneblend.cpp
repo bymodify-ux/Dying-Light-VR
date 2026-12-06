@@ -23,6 +23,7 @@
 #include "gunshape.h"     // GunShapeTick / GunShapeStop - the held firearm is solid to the left hand (plan 2026-11-02-solid-guns)
 #include "hand_shape.h"   // the left hand's joint list (GunHandJointsPublish) - the solid HAND, 2026-11-02
 #include "pushgrab.h"     // PushGrabTick - the open-hand push (plan 2026-10-31-open-hand-push-and-grab)
+#include "cheats.h"       // CheatsTick - the Cheats tab's rows (plan 2026-12-04-cheats-tab)
 #include "coopnet.h"      // CoopNetStart - the co-op arm-pose channel's EOS transport (plan 2026-11-13-coop-arm-pose-channel Task 3)
 #include "cooppose.h"     // CoopPosePublishSide / CoopPoseCaptureLocal - the channel's sender (plan Task 4)
 #include "uipin.h"        // uipin::GamePausedForMenu - the rig / weapon pause freeze (PauseFreezeOn, trace 20261113_1750)
@@ -33,11 +34,15 @@
 #include "reload_hands.h"          // reload::PumpAnimFrame (inline kPumpAnim) - PumpFingersApply, the pump's C13 fingers (pump plan Task 4)
 #include "dbarrel_hands.h"         // reload::DbFrameAt (inline kDbOpen / kDbPull / kDbLoad) - DbFingersApply, the double-barrel (2026-11-07)
 #include "roomscale.h"    // RoomscaleProbeTick - roomscale Task 7a's log-only probe, driven from HookTail (plan 2026-10-27)
+#include "climbing.h"
+#include "verticalclimb.h"
+#include "fistswap.h"   // FistSwapGameTick - the weapon wheel's fists badge (trace 20261202_1545)
 #include "rootyaw_logic.h"   // walk root + spine-top yaw hold math (trace 20261117_1730_root_yaw_hold; BETA port 20261117_1600)
 #include "physcrouch.h"   // physical crouch (plan 2026-10-27 Task 9): EyePointApply publishes the duck factor
 #include "bownock.h"      // BowNockTick / BowNockNoBow - the bow's manual nock (bow_manual_nock), called from BowDrawTick
 #include "lidhand.h"      // LidHandTick - hand-open lids (spec 2026-11-18-hand-open-lids-design), called from BowDrawTick
 #include "grappleaim.h"   // BowReticle3d - gates PublishBowRay
+#include "grapplerope.h"  // GrappleRopeWalk - grapple_rope_swing's rope rides walklook's walk call (trace 20261202_1330)
 #include "wristquad.h"    // wristquad::OnThisLaunch - gates the wrist HUD's arm table (wristarm::Tick, stage A)
 #include "camhook.h"
 #include "controllers.h"
@@ -1926,6 +1931,14 @@ bool RigSolveAtTail       = true;   // DEFAULT ON 2026-10-01 (Tier B)
 //      default: "Yes, option, default Off"; "Both"; "Arms, hands and fingers"; "Snap for now"). Live. tree=INERT at 0 (one bool test
 //      per gate); LOADBEARING while 1 for the scene stand-down. HEADSET. DEFAULT OFF - Tier C, Jay. Trace 20261115_1640.
 bool RigCutsceneStanddown = false;
+// [DEP: rig_finisher_standdown] required-for=the rig standing down for the game's canned finishers - while the player's GrabController
+//      holds a Takedown (grab type 11 / 12), Stun Kill (10) or Drop Attack (7 / 8) grab, or the melee controller is in the jump attack
+//      (state 16): the same gates as rig_cutscene_standdown (no solve, no arm / hand / finger write, no length / bones-anim restore, no VR
+//      item placement) - the animation shows (Jay 2026-12-06: "settle on the canned animations for all 3 ... giving back arm/hand
+//      control from the rig temporarily" -> "Make it a toggle, some people might get motion sick from not controlling their arms").
+//      Live. tree=INERT at 0 (kind 3 never stamped; FinisherGrabTick forgets and returns); LOADBEARING while 1 for the finisher
+//      stand-down. HEADSET. DEFAULT OFF - Tier C, Jay 2026-12-06: "Off by default". Trace 20261206_2106.
+bool RigFinisherStanddown = false;
 // WHICH bone's world matrix to watch. Defaults to 53 (r_hand), whose world
 // origin IS the wrist - the quantity actually measured wrong.
 //
@@ -2244,11 +2257,13 @@ void SubtreeRestApply(void* mats);
 void TwoHandFingersApply(void* mats);
 void BowFingersApply(void* mats);   // bow_manual_draw: the right hand's fingers while the string is grabbed
 void MeleeFingersApply(void* mats); // rig_subtree_fingers: the right hand's fingers while a melee weapon is held (2026-10-28)
+void HandFreezeApply(void* mats);   // item_rel_hold=3: the right hand keeps its pre-move shape through vault / dodge / jump / stagger (2026-12-03)
 void ThrowableFingersApply(void* mats); // throwable_hand_enable: the right hand's fingers in Jay's posed throwable hold (2026-11-10)
 void ReloadFingersApply(void* mats);   // manual_reload: the LEFT hand's fingers holding a mag / racking (2026-11-01)
 void BuggyFingersApply(void* mats);    // buggy_hand_steer: the game's own wheel grip / key pinch fingers while pinned (2026-11-10)
 void FingerTrackApply(void* mats);     // finger_track: an EMPTY hand's fingers follow the controller's touches (2026-11-11)
 void LidFingersApply(void* mats);      // lid_by_hand: a hand carrying a lid item holds it in Jay's approved grip (trace 20261120_2057)
+void LadderFingersApply(void* mats);   // climbing_enable: a hand holding a ladder in the GAME's ladder grip fingers (trace 20261130_1300)
 void GunHandJointsPublish(void* mats); // hand_collision: the LEFT hand's joints for the solid hand (gunshape.cpp, 2026-11-02)
 void RightThumbCaptureProbe();
 void SubtreeGripWatch();
@@ -3575,6 +3590,46 @@ float GripRightFixRot(float frac, float R[9])
     return full * 57.2957795f;
 }
 
+// OPTION 1 (trace docs/traces/20261202_1730_left_beam_on_hand.md; Jay 2026-12-02: the baked constants' mismatch is "an entire rework"
+// for later - STATUS-BOARD §5 - "For now, we'll go with option 1"): the rotation, in the controller's GRIP frame, that carries the
+// MIRROR (x negated - GripRightFixRot's convention) of the RIGHT constant's hand axis (column 0, after rig_grip_right_fix's turn when
+// that is non-zero: the right hand AS DRAWN) onto the LEFT constant's hand axis. controllers.cpp turns the LEFT pointer / grapple aim by
+// it, so the left beam sits on the drawn left hand as the right beam sits on the drawn right hand (scratch/left_beam_rot_check.py:
+// 28.38 deg; the left beam turns 27.7 deg). Identity + false unless the baked constants are what draws the hands (kHaveGripBaked &&
+// rig_grip_use_baked). Reads compiled constants + two settings; any thread. Returns the angle in degrees through *deg.
+bool GripLeftPointerRot(float R[9], float* deg)
+{
+    R[0] = 1; R[1] = 0; R[2] = 0; R[3] = 0; R[4] = 1; R[5] = 0; R[6] = 0; R[7] = 0; R[8] = 1;
+    if (deg) { *deg = 0.0f; }
+    if (!kHaveGripBaked || !RigGripUseBaked) { return false; }
+    float a[3] = { kGripBaked[0][0], kGripBaked[0][3], kGripBaked[0][6] };   // the right hand axis
+    if (RigGripRightFix != 0.0f) {   // the right hand as drawn: GripRightFixRot's turn applied to its axis
+        float F[9];
+        GripRightFixRot(RigGripRightFix, F);
+        const float b0 = F[0] * a[0] + F[1] * a[1] + F[2] * a[2], b1 = F[3] * a[0] + F[4] * a[1] + F[5] * a[2],
+                    b2 = F[6] * a[0] + F[7] * a[1] + F[8] * a[2];
+        a[0] = b0; a[1] = b1; a[2] = b2;
+    }
+    a[0] = -a[0];                                                            // its mirror onto the left
+    float b[3] = { kGripBaked[1][0], kGripBaked[1][3], kGripBaked[1][6] };   // the left hand axis
+    const float la = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    const float lb = sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+    if (!(la > 1e-6f) || !(lb > 1e-6f)) { return false; }
+    for (int i = 0; i < 3; ++i) { a[i] /= la; b[i] /= lb; }
+    float ax[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+    const float s = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+    const float c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const float full = atan2f(s, c);
+    if (deg) { *deg = full * 57.2957795f; }
+    if (s < 1e-6f) { return true; }   // already mirrors: identity
+    for (int i = 0; i < 3; ++i) { ax[i] /= s; }
+    const float cs = cosf(full), sn = sinf(full), t = 1.0f - cs;
+    R[0] = t * ax[0] * ax[0] + cs;         R[1] = t * ax[0] * ax[1] - sn * ax[2]; R[2] = t * ax[0] * ax[2] + sn * ax[1];
+    R[3] = t * ax[0] * ax[1] + sn * ax[2]; R[4] = t * ax[1] * ax[1] + cs;         R[5] = t * ax[1] * ax[2] - sn * ax[0];
+    R[6] = t * ax[0] * ax[2] - sn * ax[1]; R[7] = t * ax[1] * ax[2] + sn * ax[0]; R[8] = t * ax[2] * ax[2] + cs;
+    return true;
+}
+
 // Latched rest offset of the upper arm in the clavicle's frame, per side, used by
 // RigStableShoulder. Captured only while the bone is still at a sane length, so a
 // run that starts mid-runaway cannot latch the broken value as its reference - the
@@ -4458,6 +4513,11 @@ typedef const char*  (*ItemNameFn)(void* model, int index);
 ItemCountFn g_itemCount   = nullptr;
 ItemNameFn  g_itemName    = nullptr;
 uintptr_t   g_lastItem[2] = {0, 0};
+// The held item is the game's FISTS (trace docs/traces/20261202_1610_fists_fingertrack.md; Jay 2026-12-02: "just hand it over to the
+// finger tracking completely"): its InventoryItem's type is 10. Written once per item change by CheckHeldItems; read ONLY by the finger
+// rules (SubtreeGripWatch, FingerTrackApply, BaArmElem), which treat a fists hand as EMPTY. Everything else keeps the fists as a held
+// melee item (WeaponVis - the swing, melee throw, melee_r2_suppress).
+volatile LONG g_heldFists[2] = { 0, 0 };
 char        g_lastItemClass[2][64] = {};
 int         g_lastItemElems[2] = {0, 0};
 // [LOADBEARING: item_place_rel] the InventoryItem g_lastItemClass was read for (HeldItemInventoryItem). Written LAST, after the class,
@@ -4500,6 +4560,12 @@ volatile LONG      g_tpRow = -1;
 // [LOADBEARING: buggy hand poses] (buggy_hand_steer) the game's own buggy hand poses (tools/buggy_hand_poses.py): BuggyFingersApply's rows
 // and the key pin's kKeyPinchFromGrip (the arm solve).
 #include "buggy_poses.inc"
+// [LOADBEARING: climb ladder grip] (climbing_enable) the GAME's ladder grip fingers, rolled onto the rung (tools/ladder_hand_poses.py,
+// trace 20261130_1300): LadderFingersApply's rows.
+#include "ladder_poses.inc"
+// (climbing_enable) Jay's ZIPLINE grip fingers (tools/zipline_hand_poses.py, trace 20261201_2140): kZipGrip, type LadderGrip - AFTER
+// ladder_poses.inc (shared pin names / rest rows, control C6).
+#include "zipline_poses.inc"
 // [LOADBEARING: finger_track] Jay's OPEN / CLOSED empty-hand shapes (tools/finger_track_poses.py, controls C1-C3 + a negative control):
 // FingerTrackApply's rows (2026-11-11).
 #include "finger_track_poses.inc"
@@ -4772,6 +4838,19 @@ bool SafeCopyStr(const char* src, char* dst, int cap)
     } __except (EXCEPTION_EXECUTE_HANDLER) { dst[0] = 0; return false; }
 }
 
+// The held InventoryItem's type (trace 20261202_1610): inv+88 vfunc +448 - SelectedType's kItemDescOff / kItemTypeVfn, the game's own
+// call. -1 = none / unreadable / faulted (never "the fists").
+int HeldInvType(uintptr_t inv)
+{
+    if (!inv) { return -1; }
+    __try {
+        const uintptr_t desc = inv + 88;
+        const uintptr_t dvt = *reinterpret_cast<const uintptr_t*>(desc);
+        if (!dvt) { return -1; }
+        return reinterpret_cast<int(__fastcall*)(uintptr_t)>(*reinterpret_cast<const uintptr_t*>(dvt + 448))(desc);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
 void CheckHeldItems(uintptr_t entity)
 {
     if (!entity) {
@@ -4786,6 +4865,9 @@ void CheckHeldItems(uintptr_t entity)
         if (item == g_lastItem[h] && static_cast<LONG64>(inv) == g_lastInv[h]) { continue; }
         const bool reused = item && item == g_lastItem[h];
         InterlockedExchange64(&g_lastInv[h], 0);   // not this item's class until the end of this block
+        // The fists (trace 20261202_1610): the InventoryItem's type, inv+88 vfunc +448 (SelectedType's kItemDescOff / kItemTypeVfn,
+        // the game's own call), 10 = fists. SEH-guarded; a fault reads as "not the fists". Once per item change.
+        InterlockedExchange(&g_heldFists[h], (item && HeldInvType(inv) == 10) ? 1 : 0);
         g_lastItem[h] = item;
         if (reused) {
             // [PROBE: ITEMID] gate=diag_bone_dump,diag_bone_blend_probe,diag_bone_blend_verbose  site=FLAT  log-only=yes
@@ -5931,30 +6013,42 @@ volatile LONG64 g_ssMs        = 0;   // last local update a scene owned the look
 volatile LONG64 g_ssWriteSkips = 0;  // ApplyDrivenBones calls that wrote nothing for it (this scene)
 volatile LONG64 g_ssSolveSkips = 0;  // tail + pad-poll solves skipped for it (this scene)
 volatile LONG64 g_ssScenes    = 0;
+volatile LONG64 g_climbSceneSampleMs = 0;
+volatile LONG g_climbSceneKind = -1; // Raw native owner, even if the visual stand-down option is off.
+volatile LONG g_ssKind = 0;          // the kind g_ssMs was stamped for (1 / 2 cutscene / dialogue, 3 finisher) - its own setting gates it
+// [LOADBEARING: rig_finisher_standdown] kind 3 (trace 20261206_2106): the same six gates read SceneStandDownOn, which now opens for a
+// stamp whose OWN setting is on - kinds 1 / 2 rig_cutscene_standdown, kind 3 rig_finisher_standdown. COST: + one volatile load.
 bool SceneStandDownOn()
 {
-    if (!RigCutsceneStanddown) { return false; }
+    if (!RigCutsceneStanddown && !RigFinisherStanddown) { return false; }
     const LONG64 t = g_ssMs;
-    return t != 0 && static_cast<LONG64>(GetTickCount64()) - t < 250;
+    if (t == 0 || static_cast<LONG64>(GetTickCount64()) - t >= 250) { return false; }
+    return g_ssKind == 3 ? RigFinisherStanddown : RigCutsceneStanddown;
 }
-// Game thread (cutscene::Before, local player). kind: 0 none, 1 cutscene, 2 dialogue.
+// Game thread (cutscene::Before, local player). kind: 0 none, 1 cutscene, 2 dialogue, 3 finisher (a Takedown / Stun Kill / Drop Attack
+// grab, or the jump attack's melee state 16 - the caller decides it; breakout.cpp FinisherGrabActive, swing.cpp SwingPrimaryMeleeState).
 void SceneStandDownPublish(int kind)
 {
     static int s_was = -1;   // -1 = never published: the first call logs
-    const int k = RigCutsceneStanddown ? kind : 0;
+    const int k = kind == 3 ? (RigFinisherStanddown ? 3 : 0) : (RigCutsceneStanddown ? kind : 0);
+    InterlockedExchange(&g_ssKind, k);
     InterlockedExchange64(&g_ssMs, k ? static_cast<LONG64>(GetTickCount64()) : 0);
     if (k == s_was) { return; }
     const int was = s_was;
     s_was = k;
-    static const char* const kKind[3] = { "none", "cutscene (CinematicController owns the look)",
-                                          "dialogue (DialogController owns the look)" };
+    static const char* const kKind[4] = { "none", "cutscene (CinematicController owns the look)",
+                                          "dialogue (DialogController owns the look)",
+                                          "finisher (the game's Takedown / Stun Kill / Drop Attack animation)" };
     if (k) {
         const LONG64 n = InterlockedIncrement64(&g_ssScenes);
         InterlockedExchange64(&g_ssWriteSkips, 0);
         InterlockedExchange64(&g_ssSolveSkips, 0);
+        int melee = -1;
+        const bool meleeKnown = SwingPrimaryMeleeState(&melee);
         // [PROBE: SCENESTAND] gate=rig_cutscene_standdown  site=HEADSET  log-only=no
         LOG("boneblend: [SCENESTAND] START #%lld - %s: the arms, hands and fingers are the scene's animation (no solve, no write, the "
-            "item placed by the game)", static_cast<long long>(n), kKind[k]);
+            "item placed by the game) | finisher grab type %d (-1 = none; 7/8 Drop Attack, 10 Stun Kill, 11/12 Takedown), melee state %d%s",
+            static_cast<long long>(n), kKind[k], FinisherGrabType(), melee, meleeKnown ? "" : " (NOT known)");
     } else if (was > 0) {
         // [PROBE: SCENESTAND] gate=rig_cutscene_standdown  site=HEADSET  log-only=no
         LOG("boneblend: [SCENESTAND] END #%lld (%s) - the rig solves and writes again (snap) | while down: writes skipped %lld, solves "
@@ -5962,8 +6056,9 @@ void SceneStandDownPublish(int kind)
             static_cast<long long>(g_ssSolveSkips));
     } else {
         // [PROBE: SCENESTAND] gate=rig_cutscene_standdown  site=HEADSET  log-only=no
-        LOG("boneblend: [SCENESTAND] FIRST SAMPLE - rig_cutscene_standdown %d, no scene owns the look | dialogue test: DialogController "
-            "look vtable %s", RigCutsceneStanddown ? 1 : 0, DlgViewLookVtable() ? "found" : "NOT found yet (dialogues not detected)");
+        LOG("boneblend: [SCENESTAND] FIRST SAMPLE - rig_cutscene_standdown %d, rig_finisher_standdown %d, no scene or finisher owns the "
+            "arms | dialogue test: DialogController look vtable %s", RigCutsceneStanddown ? 1 : 0, RigFinisherStanddown ? 1 : 0,
+            DlgViewLookVtable() ? "found" : "NOT found yet (dialogues not detected)");
     }
 }
 
@@ -8298,6 +8393,10 @@ void ApplyDrivenBones(void* mats)
     // [LOADBEARING: throwable_hand_enable] AFTER the melee fingers: the RIGHT hand's fingers + r_hand1 in Jay's posed throwable hold. No
     // posed throwable in the right hand: three bool tests + two volatile loads.
     ThrowableFingersApply(mats);
+    // [LOADBEARING: item_rel_hold] (trace 20261203_0930) AFTER the melee / throwable fingers: the RIGHT hand (r_hand1 + 16 fingers) keeps
+    // its pre-move shape while a vault / dodge / jump / stagger hold is on, then blends back over 0.25 s. Not frozen: two volatile loads +
+    // a 17-pin copy (the store).
+    HandFreezeApply(mats);
     // [LOADBEARING: manual_reload] AFTER the pins and AFTER the two-handed grip's fingers (the reload wins on the left hand): the LEFT
     // hand's fingers in the gun's mag-hold / rack row while a reload step holds them (plan 2026-11-01-reload-hand-poses). Nothing
     // on: one bool test (+ one volatile load with manual_reload on).
@@ -8315,6 +8414,10 @@ void ApplyDrivenBones(void* mats)
     // fingers) in Jay's approved grip for that mesh, over every writer above on THAT hand (its weapon is hidden while carrying). Not
     // carrying: one bool test + two volatile loads.
     LidFingersApply(mats);
+    // [LOADBEARING: climb ladder grip] (climbing_enable) VERY LAST (trace 20261130_1300): a hand holding a LADDER in the game grip
+    // (climbing.cpp ClimbLadderHand) - its 17 pins (hand1 + 16 fingers) in the GAME's ladder grip (ladder_poses.inc), over every writer
+    // above on THAT hand (finger tracking included). No ladder hand: one bool test + one volatile load per side.
+    LadderFingersApply(mats);
 }
 
 void __fastcall HookWriter(__int64 ctx)
@@ -11751,6 +11854,168 @@ bool SolveArmIk(const ArmSide& side)
         } else {
             for (int k = 0; k < 3; ++k) { T[k] = bgPos[k] - wristBack[k]; }   // no hand basis yet: the commanded step-back
         }
+    }
+
+    // Physical ledge hold: pin only the DRAWN palm, after publishing the raw controller grip above.
+    // Keep the wrist's tracked orientation. The same authored handholder step-back as the buggy pin
+    // puts the actual drawn grip point on the fixed world anchor, instead of offsetting the hand by its length.
+    float climbPin[3] = {};
+    const bool caPin = ClimbHandPin(side.isLeft ? 1 : 0, climbPin);
+    // [LOADBEARING: climb ladder grip] (climbing_enable) trace 20261130_1300 (Jay: "Latched to centre palm ... Turn from the games clip
+    // relative to the ladder"): a LADDER hold carries the GAME's ladder grip (climbing.cpp ClimbLadderHand: the hand bone origin + rotation,
+    // the clip's grip rolled onto the rung) - T = that hand bone origin, the wheel HOLD's kPinHand rule above; the rotation is applied after
+    // the T blend below. Not a ladder grip: the palm pin, unchanged. COST: one volatile load per solve without a ladder hand.
+    float lhPos[3] = {}, lhRot[9] = {};
+    const bool lhPin = caPin && ClimbLadderHand(side.isLeft ? 1 : 0, lhPos, lhRot);
+    // [LOADBEARING: climb zipline grip] (climbing_enable) trace 20261201_2140 (Jay: "Hands locked to the zipline whilst being used, I'll
+    // pose the hands" -> "Go with 1"): a hand holding a zipline's cable during a ride carries Jay's grip at its own grab spot (climbing.cpp
+    // ClimbZipHand: the hand bone origin + rotation) - the ladder grip's rule exactly (T here, the rotation after the T blend). A ride is
+    // never a climb hold (caPin false). COST: one volatile load per solve without a zip hand.
+    const bool zhPin = !caPin && ClimbZipHand(side.isLeft ? 1 : 0, lhPos, lhRot);
+    const bool handPin = lhPin || zhPin;
+    if (zhPin) {
+        static volatile LONG s_zipSaid[2] = {};
+        if (InterlockedCompareExchange(&s_zipSaid[side.isLeft ? 1 : 0], 1, 0) == 0) {
+            // [PROBE: ZIPGRIP] gate=climbing_enable  site=HEADSET  log-only=yes
+            LOG("boneblend: [ZIPGRIP] %s HAND locked to the zipline cable (first solve, logged once) at (%.3f %.3f %.3f) - the arm solve runs "
+                "during the ride", side.isLeft ? "LEFT" : "RIGHT", lhPos[0], lhPos[1], lhPos[2]);
+        }
+    }
+    if (handPin) {
+        for (int k = 0; k < 3; ++k) { T[k] = lhPos[k]; }
+    } else if (caPin) {
+        const int ps = side.isLeft ? 1 : 0;
+        float q[3] = { RigHandLen, 0.0f, 0.0f };
+        if (RigWristBackFromAsset && g_haveHandHolder[ps]) {
+            q[0] = g_handHolderLocal[ps][3]; q[1] = g_handHolderLocal[ps][7]; q[2] = g_handHolderLocal[ps][11];
+        }
+        float post[9] = { 1,0,0,0,1,0,0,0,1 };
+        if (RigGripComposeRest && g_haveHandRest[ps]) {
+            for (int k = 0; k < 9; ++k) { post[k] = g_handRestLocal[ps][k]; }
+        }
+        CorrectHandLocal(post, gripRoll, side.isLeft ? RigLeftGripPitchDeg : RigGripPitchDeg,
+                         side.isLeft ? RigLeftGripYawDeg : RigGripYawDeg);
+        float cg[9], raw[9], drawn[9];
+        twohand::M3Mul(cWorld, gripRead, cg);
+        twohand::M3Mul(cg, post, raw);
+        if (haveHandAxis && twohand::Ortho3(raw, drawn)) {
+            for (int k = 0; k < 3; ++k) { T[k] = climbPin[k] - (drawn[3*k]*q[0] + drawn[3*k+1]*q[1] + drawn[3*k+2]*q[2]); }
+        } else {
+            for (int k = 0; k < 3; ++k) { T[k] = climbPin[k] - wristBack[k]; }
+        }
+    }
+    // trace 20261128_1430 B4 (Jay: "Yes, build all three"): at a CHANGE of the climb pin (a grab: controller -> edge, a release: edge ->
+    // controller) the drawn target keeps its offset to where it last was and sheds it over 120 ms (smoothstep), so the hand slides
+    // instead of jumping (RUN CL23: 24 of 45 CLIMBARM flips, 45-104 deg in one solve). Only on climb-pin changes; the climbing
+    // logic never reads T. Per arm. COST: two compares per solve; a QPC read + 3 lerps only during a blend.
+    {
+        static bool s_cpWas[2] = {}, s_cpHaveT[2] = {}, s_cpBlend[2] = {};
+        static float s_cpLastT[2][3] = {}, s_cpOff[2][3] = {};
+        static LONGLONG s_cpT0[2] = {}, s_cpFq = 0;
+        constexpr double kPinBlendS = 0.12;   // starting value
+        const bool pinNow = caPin || zhPin;   // trace 20261201_2140: a zip grab / release slides too
+        if (s_cpHaveT[aidx] && pinNow != s_cpWas[aidx] && Finite3(T)) {
+            for (int k = 0; k < 3; ++k) { s_cpOff[aidx][k] = s_cpLastT[aidx][k] - T[k]; }
+            LARGE_INTEGER qn; QueryPerformanceCounter(&qn); s_cpT0[aidx] = qn.QuadPart;
+            s_cpBlend[aidx] = Finite3(s_cpOff[aidx]) && VecLen(s_cpOff[aidx][0], s_cpOff[aidx][1], s_cpOff[aidx][2]) < 2.0f;
+        }
+        if (s_cpBlend[aidx]) {
+            if (!s_cpFq) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_cpFq = f.QuadPart; }
+            LARGE_INTEGER qn; QueryPerformanceCounter(&qn);
+            const double age = s_cpFq > 0 ? static_cast<double>(qn.QuadPart - s_cpT0[aidx]) / static_cast<double>(s_cpFq) : kPinBlendS;
+            if (age < 0.0 || age >= kPinBlendS) {
+                s_cpBlend[aidx] = false;
+            } else {
+                const float u = static_cast<float>(age / kPinBlendS);
+                const float keep = 1.0f - u * u * (3.0f - 2.0f * u);   // smoothstep from 1 to 0
+                for (int k = 0; k < 3; ++k) { T[k] += s_cpOff[aidx][k] * keep; }
+            }
+        }
+        s_cpWas[aidx] = pinNow;
+        if (Finite3(T)) { for (int k = 0; k < 3; ++k) { s_cpLastT[aidx][k] = T[k]; } s_cpHaveT[aidx] = true; }
+    }
+    // [LOADBEARING: climb ladder grip] (climbing_enable) trace 20261130_1300: the ladder grip's ROTATION. cWorld becomes the one whose DRAWN
+    // hand (cWorld x grip x post) is the game grip's hand rotation (twohand::StandardCWorld, INV-506 - the wheel HOLD's rule), eased by a
+    // 120 ms smoothstep slerp from the last solve's cWorld on every grab / release of the ladder grip; then handBasisW / handAxis /
+    // wristBack are rebuilt from it exactly as at the top of the solve, so the elbow, the hand collision and the draw follow the ladder hand.
+    // AFTER the grip publish ON PURPOSE: the published grip (MeleeGripRead's readers - lidhand, buggywheel, swing, items, the bow) stays the
+    // controller's. Per arm. COST: without a ladder grip or a blend, two bool tests + a 9-float copy; pinned: StandardCWorld + the rebuild
+    // (CorrectHandLocal + two Mat3Mul) + one slerp while blending.
+    {
+        static bool s_lhWas[2] = {}, s_lhHave[2] = {}, s_lhBlend[2] = {};
+        static float s_lhFrom[2][9] = {}, s_lhLast[2][9] = {};
+        static LONGLONG s_lhT0[2] = {}, s_lhFq = 0;
+        constexpr double kLhBlendS = 0.12;   // the T blend's
+        float target[9];
+        for (int k = 0; k < 9; ++k) { target[k] = cWorld[k]; }
+        bool want = false;
+        if (handPin && *haveGrip) {   // trace 20261201_2140: the ladder grip OR the zipline grip
+            const int ps = side.isLeft ? 1 : 0;
+            float post[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+            if (RigGripComposeRest && g_haveHandRest[ps]) {
+                for (int k = 0; k < 9; ++k) { post[k] = g_handRestLocal[ps][k]; }
+            }
+            CorrectHandLocal(post, gripRoll, side.isLeft ? RigLeftGripPitchDeg : RigGripPitchDeg,
+                             side.isLeft ? RigLeftGripYawDeg : RigGripYawDeg);
+            static const float kI[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+            float cStd[9];
+            bool ok = twohand::StandardCWorld(lhRot, twohand::Mat3ToQ(kI), gripRead, post, cStd);
+            for (int k = 0; k < 9 && ok; ++k) { ok = std::isfinite(cStd[k]); }
+            if (ok) { for (int k = 0; k < 9; ++k) { target[k] = cStd[k]; } want = true; }
+        }
+        if (s_lhHave[aidx] && want != s_lhWas[aidx]) {
+            for (int k = 0; k < 9; ++k) { s_lhFrom[aidx][k] = s_lhLast[aidx][k]; }
+            LARGE_INTEGER qn; QueryPerformanceCounter(&qn); s_lhT0[aidx] = qn.QuadPart;
+            s_lhBlend[aidx] = true;
+        }
+        float use[9];
+        for (int k = 0; k < 9; ++k) { use[k] = target[k]; }
+        if (s_lhBlend[aidx]) {
+            if (!s_lhFq) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_lhFq = f.QuadPart; }
+            LARGE_INTEGER qn; QueryPerformanceCounter(&qn);
+            const double age = s_lhFq > 0 ? static_cast<double>(qn.QuadPart - s_lhT0[aidx]) / static_cast<double>(s_lhFq) : kLhBlendS;
+            if (age < 0.0 || age >= kLhBlendS) {
+                s_lhBlend[aidx] = false;
+            } else {
+                const float u = static_cast<float>(age / kLhBlendS);
+                twohand::SlerpM3(s_lhFrom[aidx], target, u * u * (3.0f - 2.0f * u), use);
+            }
+        }
+        bool useOk = true;
+        for (int k = 0; k < 9 && useOk; ++k) { useOk = std::isfinite(use[k]); }
+        if ((want || s_lhBlend[aidx]) && useOk && RigWrist && *haveGrip) {
+            for (int k = 0; k < 9; ++k) { cWorld[k] = use[k]; }
+            // the rebuild - the solve's own lines (:11407-11455), unchanged
+            float hw[9];
+            Mat3Mul(cWorld, gripRead, hw);
+            for (int k = 0; k < 9; ++k) { handBasisW[k] = hw[k]; }
+            const int wbSide = side.isLeft ? 1 : 0;
+            float wbPost[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+            if (RigGripComposeRest && g_haveHandRest[wbSide]) {
+                for (int k = 0; k < 9; ++k) { wbPost[k] = g_handRestLocal[wbSide][k]; }
+            }
+            CorrectHandLocal(wbPost, gripRoll, side.isLeft ? RigLeftGripPitchDeg : RigGripPitchDeg,
+                             side.isLeft ? RigLeftGripYawDeg : RigGripYawDeg);
+            float hd[9];
+            Mat3Mul(hw, wbPost, hd);
+            if (RigWristBackFromAsset && g_haveHandHolder[wbSide]) {
+                const float* const t = g_handHolderLocal[wbSide];
+                const float tx = t[3], ty = t[7], tz = t[11];
+                wristBack[0] = hd[0]*tx + hd[1]*ty + hd[2]*tz;
+                wristBack[1] = hd[3]*tx + hd[4]*ty + hd[5]*tz;
+                wristBack[2] = hd[6]*tx + hd[7]*ty + hd[8]*tz;
+            } else {
+                wristBack[0] = hd[0] * RigHandLen;
+                wristBack[1] = hd[3] * RigHandLen;
+                wristBack[2] = hd[6] * RigHandLen;
+            }
+            handAxis[0] = hw[0]; handAxis[1] = hw[3]; handAxis[2] = hw[6];
+            haveHandAxis = true;
+        }
+        s_lhWas[aidx] = want;
+        bool lastOk = true;
+        for (int k = 0; k < 9 && lastOk; ++k) { lastOk = std::isfinite(cWorld[k]); }
+        if (lastOk) { for (int k = 0; k < 9; ++k) { s_lhLast[aidx][k] = cWorld[k]; } s_lhHave[aidx] = true; }
     }
 
     // Per-term jitter accounting. Cheap, and it runs on the tick, not in a hook.
@@ -17119,6 +17384,11 @@ using TailFn = void(__fastcall*)(void*);
 TailFn          g_trueTail   = nullptr;
 volatile LONG64 g_tailWrites = 0;
 volatile LONG   g_installed2 = 0;
+// trace 20261205_1510: the hook is committed whatever diag_bone_blend_probe says (BoneBlendTick, before its gate), so the Cheats
+// tab's CheatsTick runs without the rig. 0 = HookTail runs the game's tail + CheatsTick only (what ran before the hook existed,
+// plus the cheats); 1 = the rig reached its own Install() site - the full tail, unchanged. Written on the poll thread, read on
+// the game thread.
+volatile LONG   g_tailRig    = 0;
 
 // ===================================================================
 // [ITEMPLACE] - A.3 of docs/PROPOSAL-ITEM-PLACEMENT-2026-09-22.md.
@@ -17609,9 +17879,28 @@ volatile LONG g_climbOn = 0;
 // ALL CLASSES (v2): no store for kRhCapMs after any trigger - run 18:16 stored the bow's FLIPPED grip 8 ms after an UNHELD kick
 // ended (the rel outlives the state ~0.5 s, INV-491); with the per-mesh memory below such a store would persist across draws.
 volatile LONG g_rhDefState = -99;
+// + 2026-12-02 LOW VAULTS (trace 20261202_1950; Jay: "WEAPON MOVEMENT WHILST BEING HIT / JUMPING OVER LOW OBJECTS (TWO HANDED WEAPONS
+// ...; FIREARMS)" -> "Go ahead"). Every low-vault clip seats the weapon at another grip than its stand pose (m16 23.5 deg / 17.5 mm,
+// shotgun 22.4 / 21.5, two-handed melee 33.6-39.7 deg / up to 356 mm - ENGINE_ARCHITECTURE §16). The MoveController's jump type
+// (*(PlayerDI+2976)+448, INV-306; OUR +D46A20: 1 JumpOnLowStand, 2 JumpOverLow), published by item_hide_by_state's hook beside
+// g_rhDefState (RTTI-checked 'MoveController'; -99 = not read / wrong class -> no vault hold). Same hold and release as a kick.
+volatile LONG g_rhJumpType = -99;
+// + 2026-12-03 STAGGER (trace 20261203_0930; Jay: "...vault/dodge/jump/stagger..." -> "You don't need to touch anything other than the
+// hands" -> "Go ahead"): the ReactionController's current reaction type (*(PlayerDI+3264)+304, -1 = none; OUR vtable +1730460, +D72440 /
+// +D72F30; death types 10..19 excluded - INV-752), published by item_hide_by_state's hook (RTTI 'ReactionController'; -99 = not read).
+volatile LONG g_rhReaction = -99;
+// The RIGHT hand's finger freeze (HandFreezeApply on the writer path): on while hand 0's hold is a jump / reaction hold; the tick it ended.
+volatile LONG    g_hfOn = 0;
+volatile LONG64  g_hfEndMs = 0;
 constexpr float kRhBowSettledT[3] = { 0.1003f, -0.0470f, -0.0337f };
 constexpr float kRhBowPoseMm = 5.0f;
 inline bool RhDefOn() { const LONG s = g_rhDefState; return s >= 1 && s <= 11; }
+// a low vault (1 JumpOnLowStand, 2 JumpOverLow - trace 20261202_1950) OR a dodge (8 DodgeLeft, 9 DodgeRight, 10 DodgeBack - trace
+// 20261202_2100; RUN FB9: firearm dodges hold the same ~23 deg action grip as the vaults, Jay: "still has movement on dodges too")
+// + jumps (3 / 4 Jump_Loop, 7 JumpExtend - trace 20261203_0930)
+inline bool RhVaultOn() { const LONG j = g_rhJumpType; return (j >= 1 && j <= 4) || j == 7 || (j >= 8 && j <= 10); }
+// a stagger / hit reaction playing (not a death: 10..19) - trace 20261203_0930
+inline bool RhReactOn() { const LONG r = g_rhReaction; return r >= 0 && !(r >= 10 && r <= 19); }
 // + 2026-10-27 WEAPON REPAIR (Jay: "Weapon flys out of hand whilst repairing" -> "A, go ahead"; "We'll be doing an animation for it
 // ourselves down the line"). The same hold while the RepairWeaponController is active (+16): PlayerDI+3056, OUR creator +BE7000:3186
 // (ghidra-project/ida/cs3_gamedll_out.txt), beside HealingController +3048 (RTTI-verified, INV-490). Published by item_hide_by_state's
@@ -17675,6 +17964,9 @@ int RhMemSlot(const char* mesh)   // find, or take the next slot (ring) for a ne
 constexpr int       kRhStableUpd = 45;
 constexpr float     kRhStableDeg = 0.3f, kRhStableMm = 0.5f, kRhBackDeg = 15.0f, kRhBackMm = 40.0f;
 constexpr ULONGLONG kRhCapMs = 1500;
+// The release for a JUMP-TYPE hold (vault / dodge, trace 20261202_2100): RUN FB9 released vault holds with the grip still 13.8-14.6 deg
+// off (15 / 40 above is sized for kicks' 71-127 deg); the vault / dodge action grip is only ~22-24 deg off, so "back" must be tight.
+constexpr float     kRhJumpBackDeg = 3.0f, kRhJumpBackMm = 10.0f;
 struct RhHold {
     uintptr_t item;
     uintptr_t inv;            // the InventoryItem `item` carried when R / T were stored (a reused model address is another item)
@@ -17697,6 +17989,7 @@ struct RhHold {
     int       memIdx;         // this item's per-mesh memory slot, -1 = none (mesh unreadable)
     char      mesh[96];
     ULONGLONG lastTrigMs;     // last update a climb / kick / slide was on (the post-trigger no-store window)
+    bool      jumpHold;       // the current hold's trigger was a jump type ONLY (vault / dodge) -> the tight release (trace 20261202_2100)
     bool      meleeLive;      // mode 3 melee: the last update was left live for a game attack state (edge-logged)
 };
 RhHold          g_rh[2] = {};
@@ -17869,8 +18162,8 @@ void RhStore(int hand, uintptr_t item, const float* relR, const float* relT)
         for (int k = 0; k < 9; ++k) { S.stPrevR[k] = relR[k]; }
         for (int k = 0; k < 3; ++k) { S.stPrevT[k] = relT[k]; }
         S.stHavePrev = true;
-        if (g_climbOn || RhDefOn() || g_repairOn) { S.lastTrigMs = nowSt; }
-        if (g_climbOn || RhDefOn() || g_repairOn || S.climbHold || S.stableN < kRhStableUpd) { return; }
+        if (g_climbOn || RhDefOn() || g_repairOn || RhVaultOn() || RhReactOn()) { S.lastTrigMs = nowSt; }
+        if (g_climbOn || RhDefOn() || g_repairOn || RhVaultOn() || RhReactOn() || S.climbHold || S.stableN < kRhStableUpd) { return; }
         // v2, ALL classes: no store within kRhCapMs of any climb / kick / slide (the flipped-bow store, run 18:16)
         if (S.lastTrigMs && nowSt - S.lastTrigMs < kRhCapMs) { return; }
         // v2, the BOW's POSE check (Jay: "Bow: pose-checked save"): only at its settled offset - this mesh's memory, else INV-185's
@@ -18933,6 +19226,11 @@ bool Get(int hand, uintptr_t item, float* relR9, float* relT3)
         const LONG defS   = g_rhDefState;
         const bool kick   = defS >= 1 && defS <= 11;
         const bool repair = g_repairOn != 0;
+        // OR a low vault / jump / dodge (jump type 1-4 / 7 / 8-10, g_rhJumpType - traces 20261202_1950 / _2100 / 20261203_0930)
+        const LONG jt     = g_rhJumpType;
+        const bool vault  = RhVaultOn();
+        // OR a stagger (a hit reaction playing, not a death - g_rhReaction, trace 20261203_0930)
+        const bool react  = RhReactOn();
         // MELEE ALWAYS HELD (Jay 2026-10-28: "We need that to be off for all melee weapons" - the jump / land / climb animations
         // moved the katana and the Fixer-upper in the hand; the three triggers above cover only ledge grabs, kicks / slides and
         // repairs, and released up to 40 mm off). A WeaponVis item uses the stored standing rel on EVERY update, EXCEPT while
@@ -18965,13 +19263,17 @@ bool Get(int hand, uintptr_t item, float* relR9, float* relT3)
                     "attacks are not left live while it is unknown (once)", MeleeSwingMode);
             }
         }
-        if (climb || kick || repair) {
+        if (climb || kick || repair || vault || react) {
+            // the tight release (and the right hand's finger freeze) only for a jump-type / reaction hold (traces 20261202_2100, _0930)
+            H.jumpHold = (vault || react) && !climb && !kick && !repair;
             if (!H.climbHold) {
                 H.climbHold = true;
                 // [PROBE: RELHOLD] gate=item_rel_hold  site=HEADSET  log-only=no
-                LOG("boneblend: [RELHOLD] %s HOLD START - hand %s item %p (%s)%s%ld: %s",
-                    climb ? "CLIMB" : (kick ? "KICK/SLIDE" : "REPAIR"),
-                    hand ? "L" : "R", reinterpret_cast<void*>(item), g_lastItemClass[hand],
+                LOG("boneblend: [RELHOLD] %s HOLD START - hand %s item %p (%s) | jump type %ld, reaction %ld%s%ld: %s",
+                    climb ? "CLIMB" : (kick ? "KICK/SLIDE" : (repair ? "REPAIR" : (!vault ? "STAGGER"
+                        : ((jt >= 8 && jt <= 10) ? "DODGE" : ((jt == 1 || jt == 2) ? "VAULT" : "JUMP"))))),
+                    hand ? "L" : "R", reinterpret_cast<void*>(item), g_lastItemClass[hand], static_cast<long>(jt),
+                    static_cast<long>(g_rhReaction),
                     kick ? " | defensive state " : " | defensive state (not kicking) ", static_cast<long>(defS),
                     haveH ? "the stored standing rel is held"
                           : "*** NO stored rel for this item - NOT HELD (it has not been still for 45 updates since it was "
@@ -18989,18 +19291,29 @@ bool Get(int hand, uintptr_t item, float* relR9, float* relT3)
             if (H.climbEndMs == 0) { H.climbEndMs = nowMs; }
             const float bDeg = haveH ? Mat3AngleBetween(H.R, L.relR) : 0.0f;
             const float bMm  = haveH ? 1000.0f * VecLen(L.relT[0] - H.T[0], L.relT[1] - H.T[1], L.relT[2] - H.T[2]) : 0.0f;
-            const bool back = !haveH || (bDeg < kRhBackDeg && bMm < kRhBackMm);
+            const float backDeg = H.jumpHold ? kRhJumpBackDeg : kRhBackDeg;   // vault / dodge: tight (trace 20261202_2100)
+            const float backMm  = H.jumpHold ? kRhJumpBackMm : kRhBackMm;
+            const bool back = !haveH || (bDeg < backDeg && bMm < backMm);
             const bool cap  = nowMs - H.climbEndMs > kRhCapMs;
             if (back || cap) {
                 H.climbHold = false;
                 // [PROBE: RELHOLD] gate=item_rel_hold  site=HEADSET  log-only=no
-                LOG("boneblend: [RELHOLD] HOLD END (%s) - hand %s, %llu ms after the climb / kick / slide / repair ended | fresh vs stored now "
-                    "%.1f deg / %.1f mm -> %.2f s blend to the live grip", back ? "the game's grip is back at the hand"
-                                                                                 : "*** 1.5 s CAP - grip still off ***",
-                    hand ? "L" : "R", static_cast<unsigned long long>(nowMs - H.climbEndMs), bDeg, bMm, kRhBlendS);
+                LOG("boneblend: [RELHOLD] HOLD END (%s) - hand %s, %llu ms after the climb / kick / slide / repair / vault / dodge ended | "
+                    "fresh vs stored now %.1f deg / %.1f mm (back = within %.1f deg / %.0f mm%s) -> %.2f s blend to the live grip",
+                    back ? "the game's grip is back at the hand" : "*** 1.5 s CAP - grip still off ***",
+                    hand ? "L" : "R", static_cast<unsigned long long>(nowMs - H.climbEndMs), bDeg, bMm, backDeg, backMm,
+                    H.jumpHold ? ", the vault / dodge / jump / stagger tolerance" : "", kRhBlendS);
+                H.jumpHold = false;
             }
         }
+        if (!H.climbHold) { H.jumpHold = false; }   // the melee path ends a hold without the release wait
         moving = H.climbHold || meleeHold;
+        // the RIGHT hand's finger freeze (HandFreezeApply): on while hand 0's hold is a jump / reaction hold; the end tick starts its blend
+        if (hand == 0) {
+            const LONG f = (H.climbHold && H.jumpHold) ? 1 : 0;
+            if (g_hfOn && !f) { InterlockedExchange64(&g_hfEndMs, static_cast<LONG64>(GetTickCount64())); }
+            InterlockedExchange(&g_hfOn, f);
+        }
     }
     if (moving) {
         if (!haveH) {
@@ -19830,6 +20143,12 @@ struct Ctl { uintptr_t ptr; int ok; char cls[64]; };   // ok: 1 = right class, -
 Ctl       g_eg = {};
 Ctl       g_dc = {};   // the defensive (kick / slide) controller - never a hide key, only item_rel_hold=3's trigger
 Ctl       g_rw = {};   // the weapon repair controller - never a hide key, only item_rel_hold=3's trigger
+Ctl       g_mc = {};   // the MoveController (its jump type: item_rel_hold=3's low-vault trigger, trace 20261202_1950) - never a hide key
+constexpr uintptr_t kMoveSlot    = 2976;   // PlayerDI+2976 = MoveController (CallBodyRef reads the same; INV-306)
+constexpr uintptr_t kJumpTypeOff = 448;    // MoveController +448 = the jump type (INV-306; OUR +D46A20: 1 JumpOnLowStand, 2 JumpOverLow)
+Ctl       g_rc = {};   // the ReactionController (stagger; item_rel_hold=3's trigger, trace 20261203_0930) - never a hide key
+constexpr uintptr_t kReactSlot    = 3264;  // PlayerDI+3264 = ReactionController (controller id 36, INVARIANTS :22742; INV-752)
+constexpr uintptr_t kReactTypeOff = 304;   // ReactionController +304 = the current reaction type, -1 = none (OUR +D72440 / +D72F30)
 bool      g_rwWas = false;
 ULONGLONG g_rwSince = 0;
 // Selection wheels (plan 2026-10-27-vr-selection-wheels Task 3, spec D11): the player's CURRENT slot per wheel, so a centre release
@@ -19983,6 +20302,21 @@ const char* WantHide(uintptr_t vis, unsigned int hand, ULONGLONG now)
     int ds = -99;
     if (!dcOk || !SafeInt(dcP + kDefStateOff, ds)) { ds = -99; }
     InterlockedExchange(&itemrel::g_rhDefState, ds);
+    // the jump type for item_rel_hold=3's low-vault trigger (trace 20261202_1950). Not a hide key: nothing below reads it. -99 = not read
+    // / wrong class (named by Verify's line). COST: one guarded pointer read + one guarded int read; RTTI only on a pointer change.
+    const uintptr_t mcP = SafeReadPtr(pd + kMoveSlot);
+    const bool mcOk = Verify(g_mc, mcP, "MoveController", "MOVE (jump type; item_rel_hold=3's low-vault trigger, never a hide)",
+                             kMoveSlot);
+    int jt = -99;
+    if (!mcOk || !SafeInt(mcP + kJumpTypeOff, jt)) { jt = -99; }
+    InterlockedExchange(&itemrel::g_rhJumpType, jt);
+    // the reaction (stagger) type for item_rel_hold=3's stagger trigger + the right hand's finger freeze (trace 20261203_0930). Not a hide
+    // key. -99 = not read / wrong class (Verify names it). COST: one guarded pointer read + one guarded int read.
+    const uintptr_t rcP = SafeReadPtr(pd + kReactSlot);
+    const bool rcOk = Verify(g_rc, rcP, "ReactionController", "REACTION (stagger; item_rel_hold=3's trigger, never a hide)", kReactSlot);
+    int rt = -99;
+    if (!rcOk || !SafeInt(rcP + kReactTypeOff, rt)) { rt = -99; }
+    InterlockedExchange(&itemrel::g_rhReaction, rt);
     // weapon repair for item_rel_hold=3 (2026-10-27). Not a hide key: nothing below reads it. Both edges named, so a repair the
     // +16 read misses shows as NO line rather than a silent unheld swing.
     // COST: one guarded pointer read + one guarded byte read per filtered call; RttiClassNameOf only when the pointer changes.
@@ -20017,6 +20351,10 @@ const char* WantHide(uintptr_t vis, unsigned int hand, ULONGLONG now)
     g_lastW[hand] = wOk ? w : -1.0f;
     if (egOn) { return "climb"; }
     if (g_egEndMs && now - g_egEndMs < kClimbTailMs) { return "climb tail"; }
+    // [LOADBEARING: climbing_enable item hide] physical climbing (trace 20261127_1230, Jay: "Both hands, like flat"): while a physical hold,
+    //      a pending native handover or a mantle owns the input, BOTH hands' items answer hidden - the edge grab's own hide does not run
+    //      (EdgeGrabController is inactive during a physical hold). Off: three interlocked reads (climbing_enable=0 -> 0).
+    if (ClimbInputOwned()) { return "physical climb"; }
     // body_grab (plan 2026-10-23-body-grab Task 4): this hand holds a body. bodygrab's hand index is 0 = LEFT, here 0 = RIGHT.
     // COST: one volatile load.
     if (BodyGrabHandActive(hand == 0 ? 1 : 0)) { return "body grab"; }
@@ -20282,6 +20620,8 @@ double      g_sumRoot = 0.0, g_sumHs = 0.0;
 float       g_maxRoot = 0.0f, g_maxHs = 0.0f;
 const char* g_said = nullptr;
 bool        g_saidFirst = false, g_saidLatch = false;
+LONG64      g_kickStand = 0;                  // updates stood down because a kick plays (trace 20261202_1900)
+bool        g_saidKick = false;
 constexpr float     kStillMps = 0.10f;        // root world speed below this = still
 constexpr ULONGLONG kStillHoldMs = 800;       // ... and the stick idle, for this long, before the standing yaw is taken
 constexpr ULONGLONG kLatchAgeMs = 300;        // the latch takes a sample at least this old (RUN ROOT1: the first step was latched)
@@ -20510,6 +20850,25 @@ void Hold(void* ent)
         }
         ++g_standing;
     }
+    // KICK STAND-DOWN (trace 20261202_1900; Jay: "Looking straight ahead and kicking, kicks out to the right side, until you look down at
+    // a certain angle" -> RUN FB7, the KICKDIR probe: Kicks +1..+6 deg until this hold first latched, +26..+41 deg after -> "Fix it"): while the
+    // player's defensive state is a KICK (1..7, INV-491) neither bip01 nor spine3 is written - the Kick clip swings bip01 93 deg and
+    // holding its yaw threw the legs sideways. After the stillness / latch logic above, so g_walking and the latch are unchanged.
+    // -99 (item_hide_by_state off / not verified) = no stand-down. COST: one volatile read + compare.
+    {
+        const LONG ks = itemrel::g_rhDefState;
+        if (ks >= 1 && ks <= 7) {
+            ++g_kickStand;
+            if (!g_saidKick) {
+                g_saidKick = true;
+                // [PROBE: ROOTYAW] gate=roomscale_enable  site=HEADSET  log-only=no
+                LOG("boneblend: [ROOTYAW] KICK STAND-DOWN FIRST (logged unconditionally) - defensive state %ld: bip01 / spine3 NOT held "
+                    "while a kick plays (the clip's own root yaw passes through, trace 20261202_1900) | latched %d",
+                    static_cast<long>(ks), g_latched ? 1 : 0);
+            }
+            return;
+        }
+    }
     if (!g_latched) { ++g_noLatch; return; }
     const float dRoot = ry::WrapPi(g_rootH - hRl);
     // RUN ROOT3: releasing the hold above 45 deg drew the turn clip for 82 frames and re-grabbed = a snap each side. Counted, HELD.
@@ -20550,9 +20909,23 @@ void Hold(void* ent)
 
 void __fastcall HookTail(void* ent)
 {
+    // trace 20261205_1510: the rig has not armed (diag_bone_blend_probe off, or not yet) - the game's tail and the cheats only.
+    // Cost: one volatile load per player update.
+    if (!g_tailRig) {
+        g_trueTail(ent);
+        ::dlvr::CheatsTick();
+        return;
+    }
     // [LOADBEARING: root yaw hold] BEFORE the engine's player update (BFC170 -> C5FD10 -> slots 341-344) - trace 20261117_1730
     rootyawhold::Hold(ent);
     g_trueTail(ent);
+    // Game-thread acquisition/geometry queries precede this update's arm solve. The motor lives solely
+    // in roomscale's existing native walk pre-step; this tail never teleports or changes physics flags.
+    ClimbGameTick(ent);
+    VerticalClimbGameTick(ent);
+    // The weapon wheel's fists badge (trace 20261202_1545): a release on the badge selects the game's fists here (game thread, local
+    // player's visual only). Idle: two volatile reads.
+    FistSwapGameTick(ent);
 
     // [ITEMPLACE] - FIRST, immediately after the engine's whole player update,
     // so the item's Holder still holds what CorrectItemPosition put there this
@@ -20609,6 +20982,7 @@ void __fastcall HookTail(void* ent)
         static heldmesh::Track s_thMesh;   // INV-751: the mesh the ids below were resolved on
         static int s_thId = -1, s_thBarrelId = -1;
         static int s_thHolderId = -1;
+        static int s_thPistolFrameId = -1;   // PISTOL two-hand: "Holder" or "holder_0" (trace 20261204_2036)
         static const char* s_thName = "holderl";
         MeleeGripSnapshot rs{}, ls{};
         const bool haveR = MeleeGripRead(kGripSideR, &rs) && rs.haveDrawn && rs.haveAchieved;
@@ -20644,6 +21018,15 @@ void __fastcall HookTail(void* ent)
                 bool okH = false;
                 s_thHolderId = SafeElemId(reinterpret_cast<void*>(thItem), "Holder", &okH);
                 if (!okH) { s_thHolderId = -1; }
+                // [LOADBEARING: rig_two_hand_grip] PISTOL two-hand (trace 20261204_2036): the gun's own grip element - "Holder", else
+                // "holder_0" (the 23 Beretta pistol items, INV-492) - the frame the pistol hold is measured in. Melee's frame below is
+                // untouched. One more lookup, once per item, only when "Holder" is missing.
+                s_thPistolFrameId = s_thHolderId;
+                if (s_thPistolFrameId < 0) {
+                    bool ok0 = false;
+                    s_thPistolFrameId = SafeElemId(reinterpret_cast<void*>(thItem), "holder_0", &ok0);
+                    if (!ok0) { s_thPistolFrameId = -1; }
+                }
                 // INV-644: no "Holder" (the guitar, INV-189) - its root part body_hq stands in as the melee frame (on the repair
                 // stages body_hq_dm_a / _dm_b); its grip row (twohand_grip.inc) is measured in that frame. Up to three more lookups,
                 // once per item, only when Holder is missing.
@@ -20666,6 +21049,10 @@ void __fastcall HookTail(void* ent)
             // the right hand holds a two-handed melee weapon (TwoHandWantsHolder: two bool tests + one interlocked read).
             if (s_thHolderId >= 0 && TwoHandWantsHolder()) {
                 haveHolder = ReadAccessorMtx(g_getWorld, thItem, s_thHolderId, holderW);
+            } else if (s_thPistolFrameId >= 0 && TwoHandWantsPistolFrame()) {
+                // [LOADBEARING: rig_two_hand_grip] PISTOL: the gun's grip element world - ONE accessor call per update, only while a
+                // pistol is held (TwoHandWantsPistolFrame: one bool test + one interlocked read)
+                haveHolder = ReadAccessorMtx(g_getWorld, thItem, s_thPistolFrameId, holderW);
             }
         }
         TwoHandFeedPlaced(haveR, rs.drawn, rs.achieved, haveHl, hl, s_thName, haveL, ls.pos, haveBarrel, barrelW,
@@ -20688,6 +21075,9 @@ void __fastcall HookTail(void* ent)
     // solve above, so the hand collision's contacts are this update's; on the game thread, where the game's own body-bump hit runs
     // (INV-666 pass 4). Off: one bool test; on: pushgrab.cpp PushGrabTick's cost (2 contact copies; game calls only on a push).
     PushGrabTick();
+    // The Cheats tab (plan 2026-12-04-cheats-tab Task B0; trace 20261205_1145): every cheat row, on the game thread, after the push.
+    // All off and nothing held: ten bool tests (cheats.cpp CheatsTick); on: each row's stated cost, single player only.
+    ::dlvr::CheatsTick();
     // diag_roomscale_probe (plan 2026-10-27-roomscale-physical-crouch Task 7a): log-only, after the frame's physics step, so the
     // control object's world position is this update's. Off: one bool test; on: roomscale.cpp's 0.5 s cost.
     RoomscaleProbeTick();
@@ -20695,6 +21085,9 @@ void __fastcall HookTail(void* ent)
     // constants" (a): OnFrame :250 updates the GrabController, OnPostUpdate :430 runs this tail, one thread). Off: one bool test;
     // on: breakout.cpp BreakoutTick's cost (guarded reads; a game call only once per shove).
     BreakoutTick(ent);
+    // [LOADBEARING: rig_finisher_standdown] the finisher grab read (trace 20261206_2106): the same place and thread as BreakoutTick, its own
+    // setting (breakout_physical not needed). Off: forgets the stamp, returns. COST on: guarded reads; one vcall at a grab's start.
+    FinisherGrabTick(ent, RigFinisherStanddown);
     // (PublishBarrelBore moved BELOW ReloadTick 2026-11-05 - see there.)
     // bow_manual_draw: BEFORE PublishBowRay, so the reticle and bow_fire_latched read the nock this update draws.
     // Off = one bool test; bow held = 3 cached-id world reads + one controller walk; drawing = + 2 world writes.
@@ -21416,6 +21809,7 @@ bool LookOwned(uintptr_t a1, uintptr_t& vt, bool& fault)
 void Apply(uintptr_t a1)
 {
     const LONG steps = InterlockedExchange(&g_steps, 0);
+    if (ClimbInputOwned()) { InterlockedExchange64(&g_queuedMs, 0); return; }
     if (steps == 0) { return; }
     const ULONGLONG now = GetTickCount64();
     const ULONGLONG queued = static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_queuedMs, 0, 0));
@@ -21459,6 +21853,59 @@ void Apply(uintptr_t a1)
 }
 
 }  // namespace snap
+
+// ===== trace 20261205_1815: TURNING AROUND A PIPE / POLE (climbing.cpp's pole block, Jay: "1, the view turns with you") =====
+// The climbing tick measures how far the body went round the pole since its last tick and queues that turn here (millidegrees,
+// + = RIGHT, INV-302's sign). The LOCAL player's next update adds it with snap's own AddYaw - the same four fields, the same place
+// (before the chase), the same LookController test. Applied and dropped amounts are counted back so climbing.cpp turns the held anchors
+// by exactly what the view turned. Not gated on comfort_turn_mode: the queue is only ever filled by a pole turn.
+namespace climbturn {
+
+volatile LONG g_pendingMdeg = 0;   // climbing tick -> hook
+volatile LONG g_appliedMdeg = 0;   // hook -> climbing tick (exchanged there)
+volatile LONG g_droppedMdeg = 0;
+long g_n = 0, g_drops = 0;         // game update thread only
+constexpr long kMaxLines = 100;    // INV-9: never a flood
+
+bool Pending() { return InterlockedCompareExchange(&g_pendingMdeg, 0, 0) != 0; }
+
+// Called for the LOCAL player only, before the engine's chase. Game update thread.
+void Apply(uintptr_t a1)
+{
+    const LONG q = InterlockedExchange(&g_pendingMdeg, 0);
+    if (q == 0) { return; }
+    const float d = static_cast<float>(q) * 0.001f;
+    uintptr_t iface = 0, vt = 0;
+    const char* drop = nullptr;
+    if (!snap::g_select || !snap::ActiveIface(a1, iface, vt)) {
+        drop = "FAULT calling the active-look selector";
+    } else if (!iface || vt - snap::g_gd != lookpitch::LookVt()) {
+        drop = "the active look controller is NOT LookController";
+    }
+    float b[4] = {}, a[4] = {};
+    if (!drop && !snap::AddYaw(a1, d, b, a)) { drop = "FAULT reading the player's four yaw fields - nothing written"; }
+    ++g_n;
+    if (drop) {
+        InterlockedExchangeAdd(&g_droppedMdeg, q);
+        ++g_drops;
+        if (g_drops <= kMaxLines) {
+            // [PROBE: CLIMBPOLE] gate=climbing_enable  site=HEADSET  log-only=no
+            LOG("boneblend: [CLIMBPOLE] TURN view DROPPED %+.3f deg: %s | active look vt +%llX | drops %ld of %ld updates%s", d, drop,
+                vt ? static_cast<unsigned long long>(vt - snap::g_gd) : 0ull, g_drops, g_n,
+                g_drops == kMaxLines ? "  (line cap reached - further drops are counted only)" : "");
+        }
+        return;
+    }
+    InterlockedExchangeAdd(&g_appliedMdeg, q);
+    if (g_n <= 3) {
+        // [PROBE: CLIMBPOLE] gate=climbing_enable  site=HEADSET  log-only=no
+        LOG("boneblend: [CLIMBPOLE] TURN view #%ld %+.3f deg (%s) | +4460 camera %.3f -> %.3f | +4468 look %.3f -> %.3f | +4588 facing "
+            "%.3f -> %.3f | +4592 facing target %.3f -> %.3f  (the first 3 updates of the session only)", g_n, d,
+            d > 0.0f ? "RIGHT" : "LEFT", b[0], a[0], b[1], a[1], b[2], a[2], b[3], a[3]);
+    }
+}
+
+}  // namespace climbturn
 
 // ===== [YAWSTEP] - DOES THE ENGINE COPY THE HEAD-INCLUSIVE CAMERA YAW BACK ONTO THE BODY? (INV-328, 2026-10-01) =====
 //
@@ -21916,15 +22363,43 @@ void LookOnBodyNote(bool skipping, int jumpType)
     }
 }
 
+// trace 20261128_1430 B2: the fold's physical-climbing state - in a hold (ref = the fold at the grab, weight = how far the head is turned
+// away from the wall) and the catch-up after it. Game thread only (Before).
+struct ClimbFold { unsigned long long obj = 0; bool holding = false, catchingUp = false; float ref = 0.0f, weight = 0.0f; };
+ClimbFold g_cf;
+
 void Before(uintptr_t a1, float h, float dt)
 {
+    // trace 20261128_1430 B2 (Jay: "Yes, build all three"): was `on = ComfortBodyFollowsHead && !ClimbActive()` - the fold FROZE through a
+    // physical hold and the release folded the whole head turn in ONE update (RUN CL23: 132-145 deg, both arms flipped). Now, while a hold
+    // is active, the fold moves toward the grab-time fold + the head turn, capped at kClimbFoldCapDeg and scaled by how far the head is
+    // turned AWAY from the wall (0 while it faces the wall within 70 deg - the mantle-request posture, where the game's start gates read
+    // the body frame), at <= kClimbFoldRateDegPerS; after the hold it eases to the head at the same rate. The facing write (neck hold)
+    // stays off during the hold, as before. The camera addend keeps the view on the head throughout.
+    const bool climbing = ClimbActive();
     const bool on = ComfortBodyFollowsHead;
     uintptr_t vt = 0;
     bool fault = false;
     const bool owned = on && snap::LookOwned(a1, vt, fault);
     const float prevFolded = g_s.folded;
     const unsigned long long prevObj = g_s.obj;
-    headfollow::Step st = headfollow::Update(g_s, a1, h, owned);
+    if (g_cf.obj != a1) { g_cf = ClimbFold{}; g_cf.obj = a1; }
+    if (climbing && !g_cf.holding) { g_cf.holding = true; g_cf.catchingUp = false; g_cf.ref = (g_s.obj == a1) ? g_s.folded : 0.0f; }
+    if (!climbing && g_cf.holding) { g_cf.holding = false; g_cf.catchingUp = true; }
+    if (!on) { g_cf.catchingUp = false; }
+    headfollow::Step st{ 0.0f, 0.0f };
+    if (owned && (g_cf.holding || g_cf.catchingUp)) {
+        const float maxStep = headfollow::kClimbFoldRateDegPerS * ((std::isfinite(dt) && dt > 0.0f && dt < 0.25f) ? dt : 0.0f);
+        float target = h;
+        if (g_cf.holding) {
+            g_cf.weight = headfollow::ClimbAwayWeight(ClimbHeadIntoWallDot());
+            target = headfollow::ClimbFoldTarget(g_cf.ref, h, headfollow::kClimbFoldCapDeg * g_cf.weight);
+        }
+        st = headfollow::UpdateToward(g_s, a1, h, target, maxStep);
+        if (g_cf.catchingUp && fabsf(headfollow::Wrap180(h - g_s.folded)) < 0.5f) { g_cf.catchingUp = false; }
+    } else {
+        st = headfollow::Update(g_s, a1, h, owned && !g_cf.holding);   // not owned during a hold: the fold holds, as before
+    }
     bool foldOk = true;
     if (st.addToFields != 0.0f) {
         float b[4] = {}, a[4] = {};
@@ -21963,7 +22438,7 @@ void Before(uintptr_t a1, float h, float dt)
     int lobJump = -1;
     const bool lookOnBody = on && owned && foldOk && LookOnBody(a1, lobJump);
     LookOnBodyNote(lookOnBody, lobJump);
-    if (on && owned && foldOk && !lookOnBody) {
+    if (on && owned && foldOk && !lookOnBody && !climbing) {   // trace 20261128_1430 B2: the neck-hold facing write stays off in a hold
         bodyTurn = FacingWithNeck(a1, h, g_s.folded, dt);
     } else {
         PublishTorso(0.0f, false);
@@ -22044,13 +22519,23 @@ void Before(uintptr_t a1, float h, const XrQuaternionf& sy)
     bool fault = false;
     snap::LookOwned(a1, vt, fault);
     g_vt = fault ? 0 : vt;
+    // Climbing accepts only a confirmed ordinary LookController. This raw gate remains conservative
+    // when cinematic/dialog helpers or the visual scene-standdown setting are disabled/unresolved.
+    InterlockedExchange(&g_climbSceneKind, (!fault && vt && vt-snap::g_gd==lookpitch::LookVt()) ? 0 : 1);
+    InterlockedExchange64(&g_climbSceneSampleMs, static_cast<LONG64>(GetTickCount64()));
     const bool isCin = armed && !fault && vt && vt - snap::g_gd == cinVt;
     // [LOADBEARING: rig_cutscene_standdown] the scene stand-down's one writer: a cutscene (isCin) or a dialogue (the active look is
     // DialogController's look interface, INV-608) owns the LOCAL player's look. Off: one bool test inside the publish.
     {
         const uintptr_t dlgVt = RigCutsceneStanddown ? DlgViewLookVtable() : 0;
         const bool isDlg = !fault && vt && dlgVt && vt == dlgVt;
-        SceneStandDownPublish(isCin ? 1 : (isDlg ? 2 : 0));
+        // [LOADBEARING: rig_finisher_standdown] kind 3 (trace 20261206_2106): a Takedown / Stun Kill / Drop Attack grab stamped by
+        // breakout.cpp FinisherGrabTick (the previous update's tail, 250 ms stale), or the melee controller in the jump attack (state 16).
+        // Off: one bool test. COST on: one volatile load + GetTickCount64, one SwingPrimaryMeleeState (two loads + GetTickCount64).
+        int melee = -1;
+        const bool isFin = RigFinisherStanddown &&
+                           (FinisherGrabActive() || (SwingPrimaryMeleeState(&melee) && melee == 16));
+        SceneStandDownPublish(isCin ? 1 : (isDlg ? 2 : (isFin ? 3 : 0)));
     }
     if (!armed && !fault && vt && vt - snap::g_gd != lookpitch::kLookVtRva && !g_saidNotArmed) {
         g_saidNotArmed = true;
@@ -22224,8 +22709,10 @@ void __fastcall Hook(void* self, float dt, char reset)
     const bool yawOn = HeadYawDecoupleActive();
     const bool pitchOn = LookPitchAnchor > 0 && lookpitch::g_select;
     const bool snapOn = ComfortTurnMode == 1 && snap::g_select;
+    // trace 20261205_1815: a pole turn queued by climbing.cpp (one LONG read per player update; nothing else when the queue is empty)
+    const bool climbOn = snap::g_select && climbturn::Pending();
     bool isLocal = false;
-    if ((yawOn || pitchOn || snapOn) && g_isOwner) {
+    if ((yawOn || pitchOn || snapOn || climbOn) && g_isOwner) {
         if (!CallIsOwner(a1 + 0x28, isLocal)) {
             isLocal = false;
             ++g_ownerFault;
@@ -22245,6 +22732,9 @@ void __fastcall Hook(void* self, float dt, char reset)
     }
     if (snapOn && isLocal) {
         snap::Apply(a1);
+    }
+    if (climbOn && isLocal) {   // trace 20261205_1815: the pole turn's view part (snap's own write, + = right)
+        climbturn::Apply(a1);
     }
     if (isLocal && !yawOn && ComfortBodyFollowsHead && !follow::g_saidRefused) {
         follow::g_saidRefused = true;
@@ -22790,6 +23280,18 @@ Reason Decide(uintptr_t a1, const float* w, float* send)
     return kFixed;
 }
 
+// grapple_rope_swing (trace 20261202_1330): MoveController is the active IMoveController (the rope's free flight hands the momentum
+// on once it is). Only asked while the switch is on.
+bool MoveCtlActive(uintptr_t a1)
+{
+    __try {
+        const uintptr_t mc = g_supplier(a1);
+        return mc != 0 && *reinterpret_cast<const uintptr_t*>(mc) == g_moveVt;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void* __fastcall Hook(uintptr_t a1, float* w)
 {
     if (reinterpret_cast<uintptr_t>(_ReturnAddress()) != g_ret || !w) { return g_true(a1, w); }   // other callers: untouched
@@ -22797,6 +23299,10 @@ void* __fastcall Hook(uintptr_t a1, float* w)
     const Reason r = Decide(a1, w, send);
     InterlockedIncrement64(&g_win[r]);
     Window(GetTickCount64());
+    // [LOADBEARING: grapple_rope_swing walk] while our rope holds the local player (or the body flies free after letting go), the
+    //      walk is sent the rope's velocity instead (grapplerope.cpp; trace 20261202_1330). COST off: one bool test inside.
+    float rope[3];
+    if (GrappleRopeWalk(a1, send, rope, GrappleRopeSwing ? MoveCtlActive(a1) : true)) { return g_true(a1, rope); }
     return g_true(a1, send);
 }
 
@@ -22805,11 +23311,12 @@ void* __fastcall Hook(uintptr_t a1, float* w)
 void Install()
 {
     if (g_installed) { return; }
-    if (!ComfortBodyFollowsHead) {
+    // grapple_rope_swing (trace 20261202_1330) rides this detour's player walk call too: installed for either switch.
+    if (!ComfortBodyFollowsHead && !GrappleRopeSwing) {
         if (InterlockedCompareExchange(&g_saidOff, 1, 0) == 0) {
             // [PROBE: WALKLOOK] gate=comfort_body_follows_head (install)  site=HEADSET  log-only=no
-            LOG("boneblend: [WALKLOOK] NOT INSTALLED - comfort_body_follows_head=0 (walking is the game's own; switching it on "
-                "installs the hook on the next rig tick)");
+            LOG("boneblend: [WALKLOOK] NOT INSTALLED - comfort_body_follows_head=0 and grapple_rope_swing=0 (walking is the game's own; "
+                "switching either on installs the hook on the next rig tick)");
         }
         return;
     }
@@ -24910,11 +25417,32 @@ void Install()
 // Snap turn's dlvr-scope entry points (boneblend.h). The state lives in camyaw::snap, in the anonymous namespace above.
 void SnapTurnQueue(int dir)
 {
+    if (ClimbInputOwned()) {
+        InterlockedExchange(&camyaw::snap::g_steps, 0);
+        InterlockedExchange64(&camyaw::snap::g_queuedMs, 0);
+        return;
+    }
     // Time first, then the step: the hook exchanges the steps out and then reads the time, so it never pairs a
     // fresh step with an older time than the one written for it.
     InterlockedExchange64(&camyaw::snap::g_queuedMs, static_cast<LONGLONG>(GetTickCount64()));
     InterlockedExchangeAdd(&camyaw::snap::g_steps, dir > 0 ? 1 : -1);
 }
+
+// trace 20261205_1815: the pole turn's view part (camyaw::climbturn). Game tick thread (climbing.cpp's pole block).
+bool ClimbTurnLive()
+{
+    return InterlockedCompareExchange(&camyaw::g_live, 0, 0) == 1 && camyaw::snap::g_select != nullptr;
+}
+void ClimbTurnQueue(long mdeg)
+{
+    if (mdeg != 0) { InterlockedExchangeAdd(&camyaw::climbturn::g_pendingMdeg, static_cast<LONG>(mdeg)); }
+}
+void ClimbTurnTake(long& appliedMdeg, long& droppedMdeg)
+{
+    appliedMdeg = InterlockedExchange(&camyaw::climbturn::g_appliedMdeg, 0);
+    droppedMdeg = InterlockedExchange(&camyaw::climbturn::g_droppedMdeg, 0);
+}
+long ClimbTurnPendingMdeg() { return InterlockedCompareExchange(&camyaw::climbturn::g_pendingMdeg, 0, 0); }
 
 int SnapTurnStatus(const char** why)
 {
@@ -36094,14 +36622,20 @@ void SubtreeGripWatch()
     if (!RigSubtreeRest || !RigSubtreeFingers) { return; }
     if (!RigSubtreeGrip && !RigSubtreeFingersHeldRelease) { return; }
     const LONG64 now = static_cast<LONG64>(GetTickCount64());
+    // The fists (trace 20261202_1610, Jay: "just hand it over to the finger tracking completely"): a hand holding the game's fists
+    // takes the EMPTY branch below - its fingers are ours again (authored, and finger tracking writes over them). Keyed on the
+    // (item, fists) pair: CheckHeldItems runs after this in the same tick, so the flag can arrive one tick after the item.
+    static LONG s_gripFists[2] = { 0, 0 };
     for (int h = 0; h < 2; ++h) {
         // g_lastItem is indexed [0]=right [1]=left, the same order as SubtreePin.side.
         const uintptr_t item = static_cast<uintptr_t>(g_lastItem[h]);
-        if (item == g_gripItem[h]) { continue; }
+        const LONG fists = item ? g_heldFists[h] : 0;
+        if (item == g_gripItem[h] && fists == s_gripFists[h]) { continue; }
         g_gripItem[h] = item;
+        s_gripFists[h] = fists;
         g_gripLatched[h] = false;
         InterlockedIncrement64(&g_gripReleases[h]);
-        if (item) {
+        if (item && !fists) {
             // Something is IN THIS HAND: release this hand's 16 finger pins and leave them
             // released for as long as it is held, so the animation owns them and the weapon
             // is gripped. A capture is scheduled ONLY if the capture route is explicitly on;
@@ -36137,8 +36671,13 @@ void SubtreeGripWatch()
                 }
                 g_pinHave[i] = authoredOk;
             }
-            LOG("boneblend: [GRIP %s] hand EMPTY - fingers restored to the AUTHORED pose.",
-                h == 0 ? "R" : "L");
+            if (item) {
+                LOG("boneblend: [GRIP %s] item %p is the FISTS - treated as an EMPTY hand: fingers restored to the AUTHORED pose, finger "
+                    "tracking drives them (trace 20261202_1610).", h == 0 ? "R" : "L", reinterpret_cast<void*>(item));
+            } else {
+                LOG("boneblend: [GRIP %s] hand EMPTY - fingers restored to the AUTHORED pose.",
+                    h == 0 ? "R" : "L");
+            }
         }
     }
 }
@@ -37065,6 +37604,155 @@ void MeleeFingersApply(void* mats)
     }
 }
 
+// HAND FREEZE (trace 20261203_0930; RUN FB10, Jay: "It's the HAND that's moving. The fingers open slightly, the weapon moves from the
+// palm slightly" -> "You don't need to touch anything other than the hands" -> "Go ahead"). The vault / dodge clips re-shape the right
+// fingers 3-68 deg vs the stand pose (ENGINE_ARCHITECTURE §16) and a held firearm's finger pins are left to the clip ([GRIP R] RELEASED).
+// While the right hand holds an item (not the fists): every writer pass NOT frozen copies its 17 pins' locals (r_hand1 + 16 fingers, as
+// the writers above left them) into a store; while item_rel_hold=3's right-hand hold is a jump / reaction hold (itemrel::g_hfOn) the store
+// is written back; for kRhBlendS after it ends the rotation nlerps store -> live. Right hand only (the left belongs to the two-hand grip,
+// the reload and finger tracking). Refuses BY NAME (once) on an unresolved pin; nothing written without a store for THIS item.
+// COST: not frozen = two volatile loads + 17 x a 12-float copy per pass; frozen = 17 x a 12-float copy; blending = 17 x two
+// matrix->quaternion, an nlerp and a quaternion->matrix.
+namespace handfreeze {
+constexpr int kMaxPins = 17;
+int       g_pin[kMaxPins];
+int       g_n = -1;
+float     g_store[kMaxPins][12];
+bool      g_have = false;
+uintptr_t g_item = 0;
+volatile LONG   g_saidFirst = 0, g_saidRefuse = 0, g_saidNoStore = 0;
+volatile LONG64 g_writes = 0, g_blends = 0;
+
+bool ReadM(void* mats, int pe, float* out)
+{
+    __try {
+        const float* m = reinterpret_cast<const float*>(reinterpret_cast<unsigned char*>(mats) + static_cast<uintptr_t>(pe) * kBoneStride);
+        for (int k = 0; k < 12; ++k) { out[k] = m[k]; }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool WriteM(void* mats, int pe, const float* in)
+{
+    __try {
+        float* m = reinterpret_cast<float*>(reinterpret_cast<unsigned char*>(mats) + static_cast<uintptr_t>(pe) * kBoneStride);
+        for (int k = 0; k < 12; ++k) { m[k] = in[k]; }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// 3x4 row-major rotation part -> quaternion (x, y, z, w)
+void ToQuat(const float* m, float* q)
+{
+    const float tr = m[0] + m[5] + m[10];
+    if (tr > 0.0f) {
+        const float s = sqrtf(tr + 1.0f) * 2.0f;
+        q[3] = 0.25f * s; q[0] = (m[9] - m[6]) / s; q[1] = (m[2] - m[8]) / s; q[2] = (m[4] - m[1]) / s;
+    } else if (m[0] > m[5] && m[0] > m[10]) {
+        const float s = sqrtf(1.0f + m[0] - m[5] - m[10]) * 2.0f;
+        q[3] = (m[9] - m[6]) / s; q[0] = 0.25f * s; q[1] = (m[1] + m[4]) / s; q[2] = (m[2] + m[8]) / s;
+    } else if (m[5] > m[10]) {
+        const float s = sqrtf(1.0f + m[5] - m[0] - m[10]) * 2.0f;
+        q[3] = (m[2] - m[8]) / s; q[0] = (m[1] + m[4]) / s; q[1] = 0.25f * s; q[2] = (m[6] + m[9]) / s;
+    } else {
+        const float s = sqrtf(1.0f + m[10] - m[0] - m[5]) * 2.0f;
+        q[3] = (m[4] - m[1]) / s; q[0] = (m[2] + m[8]) / s; q[1] = (m[6] + m[9]) / s; q[2] = 0.25f * s;
+    }
+}
+
+void FromQuat(const float* q, float* m)   // writes the 3x3 part of a 3x4 row-major matrix
+{
+    const float x = q[0], y = q[1], z = q[2], w = q[3];
+    m[0] = 1 - 2 * (y * y + z * z); m[1] = 2 * (x * y - z * w);     m[2] = 2 * (x * z + y * w);
+    m[4] = 2 * (x * y + z * w);     m[5] = 1 - 2 * (x * x + z * z); m[6] = 2 * (y * z - x * w);
+    m[8] = 2 * (x * z - y * w);     m[9] = 2 * (y * z + x * w);     m[10] = 1 - 2 * (x * x + y * y);
+}
+}  // namespace handfreeze
+
+void HandFreezeApply(void* mats)
+{
+    namespace hf = handfreeze;
+    namespace ir = playertail::itemrel;
+    if (!mats) { return; }
+    if (hf::g_n < 0) {
+        int n = 0;
+        for (int i = 0; i < kSubtreePinCount && n < hf::kMaxPins; ++i) {
+            if (kSubtreePins[i].side == 0 && (kSubtreePins[i].finger || std::strcmp(kSubtreePins[i].name, "r_hand1") == 0)) {
+                hf::g_pin[n++] = i;
+            }
+        }
+        hf::g_n = n;
+    }
+    const uintptr_t item = g_lastItem[0];
+    if (!item || g_heldFists[0]) { hf::g_have = false; return; }   // empty / fists: finger tracking owns the hand
+    for (int k = 0; k < hf::g_n; ++k) {
+        if (g_pinElem[hf::g_pin[k]] < 0) {
+            if (!InterlockedExchange(&hf::g_saidRefuse, 1)) {
+                // [PROBE: HANDFREEZE] gate=item_rel_hold  site=HEADSET  log-only=no
+                LOG("boneblend: [HANDFREEZE] REFUSED (logged once) - pin '%s' has no element on this model: the right hand is NOT frozen "
+                    "(the fingers stay with the animation)", kSubtreePins[hf::g_pin[k]].name);
+            }
+            return;
+        }
+    }
+    const bool on = ir::g_hfOn != 0;
+    const ULONGLONG now = GetTickCount64();
+    const LONG64 endMs = ir::g_hfEndMs;
+    const ULONGLONG blendMs = static_cast<ULONGLONG>(ir::kRhBlendS * 1000.0f);
+    const bool blending = !on && endMs > 0 && now - static_cast<ULONGLONG>(endMs) < blendMs;
+    if (!on && !blending) {   // the store: the hand as the writers above left it this pass (the pre-move shape)
+        bool ok = true;
+        for (int k = 0; k < hf::g_n && ok; ++k) { ok = hf::ReadM(mats, g_pinElem[hf::g_pin[k]], hf::g_store[k]); }
+        hf::g_have = ok;
+        hf::g_item = item;
+        return;
+    }
+    if (!hf::g_have || hf::g_item != item) {
+        if (on && !InterlockedExchange(&hf::g_saidNoStore, 1)) {
+            // [PROBE: HANDFREEZE] gate=item_rel_hold  site=HEADSET  log-only=no
+            LOG("boneblend: [HANDFREEZE] NOT FROZEN (logged once) - no stored pre-move hand for item %p (the item changed or no pass "
+                "stored it before the move) - the fingers stay with the animation this time", reinterpret_cast<void*>(item));
+        }
+        return;
+    }
+    if (on) {
+        for (int k = 0; k < hf::g_n; ++k) { hf::WriteM(mats, g_pinElem[hf::g_pin[k]], hf::g_store[k]); }
+        InterlockedIncrement64(&hf::g_writes);
+        if (!InterlockedExchange(&hf::g_saidFirst, 1)) {
+            // [PROBE: HANDFREEZE] gate=item_rel_hold  site=HEADSET  log-only=no
+            LOG("boneblend: [HANDFREEZE] FIRST FREEZE (logged unconditionally) - item %p: the right hand's %d pins (r_hand1 + fingers) held "
+                "in their pre-move shape through a vault / dodge / jump / stagger hold (trace 20261203_0930); blend back %.2f s after",
+                reinterpret_cast<void*>(item), hf::g_n, ir::kRhBlendS);
+        }
+        return;
+    }
+    // blending back: rotation nlerp store -> live, the live translation kept
+    const float t = static_cast<float>(now - static_cast<ULONGLONG>(endMs)) / static_cast<float>(blendMs);
+    for (int k = 0; k < hf::g_n; ++k) {
+        const int pe = g_pinElem[hf::g_pin[k]];
+        float live[12];
+        if (!hf::ReadM(mats, pe, live)) { continue; }
+        float qa[4], qb[4], q[4];
+        hf::ToQuat(hf::g_store[k], qa);
+        hf::ToQuat(live, qb);
+        const float d = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+        const float sg = d < 0.0f ? -1.0f : 1.0f;
+        for (int c = 0; c < 4; ++c) { q[c] = qa[c] * (1.0f - t) + sg * qb[c] * t; }
+        const float qn = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        if (!(qn > 1.0e-6f)) { continue; }
+        for (int c = 0; c < 4; ++c) { q[c] /= qn; }
+        float out[12];
+        for (int c = 0; c < 12; ++c) { out[c] = live[c]; }
+        hf::FromQuat(q, out);
+        hf::WriteM(mats, pe, out);
+    }
+    InterlockedIncrement64(&hf::g_blends);
+}
+
 // [LOADBEARING: throwable_hand_enable] THROWABLE HOLD FINGERS (Jay 2026-11-10, his Blender poses; throwable_poses.inc). While a posed
 // throwable is the RIGHT item (g_tpRow, ItemCtlPlace's classify block), the 17 right pins (16 fingers + r_hand1) are written with its
 // row: rotation = authored x (rest^T x pin), translation = the row's pinT (Jay's scene = the ready clip's; three knuckle bases sit
@@ -37304,7 +37992,8 @@ void FingerTrackApply(void* mats)
         LONG reason = 0;
         ft::Weights w{ 0.0f, 0.0f, 0.0f };
         const bool live = GetControllerFingerWeights(hand, &w);
-        if (g_lastItem[s] != 0) {
+        // The fists are a held item the game draws, but their fingers are ours (trace 20261202_1610): tracked as an empty hand.
+        if (g_lastItem[s] != 0 && !g_heldFists[s]) {
             reason = 1;
         } else if (!s_checked[s]) {
             // once per side, when every pin's authored latch exists: is the table's rest the pin's?
@@ -37510,6 +38199,114 @@ void LidFingersApply(void* mats)
 }
 
 // The 1 Hz [FINGERTRACK] summary's view of the writer (controllers.cpp logs it - it owns the inputs). side 0 right, 1 left.
+// [LOADBEARING: climb ladder grip] (climbing_enable) THE GAME's LADDER GRIP FINGERS (trace 20261130_1300; Jay: "fingers with the ladder
+// grip"): ladder_poses.inc (tools/ladder_hand_poses.py, controls C1 / C2 + a negative control) = OUR m_fpp_unarmed_ladder_dw's gripping
+// hand (left frame 0, right frame 48), rolled onto the rung. While ClimbLadderHand says a side holds a ladder in the game grip, that side's
+// 17 pins (16 fingers + hand1) are written with its row by BuggyFingersApply's rule: rotation = authored x (rest^T x pin), translation =
+// the row's pinT. Called VERY LAST in the finger pass, so it owns the side (keyed on climbing's own published state, never a mats
+// compare - memory gate-finger-writers-on-owner-state). Refuses a SIDE by name if its rest rotation is not the authored pin's (> 0.02);
+// nothing is written before every pin's authored latch exists (INV-646). The first CHECKED / REFUSED line per side is logged
+// unconditionally. COST: no ladder hand = one bool test + one volatile load per side (ClimbLadderHand's lock-free first test); holding =
+// an SRW shared read + 17 x (a 3x3 multiply + a 12-float copy) per side per pass.
+volatile LONG64 g_ladderFingerPasses[2] = { 0, 0 };   // passes that WROTE that side (INV-10)
+void LadderFingersApply(void* mats)
+{
+    if (!mats || !ClimbingEnable || !RigSubtreeRest || !RigSubtreeFingers) { return; }
+    static int   s_pin[2][kLadderPinCount];
+    static float s_d[2][kLadderPinCount][9];
+    static float s_dz[2][kLadderPinCount][9];   // trace 20261201_2140: the same for Jay's ZIPLINE grip (kZipGrip; the rest rows are shared, C6)
+    static volatile LONG s_zipSaid[2] = {};
+    static volatile LONG s_init = 0, s_claim = 0;
+    static volatile LONG s_checked[2] = {}, s_refused[2] = {}, s_said[2] = {};
+    if (!s_init) {
+        if (InterlockedCompareExchange(&s_claim, 1, 0) != 0) { return; }   // another job thread is building the tables
+        for (int sd = 0; sd < 2; ++sd) {
+            for (int j = 0; j < kLadderPinCount; ++j) {
+                s_pin[sd][j] = -1;
+                for (int i = 0; i < kSubtreePinCount; ++i) {
+                    if (kSubtreePins[i].side == sd && std::strcmp(kSubtreePins[i].name, kLadderPinName[sd][j]) == 0) { s_pin[sd][j] = i; break; }
+                }
+                const float* a = kLadderPinRest[sd][j];
+                const float* b = kLadderGrip[sd].pin[j];
+                const float* bz = kZipGrip[sd].pin[j];
+                for (int y = 0; y < 3; ++y) {
+                    for (int x = 0; x < 3; ++x) {
+                        s_d[sd][j][3 * y + x] = a[y] * b[x] + a[3 + y] * b[3 + x] + a[6 + y] * b[6 + x];
+                        s_dz[sd][j][3 * y + x] = a[y] * bz[x] + a[3 + y] * bz[3 + x] + a[6 + y] * bz[6 + x];
+                    }
+                }
+            }
+        }
+        MemoryBarrier();
+        InterlockedExchange(&s_init, 1);
+    }
+    for (int sd = 0; sd < 2; ++sd) {
+        float lp[3], lr[9];
+        // trace 20261201_2140: a ladder hold first; else a hand holding a zipline's cable takes Jay's zipline grip (kZipGrip)
+        const bool zip = !ClimbLadderHand(sd, lp, lr);
+        if (zip && !ClimbZipHand(sd, lp, lr)) { continue; }
+        if (!s_checked[sd]) {
+            // Once per side, when every one of its 17 pins has its authored latch: is the table's rest the pin's?
+            int have = 0, worstPin = -1, missing = 0;
+            float worst = 0.0f;
+            for (int j = 0; j < kLadderPinCount; ++j) {
+                const int i = s_pin[sd][j];
+                if (i < 0) { ++missing; continue; }
+                bool latched = false;
+                for (int k = 0; k < 12; ++k) { if (g_pinAuthored[i][k] != 0.0f) { latched = true; break; } }
+                if (!latched) { return; }   // not latched yet - nothing written, nothing claimed
+                ++have;
+                for (int k = 0; k < 9; ++k) {
+                    const float dd = std::fabs(g_pinAuthored[i][(k / 3) * 4 + (k % 3)] - kLadderPinRest[sd][j][k]);
+                    if (dd > worst) { worst = dd; worstPin = j; }
+                }
+            }
+            InterlockedExchange(&s_refused[sd], (missing || worst > 0.02f) ? 1 : 0);
+            InterlockedExchange(&s_checked[sd], 1);
+            if (InterlockedCompareExchange(&s_said[sd], 1, 0) == 0) {
+                // [PROBE: LADDERGRIP] gate=climbing_enable,rig_subtree_fingers  site=HEADSET  log-only=no
+                LOG("boneblend: [LADDERGRIP] %s FINGERS %s - %d of %d pins matched by name (%d missing); largest difference between the "
+                    "table's rest rotation and the authored pin %.5f (%s) [refused above 0.02]. The hand: origin (%.3f %.3f %.3f).",
+                    sd == 0 ? "RIGHT" : "LEFT",
+                    s_refused[sd] ? "*** REFUSED: the game's ladder grip fingers are NOT applied, the fingers stay as before ***"
+                                  : "CHECKED: the game's ladder grip fingers apply",
+                    have, kLadderPinCount, missing, worst, worstPin >= 0 ? kLadderPinName[sd][worstPin] : "none", lp[0], lp[1], lp[2]);
+            }
+        }
+        if (s_refused[sd]) { continue; }
+        if (zip && InterlockedCompareExchange(&s_zipSaid[sd], 1, 0) == 0) {
+            // [PROBE: ZIPGRIP] gate=climbing_enable,rig_subtree_fingers  site=HEADSET  log-only=yes
+            LOG("boneblend: [ZIPGRIP] %s FINGERS - Jay's zipline grip applies (first pass, logged once; the rest check is the ladder "
+                "grip's, shared). The hand: origin (%.3f %.3f %.3f).", sd == 0 ? "RIGHT" : "LEFT", lp[0], lp[1], lp[2]);
+        }
+        const LadderGrip& P = zip ? kZipGrip[sd] : kLadderGrip[sd];
+        const float (*dtab)[9] = zip ? s_dz[sd] : s_d[sd];
+        for (int j = 0; j < kLadderPinCount; ++j) {
+            const int i = s_pin[sd][j];
+            if (i < 0) { continue; }
+            const int pe = g_pinElem[i];
+            if (pe < 0) { continue; }
+            const float* A = g_pinAuthored[i];
+            if (A[0] == 0.0f && A[1] == 0.0f && A[2] == 0.0f) { continue; }   // a dropped authored pose is never written
+            const float* q = dtab[j];
+            float out[12];
+            for (int r = 0; r < 3; ++r) {
+                for (int cc = 0; cc < 3; ++cc) {
+                    out[r * 4 + cc] = A[r * 4 + 0] * q[cc] + A[r * 4 + 1] * q[3 + cc] + A[r * 4 + 2] * q[6 + cc];
+                }
+                out[r * 4 + 3] = P.pinT[j][r];
+            }
+            __try {
+                float* m = reinterpret_cast<float*>(reinterpret_cast<unsigned char*>(mats) + static_cast<uintptr_t>(pe) * kBoneStride);
+                for (int k = 0; k < 12; ++k) { m[k] = out[k]; }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                InterlockedIncrement64(&g_pinRefused);
+            }
+        }
+        InterlockedIncrement64(&g_ladderFingerPasses[sd]);
+    }
+}
+
 void FingerTrackWriteStats(int side, long long* passes, long* reason)
 {
     if (side < 0 || side > 1) { return; }
@@ -37895,7 +38692,8 @@ bool BaArmElem(int e)
     }
     for (int i = 0; i < kSubtreePinCount; ++i) {
         if (kSubtreePins[i].finger && E6(kSubtreePins[i].elem) == e) {
-            return g_lastItem[kSubtreePins[i].side] == 0;
+            // the fists count as an empty hand for the fingers (trace 20261202_1610)
+            return g_lastItem[kSubtreePins[i].side] == 0 || g_heldFists[kSubtreePins[i].side] != 0;
         }
     }
     return false;
@@ -44752,6 +45550,10 @@ void BoneBlendTick()
     // else is healthy answers a narrower question than the one asked.
     ThreadGroupProbe("BoneBlendTick");
 
+    // trace 20261205_1510: the player-update tail hook, BEFORE the probe gate - the Cheats tab rides it (HookTail runs only the
+    // game's tail + CheatsTick until playertail::g_tailRig is set below). Once latched: one load.
+    playertail::Install();
+
     if (!DiagBoneBlendProbe && !ForceFlagPresent()) {
         if (g_armed) {
             InterlockedExchange(&g_armed, 0);
@@ -44974,6 +45776,8 @@ void BoneBlendTick()
         // Installed once the module is up, gated at the hook body instead - so
         // the setting can be flipped mid-session without patching live code twice.
         playertail::Install();
+        // trace 20261205_1510: the rig's tail work starts here, exactly where the hook used to become live.
+        InterlockedExchange(&playertail::g_tailRig, 1);
         // Design D's D2 - installs once, and only once head_yaw_decouple has latched ACTIVE.
         camyaw::Install();
         // [SHAKEYAW] - the shot-shake test; installs once the setting is first seen ON, pass-through after.
@@ -46398,6 +47202,30 @@ void HandPostForSide(int side, float post[9])
 uintptr_t RigGamePlayerObject(int* why)
 {
     return SwPlayerObjNow(why);
+}
+
+// Option 1's rotation for controllers.cpp (trace docs/traces/20261202_1730_left_beam_on_hand.md) - GripLeftPointerRot is file-local.
+bool RigGripLeftPointerRot(float R[9], float* deg)
+{
+    return GripLeftPointerRot(R, deg);
+}
+
+bool RigClimbStateBlocked()
+{
+    const LONG64 sample = g_climbSceneSampleMs;
+    return !sample || static_cast<LONG64>(GetTickCount64()) - sample > 100 || g_climbSceneKind != 0 ||
+           ::dlvr::uipin::GamePausedForMenu();
+}
+
+bool RigNativeHangStateAllowed(uintptr_t player, uintptr_t edge)
+{
+    if (!player || !edge || !camyaw::snap::g_select || ::dlvr::uipin::GamePausedForMenu()) return false;
+    uintptr_t iface=0, vt=0;
+    if (!camyaw::snap::ActiveIface(player,iface,vt) || !iface || !vt) return false;
+    // EdgeGrab's facing subobject is +0x20, verified against this Steam build's RTTI.
+    // Cinematic, dialogue, rope and vehicle owners cannot qualify through this exception.
+    return vt-camyaw::snap::g_gd==camyaw::lookpitch::LookVt() ||
+        (iface==edge+0x20 && vt-camyaw::snap::g_gd==0x172CAF8);
 }
 
 }  // namespace dlvr

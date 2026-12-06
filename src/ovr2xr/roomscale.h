@@ -5,6 +5,7 @@
 // measured share of each step that roomscale caused); ovr2xr.cpp's render thread owns the view (roomscale_logic.h Update and the
 // appSpace shift) and hands the command over.
 #pragma once
+#include <cstdint>
 
 namespace dlvr {
 
@@ -16,6 +17,8 @@ extern float RoomscaleLeanMaxM;    // roomscale_lean_max_m - how far the view ma
 // body + controller group (published for the detour / render thread) and the pre-step detour's one-time install. Both off: two
 // bool tests.
 void RoomscaleProbeTick();
+// Fresh native ownership read for climbing; never installs a hook or writes game memory.
+bool RoomscaleResolvePlayerWalk(uintptr_t& player, uintptr_t& full, uintptr_t& body, int& group);
 
 // Render thread (ovr2xr.cpp BeginFrameIfNeeded).
 bool RoomscaleLive();                          // the pre-step detour is installed and the player's walk body is known

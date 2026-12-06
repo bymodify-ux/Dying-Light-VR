@@ -19,6 +19,7 @@
 #include "twohand_logic.h"       // twohand::NormMesh - the mesh-name normalisation the blade table is keyed by
 #include "throwable.h"      // ThrowableBusy - ruling R24
 #include "lidhand.h"        // LidHandCarrying - no hit while the right hand carries a lid item (trace 20261120_1815)
+#include "climbing.h"       // ClimbOwnsArms - no hit while climbing owns the arms (trace 20261204_1740)
 
 #include <windows.h>
 
@@ -2508,6 +2509,144 @@ void MeleeIdleSuppressTick()
 
 namespace {
 
+// ---- The Drop Attack from a downward swing (trace docs/traces/20261206_2106_finisher_standdown_dropattack.md) ----
+// Jay 2026-12-06: "We already drive the swing, lets just make that work" -> "Only a downward swing". A FIRE whose hand velocity is within
+// kDropDownMaxDeg of straight down starts the game's own jump attack when the game says one is ready: the R2 press handler's exact start
+// (OUR gamedll +DC65F0 :66-69: +DC3580, then +DBD5C0(this, 16, 0)). The readiness is the game's own +DCC270 (not zombie mode, +DC64F0 in
+// the air >= 0.2 s with the Drop Attack skill, +DC4900, an aim point, +DC6B30 the target >= 1.8 m below and alive), after the game's own
+// target finder +DC9B70. +DC4900 needs the R2 charge state +808 (an R2 press sets it, +DC6D00:82) - R2 is withheld with a melee weapon
+// (MeleeR2Filter), so it is set to 1 for these two calls and restored. Steam gamedll only: these rvas are NOT in the EGL table.
+// [LOADBEARING: melee_swing_mode drop attack] the one start of the jump attack from a swing. COST: a FIRE only - none per frame.
+// The cone around straight down. RUN FA1 (trace 20261206_2123): Jay's 9 in-air swings measured 55-98 deg from down at FIRE (the hand
+// still moving mostly forward), all refused at 45 -> Jay "Go ahead" on 85 (any swing heading at least 5 deg below level; the level /
+// rising 92 / 98 stay out). The game's own +DCC270 still decides the rest.
+constexpr float     kDropDownMaxDeg = 85.0f;
+constexpr uintptr_t kDropTargetRva  = 0xDC9B70;   // void(this)  UpdateTargetForJumpAttack (Mac name) - target +160/+168, aim +324..+332
+constexpr uintptr_t kDropReadyRva   = 0xDCC270;   // bool(this)  the game's "jump attack ready" (per frame in +DB1D10 :176-182)
+constexpr uintptr_t kDropAirRva     = 0xDC64F0;   // bool(this)  falling, > 0.2 s off the ground, the skill bit (a pure read)
+constexpr uintptr_t kDropPrepRva    = 0xDC3580;   // void(this)  the R2 handler's prepare
+constexpr uintptr_t kDropStartRva   = 0xDBD5C0;   // void(this, int state, char) - the attack-state setter, 16 = the jump attack
+using DropVoidFn  = void(__fastcall*)(void*);
+using DropBoolFn  = bool(__fastcall*)(void*);
+using DropStartFn = void(__fastcall*)(void*, int, char);
+bool g_swDropAttack = false;   // this swing started the jump attack: no B1 hit to its END (cleared at every FIRE)
+bool g_dropFaulted = false;    // a fault in the calls below: off for the launch
+long g_dropLines = 0, g_dropTries = 0, g_dropStarts = 0;
+
+struct DropOut {
+    bool air = false, ready = false, started = false, fault = false;
+    int saved808 = 0, stateAfter = -2;
+    unsigned long long target = 0;
+    float aim[3] = { 0.0f, 0.0f, 0.0f };
+};
+
+// SEH only - no C++ objects with destructors in this frame. +808 is restored on both paths.
+void DropCalls(void* self, uintptr_t gd, DropOut* o)
+{
+    char* const c = static_cast<char*>(self);
+    bool wrote = false;
+    __try {
+        o->air = reinterpret_cast<DropBoolFn>(gd + kDropAirRva)(self);
+        if (!o->air) { return; }   // on the ground / no skill: nothing written, nothing called
+        o->saved808 = *reinterpret_cast<int*>(c + 808);
+        *reinterpret_cast<int*>(c + 808) = 1;
+        wrote = true;
+        reinterpret_cast<DropVoidFn>(gd + kDropTargetRva)(self);
+        o->ready = reinterpret_cast<DropBoolFn>(gd + kDropReadyRva)(self);
+        *reinterpret_cast<int*>(c + 808) = o->saved808;
+        wrote = false;
+        o->target = *reinterpret_cast<unsigned long long*>(c + 160) ? *reinterpret_cast<unsigned long long*>(c + 168) : 0;
+        o->aim[0] = *reinterpret_cast<float*>(c + 324);
+        o->aim[1] = *reinterpret_cast<float*>(c + 328);
+        o->aim[2] = *reinterpret_cast<float*>(c + 332);
+        if (o->ready) {
+            reinterpret_cast<DropVoidFn>(gd + kDropPrepRva)(self);
+            reinterpret_cast<DropStartFn>(gd + kDropStartRva)(self, 16, 0);
+            o->started = true;
+            o->stateAfter = *reinterpret_cast<int*>(c + 0x110);
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        o->fault = true;
+        if (wrote) {
+            __try { *reinterpret_cast<int*>(c + 808) = o->saved808; }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+    }
+}
+
+// +DC64F0 alone (a pure read: falling, > 0.2 s off the ground, the skill bit). SEH only. false = faulted.
+bool DropAirRead(void* self, uintptr_t gd, bool* air)
+{
+    __try { *air = reinterpret_cast<DropBoolFn>(gd + kDropAirRva)(self); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// At a FIRE (game thread, after the game's own slot-16 update). true = the jump attack started: this swing makes no B1 hit.
+bool DropAttackOnFire(void* self, const swing::Step& st, int state)
+{
+    const float sp = swing::Len(st.vel);
+    if (!(sp > 0.0f) || !std::isfinite(sp)) { return false; }
+    const float cosDown = -st.vel.y / sp;   // app space, +Y up (the angle is head-yaw independent)
+    const float downDeg = std::acos(std::fmax(-1.0f, std::fmin(1.0f, cosDown))) * 57.29577951f;
+    if (downDeg > kDropDownMaxDeg) {   // not a downward swing - the normal hit
+        // RUN FA1 (trace 20261206_2123): this refusal was silent and hid every in-air swing. In the air (the game's own +DC64F0, a pure
+        // read) it is named; on the ground nothing is logged or called.
+        if (!g_dropFaulted && self == g_primarySelf && state == -1 && g_gd &&
+            ::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll) == ::dlvr::buildrva::kSteam) {
+            bool air = false;
+            if (!DropAirRead(self, g_gd, &air)) {
+                g_dropFaulted = true;
+                // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=no
+                LOG("swing: [SWING] DROP ATTACK OFF - the in-air read (+DC64F0) FAULTED at FIRE #%ld: the Drop Attack from a swing is "
+                    "off for this launch", g_totFires);
+            } else if (air && g_dropLines < 200) {
+                ++g_dropLines;
+                // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=yes
+                LOG("swing: [SWING] DROP ATTACK REFUSED - FIRE #%ld in the air (+DC64F0) but %.0f deg from straight down (cone %.0f) "
+                    "%.2f m/s, velocity (%.2f %.2f %.2f) - not a downward swing: the normal hit",
+                    g_totFires, static_cast<double>(downDeg), static_cast<double>(kDropDownMaxDeg), static_cast<double>(sp),
+                    static_cast<double>(st.vel.x), static_cast<double>(st.vel.y), static_cast<double>(st.vel.z));
+            }
+        }
+        return false;
+    }
+    ++g_dropTries;
+    const char* refused = nullptr;
+    if (g_dropFaulted) {
+        refused = "the calls faulted earlier this launch";
+    } else if (self != g_primarySelf) {
+        refused = "not the primary WeaponMeleeController";
+    } else if (state != -1) {
+        refused = "the melee controller is not idle (this+0x110 != -1)";
+    } else if (::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll) != ::dlvr::buildrva::kSteam) {
+        refused = "not the Steam gamedll 97046bba - these rvas are not in the Epic table";
+    } else if (!g_gd) {
+        refused = "the gamedll base is not resolved";
+    }
+    DropOut o;
+    if (!refused) {
+        DropCalls(self, g_gd, &o);
+        if (o.fault) {
+            g_dropFaulted = true;
+            refused = "a game call FAULTED - the Drop Attack from a swing is off for this launch (+808 restored)";
+        }
+    }
+    if (o.started) { ++g_dropStarts; }
+    if (g_dropLines < 200) {
+        ++g_dropLines;
+        // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=no
+        LOG("swing: [SWING] DROP ATTACK #%ld - FIRE #%ld down %.0f deg (cone %.0f) %.2f m/s | %s | in the air with the skill (+DC64F0) %d, "
+            "ready (+DCC270) %d, target %p, aim (%.2f %.2f %.2f), +808 %d restored | state after %d | started %ld of %ld tries",
+            g_dropTries, g_totFires, static_cast<double>(downDeg), static_cast<double>(kDropDownMaxDeg), static_cast<double>(sp),
+            refused ? refused : (o.started ? "STARTED the game's jump attack (no B1 hit this swing)"
+                                           : (o.air ? "not ready - the normal hit" : "on the ground / no skill - the normal hit")),
+            o.air ? 1 : 0, o.ready ? 1 : 0, reinterpret_cast<void*>(o.target), static_cast<double>(o.aim[0]),
+            static_cast<double>(o.aim[1]), static_cast<double>(o.aim[2]), o.saved808, o.stateAfter, g_dropStarts, g_dropTries);
+    }
+    return o.started;
+}
+
 void DriverFrame(void* self)
 {
     ++g_calls;
@@ -2625,6 +2764,7 @@ void DriverFrame(void* self)
         ++g_totFires;
         // Minor: in EVERY mode, so a 1 -> 2 switch mid-swing never reuses the previous swing's reach / lists.
         g_swingReady = false;
+        g_swDropAttack = false;   // the Drop Attack (trace 20261206_2106): decided per swing, below
         // I4: per-swing counters start at FIRE (U-d started at the candidate, above).
         g_swB1Calls = g_swBuildOk = g_swBuildZero = g_swSamples = 0;
         g_swRefusal = "none";
@@ -2716,7 +2856,25 @@ void DriverFrame(void* self)
             if (!(carrying && st.fired)) { s_carrySaid = false; }   // re-arm per swing
         }
     }
-    const bool grabbing = BodyGrabHandActive(1) || BreakoutMeleeGateClosed() || carrying;
+    // Climbing (trace 20261204_1740; Jay, RUN PO1: "the weapon melee could go off whilst I was climbing" -> "Yes"): a hold, a pull-up, or
+    // the flight after a climbing launch - a pull / push / launch stroke reads as a swing (PO1: swings #3-#11 reached the hit). Same latch
+    // as the grabs: a swing that overlapped it stays off to its END. COST: ClimbOwnsArms (two interlocked + two plain loads).
+    const bool climbing = ClimbOwnsArms();
+    {
+        static bool s_climbSaid = false;   // one line per swing refused while climbing owns the arms
+        static long s_nClimb = 0;
+        if (climbing && !s_climbSaid && (st.fired || st.state == swing::State::Active)) {
+            s_climbSaid = true;
+            ++s_nClimb;
+            // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=no
+            LOG("swing: [SWING] SUPPRESSED #%ld - climbing owns the arms (a hold, a pull-up or a climbing launch's flight): %s - the hit (B1) "
+                "is not called", s_nClimb, st.fired ? "this FIRE" : "the swing already in progress");
+        }
+        if (st.ended || st.fired) {
+            if (!(climbing && st.fired)) { s_climbSaid = false; }   // re-arm per swing
+        }
+    }
+    const bool grabbing = BodyGrabHandActive(1) || BreakoutMeleeGateClosed() || carrying || climbing;
     // A swing under way while either grab was on keeps its hit off to its END (swing_logic.h HoldLatch; Jay 2026-10-27: a thrown
     // body dismembered on release, "gate the grab too") - the throw / shove still moving after the release is not a new swing.
     // COST: a few compares.
@@ -2729,12 +2887,15 @@ void DriverFrame(void* self)
         ++s_nHoldOff;
         // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=no
         LOG("swing: [SWING] HELD-SWING OFF #%ld - swing #%ld was under way while a body grab (right hand), a zombie grab past "
-            "its first 500 ms or a lid item in the right hand was on, and is still running after it: no hit (B1) until its END",
+            "its first 500 ms, a lid item in the right hand or climbing was on, and is still running after it: no hit (B1) until its END",
             s_nHoldOff, g_totFires);
     }
     if (st.ended || holdAllows) { s_holdSaid = false; }
     if (MeleeSwingMode == 2 && !throwMute && !throwableBusy && holdAllows) {   // g_disabled is already refused by SwingUpdateThunk
-        B1Frame(self, st, state);
+        // The Drop Attack (trace 20261206_2106): a downward FIRE in the air over a target starts the game's jump attack - then no B1 hit
+        // for this swing (from the next frame the state is 16 and B1Frame would refuse "notidle" anyway).
+        if (st.fired && DropAttackOnFire(self, st, state)) { g_swDropAttack = true; }
+        if (!g_swDropAttack) { B1Frame(self, st, state); }
     }
     if (st.ended) {
         ++g_ends;

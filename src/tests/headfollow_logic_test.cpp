@@ -33,6 +33,48 @@ struct Sim {
     float Cam(const Step& st) const { return fields + st.addend; }
 };
 
+// trace 20261128_1430 B1: UpdateToward - rate-limited, converges, camera total kept on every update.
+static void climb_fold_toward_is_rate_limited_and_keeps_camera()
+{
+    State s; float fields = 0.0f;
+    Step st = UpdateToward(s, 1, 0.0f, 0.0f, -1.0f);   // a start at 0
+    fields += st.addToFields;
+    // The head is at +140 (turned during a hold); the target is the head; 450 deg/s at 8 ms = 3.6 deg a step.
+    int steps = 0;
+    for (; steps < 200 && std::fabs(Wrap180(140.0f - s.folded)) > 0.5f; ++steps) {
+        st = UpdateToward(s, 1, 140.0f, 140.0f, 450.0f * 0.008f);
+        fields += st.addToFields;
+        CHECK(std::fabs(st.addToFields) <= 3.6f + 1e-4f);           // never more than one rate step
+        CHECK(Near(Wrap180(fields + st.addend - 140.0f), 0.0f));     // the view = the head on every update
+    }
+    CHECK(steps >= 38 && steps <= 40);                               // 140 / 3.6 = 38.9 -> ~0.31 s
+    // maxStep < 0 = no limit: one step.
+    State u; UpdateToward(u, 1, 0.0f, 0.0f, -1.0f);
+    st = UpdateToward(u, 1, 90.0f, 90.0f, -1.0f);
+    CHECK(Near(st.addToFields, 90.0f) && Near(st.addend, 0.0f));
+    // Across +-180 the short way.
+    State w; UpdateToward(w, 1, 170.0f, 170.0f, -1.0f);
+    st = UpdateToward(w, 1, -170.0f, -170.0f, 5.0f);
+    CHECK(Near(st.addToFields, 5.0f));
+}
+
+// trace 20261128_1430 B1: the hold's target is capped; the away weight is 0 facing the wall, 1 from 90 deg, NaN -> 0.
+static void climb_fold_target_cap_and_away_weight()
+{
+    CHECK(Near(ClimbFoldTarget(10.0f, 40.0f, 60.0f), 40.0f));     // inside the cap: the head
+    CHECK(Near(ClimbFoldTarget(10.0f, 150.0f, 60.0f), 70.0f));    // capped at ref + 60
+    CHECK(Near(ClimbFoldTarget(10.0f, -100.0f, 60.0f), -50.0f));  // capped at ref - 60
+    CHECK(Near(ClimbFoldTarget(170.0f, -150.0f, 60.0f), -150.0f)); // across 180: +40 the short way, inside the cap = the head
+    CHECK(Near(ClimbFoldTarget(170.0f, -100.0f, 60.0f), -130.0f)); // across 180: +90 the short way, capped at +60
+    CHECK(Near(ClimbFoldTarget(10.0f, 150.0f, 0.0f), 10.0f));     // cap 0 = the grab-time body
+    CHECK(Near(ClimbAwayWeight(1.0f), 0.0f));                     // facing the wall
+    CHECK(Near(ClimbAwayWeight(0.342f), 0.0f));                   // 70 deg: still 0 (a mantle can be requested here)
+    CHECK(Near(ClimbAwayWeight(0.171f), 0.5f));                   // ~80 deg: half
+    CHECK(Near(ClimbAwayWeight(0.0f), 1.0f));                     // 90 deg: full
+    CHECK(Near(ClimbAwayWeight(-1.0f), 1.0f));                    // facing away
+    CHECK(Near(ClimbAwayWeight(std::nanf("")), 0.0f));            // no wall direction: as before
+}
+
 static void folding_moves_body_not_camera()
 {
     Sim m;
@@ -1113,6 +1155,8 @@ int main()
     check_wrap_across_180();
     check_turn_near_180_compares_wrapped();
     check_defers_while_turning();
+    climb_fold_toward_is_rate_limited_and_keeps_camera();
+    climb_fold_target_cap_and_away_weight();
     folding_moves_body_not_camera();
     off_is_todays_behaviour();
     toggle_edges_do_not_move_camera();

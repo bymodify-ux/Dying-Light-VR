@@ -22,6 +22,7 @@
 // THREADS: LidHandOnNearby on the HUD update (presumed the game thread - looting.cpp's note); LidHandTick on the game thread;
 // LidHandPoll on the pad thread. They share a seqlocked list and a few interlocked longs only.
 #include "lidhand.h"
+#include "fusehand.h"       // FuseHandTick / FuseHandHolding / FuseHandBusy - the fuse panels by hand (trace 20261204_1118)
 
 #include "boneblend.h"      // RigGripWorldRead (game world grip pose)
 #include "camhook.h"        // BoneProbeCapturedModel (the player's FPP body model)
@@ -71,7 +72,13 @@ namespace dlvr {
 //      roomscale pushes the player off the chest. Jay tests it ON on his disk. A carried item has the game's loose-item collision
 //      category 2048 from the take to the give-back (trace 20261120_1634: the player's headroom check saw it at the shoulder and the
 //      game crouched the player); needs the engine export IControlObject::PhysicsBind, named on the READY line when missing.
-bool  LidByHand = true;
+//      ALSO the safe-zone fuse panels by hand ride it (fusehand.cpp, trace 20261204_1118, spec 2026-12-04-fuse-panel-by-hand 4.6 -
+//      no key of its own): at 0 FuseHandOnNearby / FuseHandTick / FuseHandHolding / FuseHandBusy return at their first test.
+//      NEXT LAUNCH ONLY (Jay 2026-12-04: "Option 1, restart for lids"; trace 20261204_1405, spec 2026-12-04-loot-by-hand-untangle 11):
+//      the settings row (VR Comfort, "(restart)") reads / writes LidByHandMenu; LidByHand is written ONCE, from it, in
+//      LoadLayerConfig (once-guarded) and never again - a menu change can never strand a carried item, an open lid or a fuse.
+bool  LidByHand = true;       // the value this session runs with (written once at config load)
+bool  LidByHandMenu = true;   // the menu / file value - same compiled default
 // [DEP: lid_open_frac] required-for=where the game's own open fires, as a fraction of the lid's open angle (LidOpenFrac). Tier D
 //      (my call 0.5, spec §4.4). tree=INERT at lid_by_hand=0.
 float LidOpenFrac = 0.5f;
@@ -1809,6 +1816,13 @@ void LidHandTick()
     // the in-world prompt's game-thread half (trace 20261123_1356) - FIRST, before this feature's own gate (it has its own:
     // inworld_prompts=0 -> hide once, then one bool test).
     PromptQuadTick();
+    // the fuse panels by hand (trace 20261204_1118) - SECOND, before this feature's own gate (fusehand has its own: lid_by_hand=0 -> one
+    // bool test). Its inputs: an earlier poller's press (g_padOwned) and this file's own hand ownership (a lid / an item in the hand).
+    {
+        const bool padOwned[2] = { g_padOwned[0] != 0, g_padOwned[1] != 0 };
+        const bool lidOwns[2] = { g_hand[0].lid >= 0 || g_hand[0].item != nullptr, g_hand[1].lid >= 0 || g_hand[1].item != nullptr };
+        FuseHandTick(padOwned, lidOwns);
+    }
     if (!LidByHand || g_ready != 1 || !g_player) {
         g_busy[0] = g_busy[1] = 0;
         g_zone[0] = g_zone[1] = 0;
@@ -1942,7 +1956,8 @@ void LidHandTick()
         HandState& H = g_hand[side];
         float sq = 0.0f;
         const bool down = GetControllerSqueeze(side == 0 ? kRightHand : kLeftHand, sq) && sq >= kGrip;
-        const bool edge = down && !H.prevDown;
+        // a press a fuse took this tick (or a fuse in this hand) is not a lid / item press (trace 20261204_1118)
+        const bool edge = down && !H.prevDown && !FuseHandHolding(side);
         H.prevDown = down;
         float hw[3];
         const bool haveHand = HandWorldPos(side, hw);
@@ -2557,20 +2572,26 @@ void LidHandPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1,
     const bool downR = GetControllerSqueeze(kRightHand, sqR) && sqR >= kGrip;
     InterlockedExchange(&g_padOwned[1], downL && leftOwned ? 1 : 0);
     InterlockedExchange(&g_padOwned[0], downR && rightOwned ? 1 : 0);
-    withholdL1 = downL && !leftOwned && g_busy[1] != 0;
-    withholdR1 = downR && !rightOwned && g_busy[0] != 0;
+    // a fuse in / within reach of the hand withholds its bumper too (trace 20261204_1118 - the lids' rule)
+    withholdL1 = downL && !leftOwned && (g_busy[1] != 0 || FuseHandBusy(1));
+    withholdR1 = downR && !rightOwned && (g_busy[0] != 0 || FuseHandBusy(0));
 }
 
 bool LidHandHandInZone(int side)
 {
-    if (!LidByHand || g_ready != 1 || side < 0 || side > 1) { return false; }
+    if (!LidByHand || side < 0 || side > 1) { return false; }
+    // a fuse within reach / in the hand: the climb grab and the hip holster yield as at a lid (trace 20261204_1118)
+    if (FuseHandBusy(side)) { return true; }
+    if (g_ready != 1) { return false; }
     return g_zone[side] != 0;
 }
 
 bool LidHandCarrying(int side)
 {
     if (!LidByHand || side < 0 || side > 1) { return false; }
-    return g_carried[side] != nullptr;   // set at the take, cleared in ReleaseItem (trace 20261120_1815)
+    // set at the take, cleared in ReleaseItem (trace 20261120_1815); a fuse in the hand counts as carried - its weapon hidden, R2 /
+    // the swing / the climb grab withheld as for a lid item (trace 20261204_1118)
+    return g_carried[side] != nullptr || FuseHandHolding(side);
 }
 
 bool LidHandIsCarriable(void* obj)
@@ -2590,7 +2611,18 @@ int LidHandPoseRow(int side)
 {
     if (!LidByHand || side < 0 || side > 1) { return -1; }
     const LONG r = g_poseRow[side];   // set at the take after g_carried, -1 before g_carried clears (trace 20261120_2057)
-    return (r >= 0 && r < kLidPoseCount) ? static_cast<int>(r) : -1;
+    if (r >= 0 && r < kLidPoseCount) { return static_cast<int>(r); }
+    // a fuse in the hand (trace 20261204_1118, spec 7 "a small-item hold pose from the existing table"): the food_cans_a grip, looked
+    // up once by name in this TU's table; missing -> -1 (the game's fingers), named once
+    if (!FuseHandHolding(side)) { return -1; }
+    static const int s_fuseRow = lh::PoseFind(kLidPoseNames.n, kLidPoseCount, "food_cans_a");
+    static LONG s_said = 0;
+    if (InterlockedIncrement(&s_said) == 1) {
+        // [PROBE: FUSEHAND] gate=lid_by_hand  site=HEADSET  log-only=no
+        LOG("lidhand: [FUSEHAND] FUSE GRIP - a fuse in the hand takes pose row %d (food_cans_a)%s", s_fuseRow,
+            s_fuseRow < 0 ? " *** NOT IN THE TABLE - the game's fingers ***" : "");
+    }
+    return s_fuseRow;
 }
 
 bool LidHandPoseData(int row, int side, const float (**pin)[9], const float (**pinT)[3], const float (**rest)[9],

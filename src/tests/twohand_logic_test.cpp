@@ -1046,8 +1046,97 @@ static void finger_blend_endpoints()
     CHECK(Near(QAngleDeg(Mat3ToQ(h), kId), 30.0f, 0.1f));
 }
 
+// PISTOL two-hand (trace 20261204_2017)
+namespace {
+#include "twohand_pistol.inc"
+}
+static void classify_pistol()
+{
+    const Class none{ Kind::None, "x" };
+    // pistols and revolvers by ItemType 18 + mesh
+    CHECK(ClassifyPistol(none, "FireWeaponVis", "wn_pistol_b", true, 18).kind == Kind::Pistol);
+    CHECK(ClassifyPistol(none, "FireWeaponVis", "wn_pistol_harraneagle", true, 18).kind == Kind::Pistol);
+    CHECK(ClassifyPistol(none, "FireWeaponVis", "wn_revolver_walker", true, 18).kind == Kind::Pistol);
+    // NEGATIVE: the SMGs share ItemType 18 (archived logs) - the mesh keeps them out
+    CHECK(ClassifyPistol(none, "FireWeaponVis", "wn_submachine_a", true, 18).kind == Kind::None);
+    CHECK(ClassifyPistol(none, "FireWeaponVis", "wn_smg_harraneagle", true, 18).kind == Kind::None);
+    // NEGATIVE: wrong type / unreadable type / not a firearm class / no mesh
+    CHECK(ClassifyPistol(none, "FireWeaponVis", "wn_pistol_b", true, 21).kind == Kind::None);
+    CHECK(ClassifyPistol(none, "FireWeaponVis", "wn_pistol_b", false, 18).kind == Kind::None);
+    CHECK(ClassifyPistol(none, "WeaponVis", "wn_pistol_b", true, 18).kind == Kind::None);
+    CHECK(ClassifyPistol(none, "FireWeaponVis", nullptr, true, 18).kind == Kind::None);
+    // another verdict is never replaced
+    const Class fire{ Kind::Firearm, "table" };
+    CHECK(ClassifyPistol(fire, "FireWeaponVis", "wn_pistol_b", true, 18).kind == Kind::Firearm);
+    const Class mel{ Kind::Melee, "m" };
+    CHECK(ClassifyPistol(mel, "FireWeaponVis", "wn_pistol_b", true, 18).kind == Kind::Melee);
+}
+static void pistol_zone_ball_planes_hysteresis()
+{
+    const float c[3] = { 0, 0, 0 };
+    const float pl[2][4] = { { 0, 1, 0, -0.02f }, { 1, 0, 0, -0.05f } };   // y >= -0.02 and x >= -0.05
+    float d = 0.0f;
+    const float in[3] = { 0.0f, 0.05f, 0.0f };
+    CHECK(PistolZone(false, in, c, 0.10f, pl, &d) && Near(d, 0.05f, 1e-6f));
+    const float belowA[3] = { 0.0f, -0.03f, 0.0f };   // inside the ball, under plane 0
+    CHECK(!PistolZone(false, belowA, c, 0.10f, pl, &d));
+    const float behindB[3] = { -0.06f, 0.0f, 0.0f };   // inside the ball, behind plane 1
+    CHECK(!PistolZone(false, behindB, c, 0.10f, pl, &d));
+    const float edge[3] = { 0.0f, 0.11f, 0.0f };   // past r, within 1.2 r
+    CHECK(!PistolZone(false, edge, c, 0.10f, pl, &d));   // not entered from outside
+    CHECK(PistolZone(true, edge, c, 0.10f, pl, &d));     // kept while inside
+    const float far[3] = { 0.0f, 0.13f, 0.0f };
+    CHECK(!PistolZone(true, far, c, 0.10f, pl, &d));     // left beyond 1.2 r
+}
+static void pistol_hold_sits_in_its_own_zone()
+{
+    float d = 0.0f;
+    // the generated hold's palm is inside the zone it ships with (tools/twohand_pistol.py printed 0.0487 m, IN)
+    CHECK(PistolZone(false, kPistolHold.palm, kPistolHold.zoneC, kPistolHold.zoneR, kPistolHold.plane, &d));
+    CHECK(Near(d, 0.0487f, 5e-4f));
+    // the frame's +y is up (the holder basis is near identity in the stand pose): 9 cm up kept, 9 cm down cut by Jay's line
+    const float up[3] = { kPistolHold.zoneC[0], kPistolHold.zoneC[1] + 0.09f, kPistolHold.zoneC[2] };
+    const float dn[3] = { kPistolHold.zoneC[0], kPistolHold.zoneC[1] - 0.09f, kPistolHold.zoneC[2] };
+    CHECK(PistolZone(false, up, kPistolHold.zoneC, kPistolHold.zoneR, kPistolHold.plane, &d));
+    CHECK(!PistolZone(false, dn, kPistolHold.zoneC, kPistolHold.zoneR, kPistolHold.plane, &d));
+    // q is a unit quaternion; every finger row a rotation
+    const float qn = kPistolHold.q[0] * kPistolHold.q[0] + kPistolHold.q[1] * kPistolHold.q[1] + kPistolHold.q[2] * kPistolHold.q[2] +
+                     kPistolHold.q[3] * kPistolHold.q[3];
+    CHECK(Near(qn, 1.0f, 1e-5f));
+    for (int i = 0; i < 16; ++i) {
+        float o[9];
+        CHECK(Ortho3(kPistolHold.fingers16[i], o) && MaxAbsDiff(o, kPistolHold.fingers16[i], 9) < 1e-4f);
+    }
+}
+static void pistol_grabs_like_melee_and_cancels_on_swap()
+{
+    Machine m;
+    Input in{};
+    in.squeezeActive = true;
+    in.kind = Kind::Pistol;
+    in.posesOk = true;
+    in.inZone = true;
+    in.slideS = 0.0f;
+    in.meleeOn = false;   // the melee switch has no say over a pistol
+    in.item = 7;
+    in.now = 0.0;
+    in.squeeze = 0.0f;
+    m.Update(in);
+    in.now = 0.1;
+    in.squeeze = 1.0f;
+    CHECK(m.Update(in).grab);
+    CHECK(m.heldKind() == Kind::Pistol);
+    in.now = 0.2;
+    in.kind = Kind::Firearm;   // swapped to a rifle while held
+    CHECK(m.Update(in).cancelled);
+}
+
 int main()
 {
+    classify_pistol();
+    pistol_zone_ball_planes_hysteresis();
+    pistol_hold_sits_in_its_own_zone();
+    pistol_grabs_like_melee_and_cancels_on_swap();
     norm_mesh_strips_case_msh_and_hq();
     classify_rules();
     generated_table_selects_rifles_not_pistols();

@@ -20,6 +20,7 @@
 #include "boltwheel_logic.h"   // boltwheel::NoSelectNext (plan ruling B1)
 #include "bownock.h"           // BowNockQuiverHold - the arrow wheel's quiver hold (2026-11-11)
 #include "uipanel.h"       // uipanel::WheelFrame - the wheel as drawn (D12)
+#include "fistswap.h"      // the weapon wheel's fists badge (trace 20261202_1545)
 #include "rtticam.h"       // RttiClassNameOf - the selection wheels' own HUD components are never hidden (INV-642)
 // buildrva.h: Steam rvas -> the Epic build's (tools/egl_allowlist.tsv); any other build refuses by name at the byte check.
 #if __has_include("../common/buildrva.h")
@@ -206,7 +207,7 @@ void HipYieldLog(HipYield& y, const char* side, const holster::Step& s)
         s.yielded ? (y.lid ? "lid / chest item" : y.limb ? "severed limb" : "corpse") : "nothing", y.dist, reach, BodyGrabHitboxMarginM,
         BodyGrab ? "" : ", body_grab off",
         s.yielded ? (y.lid ? "yielded to the lid / item (hand-open lids)" : "yielded to the body")
-                  : (LootByHand ? "holster fires" : "loot_by_hand off"),
+                  : ((LootByHand || BodyGrab) ? "holster fires" : "loot_by_hand and body_grab off"),
         y.waitS < 0.0 ? -1.0 : y.waitS * 1000.0, k == 1 ? " | first line, logged unconditionally" : "",
         k == kMaxHipYieldLines ? " | LAST HIPYIELD line this session" : "");
 }
@@ -973,6 +974,11 @@ struct WheelDrive {
     long heldBack = 0;          // polls of this opening the stick was NOT taken because the game's wheel was not showing
     long offWheel = 0;          // polls of this opening the hand pointed off the drawn wheel (the pick left alone; trace 20261116_1328)
     Hand hand = kLeftHand;      // the hand over the wheel (D12: the left; the crossbow bolt wheel: the right - Jay "Right hand")
+    // The weapon wheel's badges (weapons wheel only; traces 20261202_1545 / _1640): which badge the pointer is on (wheel::kBadge*), and
+    // which one a release armed (sent at the AFTER check).
+    int badgeHot = wheel::kBadgeNone;
+    int badgeArmed = wheel::kBadgeNone;
+    long badgePicks = 0;
 };
 WheelDrive g_wWeapons{ "weapons", 0 };
 WheelDrive g_wThrow{ "throwables", 1 };   // the right hip, D-pad left = QUICK_SECONDARY (plan Task 4)
@@ -1014,6 +1020,8 @@ void BoltHoldOff(bool takeLive)
     InterlockedExchange(&g_boltHold, 0);
     InterlockedExchange(&g_boltTakeLive, takeLive ? 1 : 0);
 }
+volatile LONG   g_ptrHand = -1;    // the wheel pointer's hand (HolsterWheelPointerHand; trace 20261202_1640), -1 = none
+volatile LONG64 g_ptrMs = 0;       // when the pad last published it
 volatile LONG g_wheelHoldsX = 0;   // dlvr_FilterScePad ORs Square (X, 0x8000) while set
 volatile LONG g_wheelShowing = 0;  // uipanel's RenderHud shows only the wheel while set (Task 6, D13)
 long g_wheelLines = 0;
@@ -1062,21 +1070,33 @@ int SlotIndex(wheel::Slot s)
 // pick": the caller then leaves the pick alone; before this, a low hand's near-parallel line crossed metres away and picked "Down",
 // tester logs 20261115_235734, trace 20261116_1328_wheel_offwheel); -1 = LOST (no panel shown lately, no head or grip pose).
 // COST: one head + one grip pose read, one shared lock, a dozen flops, per poll while a wheel is open.
+// WheelHandPlane (trace 20261202_1545): the same line-plane hit WITHOUT the edge test - 1 = the plane is hit (dx / dy valid, ext = the
+// drawn quad's edges), 0 = the line misses the plane, -1 = LOST. The fists badge sits partly outside the drawn quad, so it needs the
+// plane point either way; WheelHandOffset below adds the edge test, unchanged.
+// THE POINTER (trace 20261202_1640; Jay 2026-12-02: "draw a pointer from the free hand ... and use that pointer to make our selection" -
+// supersedes D12's eye -> hand line): the line is now the steering (free) hand's AIM ray - GetControllerPose, forward = its -Z (the ray
+// the wrist HUD's placement beams use, wristquad.cpp:1129-1141) - against the wheel's plane (wheel_logic.h WheelRayHit, the same maths
+// overlay.cpp draws the beam with). Every wheel picks through here. Returns as before: 1 hit (dx / dy, ext), 0 miss, -1 LOST.
+// COST: one aim pose read, one shared lock, ~30 flops, per poll while a wheel is open.
+int WheelHandPlane(Hand hand, float& dx, float& dy, float ext[4])
+{
+    float c[3], rgt[3], up[3], n[3];
+    XrPosef aim{};
+    // The pointer pose (trace 20261202_1700): the right = its aim; the left = its aim without the sideways lean (controllers.h).
+    if (!uipanel::WheelFrame(c, rgt, up, n, ext) || !GetControllerPointerPose(hand, aim)) { return -1; }
+    const float o[3] = { aim.position.x, aim.position.y, aim.position.z };
+    // -Z rotated by the aim orientation: v' = v + 2w (q x v) + 2 q x (q x v), v = (0, 0, -1)
+    const float qx = aim.orientation.x, qy = aim.orientation.y, qz = aim.orientation.z, qw = aim.orientation.w;
+    const float d[3] = { -2.0f * (qx * qz + qw * qy), -2.0f * (qy * qz - qw * qx), -(1.0f - 2.0f * (qx * qx + qy * qy)) };
+    float t = 0.0f;
+    return wheel::WheelRayHit(o, d, c, rgt, up, n, &dx, &dy, &t);
+}
+
 int WheelHandOffset(Hand hand, float& dx, float& dy)
 {
-    float c[3], rgt[3], up[3], n[3], ext[4];
-    XrPosef head{}, lg{};
-    if (!uipanel::WheelFrame(c, rgt, up, n, ext) || !GetHeadPose(head) || !GetControllerGripPose(hand, lg)) { return -1; }
-    const float e[3] = { head.position.x, head.position.y, head.position.z };
-    const float d[3] = { lg.position.x - e[0], lg.position.y - e[1], lg.position.z - e[2] };
-    const float dn = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];   // < 0: toward the panel (its normal faces the viewer)
-    if (dn > -1e-4f) { return 0; }
-    const float t = ((c[0] - e[0]) * n[0] + (c[1] - e[1]) * n[1] + (c[2] - e[2]) * n[2]) / dn;
-    if (t <= 0.0f) { return 0; }
-    float q[3];
-    for (int i = 0; i < 3; ++i) { q[i] = e[i] + t * d[i] - c[i]; }
-    dx = q[0] * rgt[0] + q[1] * rgt[1] + q[2] * rgt[2];
-    dy = q[0] * up[0] + q[1] * up[1] + q[2] * up[2];
+    float ext[4];
+    const int p = WheelHandPlane(hand, dx, dy, ext);
+    if (p <= 0) { return p; }
     if (!(dx >= ext[0] && dx <= ext[1] && dy >= ext[2] && dy <= ext[3])) { return 0; }   // NaN fails too -> off
     return 1;
 }
@@ -1136,20 +1156,28 @@ bool WheelDriveStep(WheelDrive& w, bool held, ULONGLONG now, bool menu, bool& ta
         w.gameSeen = false;
         w.gameSeenAt = 0;
         w.heldBack = 0;
+        w.badgeHot = wheel::kBadgeNone;
+        w.badgeArmed = wheel::kBadgeNone;
         WheelLine("OPEN %s #%ld after %u ms | current slot %d", w.name, w.opens, holdMs, cur);
         // Place-by-hand (spec 2.6): no poll pulse while a placement runs - the STORED buzz is the only one. COST: one volatile read.
         if (g_placing == 0) { Pulse(HolsterHaptic, 40); }
         break;
     case wheel::Out::Confirm: {
-        const wheel::Slot hand = w.pick.Committed();
+        // The badges (traces 20261202_1545 / _1640): a release ON one steers back to the current slot exactly as the centre cancel does
+        // (the game commits the slot it already has), and the badge's action (the fists / the drop) follows at the AFTER check below.
+        const int badge = &w == &g_wWeapons ? w.badgeHot : wheel::kBadgeNone;
+        const wheel::Slot hand = badge != wheel::kBadgeNone ? wheel::Slot::None : w.pick.Committed();
         w.target = wheel::TargetSlot(hand, cur);
         w.confirming = true;
         w.confirmUntil = now + kWheelConfirmMs;
         w.expect = SlotIndex(w.target);
-        if (hand == wheel::Slot::None) { ++w.centreCancels; } else { ++w.confirms; }
+        w.badgeArmed = badge;
+        if (badge != wheel::kBadgeNone) { ++w.badgePicks; } else if (hand == wheel::Slot::None) { ++w.centreCancels; } else { ++w.confirms; }
         WheelLine("CLOSE %s: %s | open %llu ms | steering to %s (index %d) for %llu ms, then the button goes up | off the wheel %ld "
                   "poll(s)", w.name,
-                  hand == wheel::Slot::None ? "CANCEL (hand at the centre or pose lost) - back to the current slot" : "CONFIRM",
+                  badge == wheel::kBadgeFists ? "FISTS (released on the badge) - back to the current slot, then the game's fists"
+                  : badge == wheel::kBadgeDrop ? "DROP (released on the badge) - back to the current slot, then the game's drop (BACKSPACE)"
+                  : (hand == wheel::Slot::None ? "CANCEL (pointer at the centre or pose lost) - back to the current slot" : "CONFIRM"),
                   static_cast<unsigned long long>(now - w.openAt), wheel::SlotName(w.target), w.expect,
                   static_cast<unsigned long long>(kWheelConfirmMs), w.offWheel);
         break;
@@ -1157,6 +1185,7 @@ bool WheelDriveStep(WheelDrive& w, bool held, ULONGLONG now, bool menu, bool& ta
     case wheel::Out::Cancel:
         ++w.aborts;
         w.confirming = false;
+        w.badgeArmed = wheel::kBadgeNone;   // an aborted wheel (a menu) never asks for a badge's action
         WheelLine("CLOSE %s: ABORTED (%s) - button up and stick released at once", w.name, abortWhy ? abortWhy : "aborted");
         break;
     default:
@@ -1164,8 +1193,23 @@ bool WheelDriveStep(WheelDrive& w, bool held, ULONGLONG now, bool menu, bool& ta
     }
     bool steer = false;
     if (w.m.Open()) {
+        // The badges first (weapons wheel only, and only while the game thread says they may run): on one, the wheel's pick is left
+        // alone exactly as off the wheel (Jay's "Keep last pick"). COST: one plane hit + a few flops per poll while open.
+        int badgeNow = wheel::kBadgeNone;
+        if (&w == &g_wWeapons && FistSwapAvailable()) {
+            float bx = 0.0f, by = 0.0f, bext[4];
+            if (WheelHandPlane(w.hand, bx, by, bext) == 1) { badgeNow = wheel::BadgeAt(bext, bx, by); }
+        }
+        if (badgeNow != w.badgeHot) {
+            w.badgeHot = badgeNow;
+            WheelLine("BADGE %s %s | current slot %d", w.name,
+                      badgeNow == wheel::kBadgeFists ? "FISTS ON - the pointer is on it (the pick is held; release here for the fists)"
+                      : badgeNow == wheel::kBadgeDrop ? "DROP ON - the pointer is on it (the pick is held; release here to drop)"
+                      : "off", cur);
+            if (badgeNow != wheel::kBadgeNone && g_placing == 0) { Pulse(HolsterHaptic * 0.5f, 20); }
+        }
         float dx = 0.0f, dy = 0.0f;
-        const int where = WheelHandOffset(w.hand, dx, dy);
+        const int where = badgeNow != wheel::kBadgeNone ? 0 : WheelHandOffset(w.hand, dx, dy);
         const bool ok = where >= 0;
         const wheel::Slot before = w.pick.Committed();
         // OFF the drawn wheel (where 0): the pick is left alone (Jay "Keep last pick"); ON: as before; LOST: None at once, as before.
@@ -1199,6 +1243,14 @@ bool WheelDriveStep(WheelDrive& w, bool held, ULONGLONG now, bool menu, bool& ta
         WheelLine("AFTER %s: the game's current slot %d -> %d (steered to %d)%s | %s", w.name, w.lastCur, cur, w.expect,
                   cur == w.expect ? "" : "  *** NOT WHAT WAS STEERED - the cursor did not reach the slot in time, or the slot is empty ***",
                   seen);
+        // The badges: the game's own commit (on the button's release) is done by now - the action runs on the next local player update
+        // (fistswap.cpp, game thread).
+        if (w.badgeArmed != wheel::kBadgeNone) {
+            const int kind = w.badgeArmed;
+            w.badgeArmed = wheel::kBadgeNone;
+            FistSwapRequest(kind);
+            WheelLine("%s %s: requested (on the next player update)", kind == wheel::kBadgeFists ? "FISTS" : "DROP", w.name);
+        }
     }
     steerOut = steer;
     return w.m.ButtonDown() || w.confirming;
@@ -1228,8 +1280,43 @@ void WheelPublishStick(const WheelDrive* w)
 
 void HolsterBodyReset() { InterlockedExchange(&g_bfResetAsked, 1); }
 
+void HolsterCancelRightGrip()
+{
+    // A synthetic squeeze release is not a cancellation: the pre-lead wheel phase emits Tap, and a
+    // previously queued TapPulse survives gameMenu=true. Withdraw these producers before masking.
+    const bool rightSteered = g_wWeapons.m.Open() || g_wWeapons.confirming ||
+        g_wThrow.m.Open() || g_wThrow.confirming;
+    g_machine = holster::Machine{};
+    g_rhipMachine = holster::Machine{};
+    g_tap = holster::TapPulse{};
+    g_rhipTap = holster::TapPulse{};
+    g_rhipYield = HipYield{};
+    auto clearWheel = [](WheelDrive& w) {
+        w.m = wheel::HoldMachine{};
+        w.pick.Reset();
+        w.confirming = false;
+        w.confirmUntil = 0;
+        w.target = wheel::Slot::None;
+        w.checkPending = false;
+        w.checkAt = 0;
+    };
+    clearWheel(g_wWeapons);
+    clearWheel(g_wThrow);
+    if (rightSteered) { WheelPublishStick(nullptr); }
+    // Arrow/bolt wheels and left-hand presses keep their state; the ordinary poll republishes them.
+    InterlockedExchange(&g_wheelShowing,
+        (g_wArrows.m.Open() || g_wArrows.confirming || g_wBolts.m.Open() || g_wBolts.confirming ||
+         g_wArrowsQ.m.Open() || g_wArrowsQ.confirming) ? 1 : 0);
+}
+
 bool HolsterWheelHoldsX() { return g_wheelHoldsX != 0; }
 bool HolsterWheelShowing() { return g_wheelShowing != 0; }
+int HolsterWheelPointerHand()
+{
+    const ULONGLONG at = static_cast<ULONGLONG>(g_ptrMs);
+    if (at == 0 || GetTickCount64() - at > 100) { return -1; }   // a poll that returned early: no pointer
+    return static_cast<int>(g_ptrHand);
+}
 bool HolsterBoltWheelHoldsR2() { return g_boltHoldsR2 != 0; }
 bool HolsterArrowWheelOpen() { return g_arrowQWheelOpen != 0; }
 
@@ -1854,6 +1941,19 @@ bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& out
                                                     : (boltSteer ? &g_wBolts : (arrowQSteer ? &g_wArrowsQ : nullptr))));
     if (steerer && !WheelGameGate(*steerer, now)) { steerer = nullptr; }
     WheelPublishStick(steerer);
+    // The badges show while the weapons wheel is open AND the game has shown its own wheel this opening (WheelGameGate above).
+    FistSwapPublishWheel(g_wWeapons.m.Open() && g_wWeapons.gameSeen, g_wWeapons.badgeHot);
+    // THE POINTER (trace 20261202_1640; "ONLY WHILST WHEELS ARE SHOWN"): the steering hand of the wheel that is open and shown by the
+    // game, for overlay.cpp's beam + dot. Every wheel. A poll that returns early leaves it to expire (HolsterWheelPointerHand, 100 ms).
+    {
+        int ph = -1;
+        const WheelDrive* const all[5] = { &g_wWeapons, &g_wThrow, &g_wArrows, &g_wBolts, &g_wArrowsQ };
+        for (const WheelDrive* d : all) {
+            if (d->m.Open() && d->gameSeen) { ph = static_cast<int>(d->hand); break; }
+        }
+        InterlockedExchange(&g_ptrHand, ph);
+        InterlockedExchange64(&g_ptrMs, static_cast<LONG64>(now));
+    }
 
     if (st.suppressR1 || sr.suppressR1) {
         ++g_suppressedPolls;
@@ -2114,6 +2214,33 @@ bool TapTick(LeftZone& z, ULONGLONG now)
 }
 
 }  // namespace
+
+void HolsterCancelLeftGrip()
+{
+    auto clearZone = [](LeftZone& z) {
+        z.machine = holster::Machine{};
+        z.tap = holster::TapPulse{};
+    };
+    clearZone(g_hip);
+    clearZone(g_head);
+    clearZone(g_chest);
+    g_lhipYield = HipYield{};
+    g_takeZoneWas = false;
+    g_takePrevDown = false;
+    InterlockedExchange(&g_pouchHeld, 0);
+    InterlockedExchange(&g_leftShoulderIn, 0);
+    BoltHoldOff(false);
+    // Abort also catches the pre-lead phase. Do not synthesize its ordinary release/confirmation.
+    g_wBolts.m.Abort();
+    g_wBolts.confirming = false;
+    g_wBolts.checkPending = false;
+    g_wBolts.pick.Reset();
+    g_wBolts.target = wheel::TargetSlot(wheel::Slot::None, HolsterWheelCurrentSlot(3));
+    g_boltTailTarget = g_wBolts.target;
+    InterlockedExchange(&g_boltWheelOpen, 0);
+    // g_boltNsn is deliberately retained: the right poll closes an already-sent show action only after
+    // its existing minimum duration, steering back to the current slot rather than the hovered slot.
+}
 
 bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& outOwnsGrip)
 {

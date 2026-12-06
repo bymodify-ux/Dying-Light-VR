@@ -4804,6 +4804,11 @@ const char* DriveSteps(uintptr_t ctrl, ItemState* st, const float* hand, const f
     }
     // No seat known yet (the mag's rest not latched for this item): no grab - nothing could be put back.
     if (!haveSeat) { in.handToMagM = 1e9f; }
+    // [LOADBEARING: rig_two_hand_grip] PISTOL two-hand (Jay 2026-12-04, trace 20261204_2017): inside the pistol's two-hand zone (his line)
+    // or while it is gripped, the press is the HOLD's - no mag grab here, and so atPart below is false and the reload does not own the
+    // press (a live step still owns every press). TwoHandFeedPlaced wrote the claim earlier in this same update (boneblend.cpp order).
+    // COST: one bool test + two interlocked reads per update.
+    if (TwoHandPistolClaimsLeft()) { in.handToMagM = 1e9f; }
 
     reload::Params p;
     p.snapM = ReloadSnapM;

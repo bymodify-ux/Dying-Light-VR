@@ -4,8 +4,8 @@
 // pull is bodygrab_logic.h's SpringForce (unit-tested); this file resolves the body in the game and applies the force.
 //
 // HAND INDEX: 0 = LEFT, 1 = RIGHT - looting.cpp's convention. (ITEMHIDE's WantHide uses the opposite: 0 = right.)
-// The kSettings rows are in ovr2xr.cpp beside the loot_* rows (plan Task 5). body_grab needs loot_by_hand=1: the bodies come from loot
-// by hand's gather and the press from its machine.
+// The kSettings rows are in ovr2xr.cpp beside the loot_* rows (plan Task 5). The bodies come from looting.cpp's gather and the
+// press from its machine; since 2026-12-04 (trace 20261204_1405) those run while loot_by_hand OR body_grab - loot_by_hand is not needed.
 #pragma once
 
 namespace dlvr {

@@ -27,9 +27,13 @@
 #include "camhook.h"
 #include "watchwrite.h"
 #include "settings.h"
-#include "uipanel.h"      // UiHudPanel / uipanel::HudRecentre - the "Re-centre the HUD panel" button
+#include "uipanel.h"      // UiHudPanel / uipanel::HudRecentre - the "Re-centre the HUD panel" button; WheelFrame (the fists badge)
+#include "fistswap.h"     // FistSwapBadges - the weapon wheel's fists + drop badges (traces 20261202_1545 / _1640)
+#include "wheel_logic.h"  // the fists badge's geometry (shared with holster.cpp's hit test)
 #include "wristquad.h"    // UiWrist* + ApplyPreset / MatchesPreset / OnThisLaunch - the HUD tab's Wrist HUD section (stage 3a)
 #include "bindcapture_logic.h"   // the Controls tab: controller press -> binds::Slot, plain input names
+#include "cheats.h"              // the Cheats tab: CheatKickMult, CheatsAllowedNow (plan 2026-12-04-cheats-tab)
+#include "cheats_logic.h"        // the kick boxes' table
 // The bootstrap's own aa_method.txt parser, header-only - so the dropdown reads
 // the file exactly the way PAKGEN and dlssflat do and can never disagree with them.
 #include "../bootstrap/aamethod.h"
@@ -71,6 +75,7 @@ void DrawDlssTab();
 void DrawComfortTab();
 void DrawHudTab();        // BETA: every ui_ setting + the Wrist HUD (Jay 2026-11-13: its own tab, after VR Comfort)
 void DrawControlsTab();
+void DrawCheatsTab();     // BETA: the cheats (Jay 2026-12-04), last tab; single-player only
 bool ControlsHoldPad(bool padIdle);
 bool ControlsBusy();      // a Controls-tab capture (or its release drain) owns the controller - B / L3+R3 must not act
 bool ControlsBackOut();   // B on the Holsters page goes back to the bindings; false = nothing to back out of
@@ -97,6 +102,9 @@ const TabDef kTabs[] = {
     { "HUD",                 DrawHudTab },
     { "Anti-Aliasing",       DrawDlssTab },   // renamed from "DLSS", Jay 2026-09-26 (PROPOSAL-FSR §8)
     { "Controls",            DrawControlsTab },   // user rebinding, plan 2026-10-28-controls-rebind Task 6
+    // Jay 2026-12-04: "a tab for people to just mess around in the game" (plan 2026-12-04-cheats-tab; trace 20261205_1117).
+    // Single-player only: its rows are greyed in co-op. Name art (optional): dlvr\menu\tab_name_cheats.png.
+    { "Cheats",              DrawCheatsTab },
 };
 constexpr int kTabCount = static_cast<int>(sizeof(kTabs) / sizeof(kTabs[0]));
 
@@ -155,6 +163,13 @@ struct Overlay {
     std::vector<XrSwapchainImageD3D11KHR> imagesRing[3];
     std::vector<ID3D11RenderTargetView*> rtvsRing[3];
     bool ringTried[3] = { false, false, false };
+    // The selection wheels' extras (traces 20261202_1545 / _1640, OverlayRenderWheelExtras): [0] the fists badge, [1] the drop badge
+    // (weapons wheel only), [2] the pointer beam, [3] its hit dot (every wheel). Each its own swapchain, created on first use, drawn
+    // through an ImGui frame like a ring's (the panel is never open while a wheel is).
+    XrSwapchain swapchainWx[4] = { XR_NULL_HANDLE, XR_NULL_HANDLE, XR_NULL_HANDLE, XR_NULL_HANDLE };
+    std::vector<XrSwapchainImageD3D11KHR> imagesWx[4];
+    std::vector<ID3D11RenderTargetView*> rtvsWx[4];
+    bool wxTried[4] = { false, false, false, false };
     // The menu TITLE's quad (OverlayRenderTitle, Jay 2026-11-11: above the panel, top left, outside it) - created on first use,
     // kPanelW x kPanelH like the sphere's, only the title's top-left rectangle shown. Own ImDrawList, no ImGui frame (as the sphere).
     XrSwapchain swapchain9 = XR_NULL_HANDLE;
@@ -1349,22 +1364,21 @@ void ServiceCapture()
 
 // The tab strip (was ImGui's tab bar): tab.png / tab_selected.png behind each, the tab's NAME image tab_name_<slug>.png (228 x 40
 // at most) or its text on top. Each tab is a focusable button - A on it selects; the grips page from anywhere (FeedInput).
-// 2026-11-12, the BioShock-style layout ("Tab boxes"): each tab is as wide as its name (the name image's drawn width, or the
-// text's) + 24 px each side, at least 120 - compact boxes in one strip, as in Jay's reference.
+// 2026-11-12, the BioShock-style layout ("Tab boxes"): one strip of boxes, as in Jay's reference. 2026-12-05: equal widths that share
+// the window's content width (see below) - the per-name widths overflowed the panel once all five names were images.
 void DrawTabStrip()
 {
     const float tabH = 56.0f, gap = 6.0f, pad = 24.0f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     float x = origin.x;
+    // Jay 2026-12-05: "Resize all the tabs themselves, so that they fit within the menu sizing correctly. That way all 5 will sit
+    // within the bounds of the menu itself" (trace 20261205_1640): the tabs share the window's content width equally (was each name's
+    // width + 2 x pad, which ran 1404 px past the 1300 px panel once all five names were images); a name image is fitted inside.
+    const float tabW = (ImGui::GetContentRegionAvail().x - gap * static_cast<float>(kTabCount - 1)) / static_cast<float>(kTabCount);
+    const float nameMaxW = (std::max)(1.0f, tabW - 2.0f * pad);
     for (int i = 0; i < kTabCount; ++i) {
         ImGui::PushID(i);
-        float nameW = ImGui::CalcTextSize(kTabs[i].name).x;
-        if (const MenuArt* nm = ArtOf(kArtFixedCount + i)) {
-            const float s = (std::min)(1.0f, (std::min)(228.0f / nm->w, 40.0f / nm->h));   // ArtFit's scale below
-            nameW = nm->w * s;
-        }
-        const float tabW = (std::max)(120.0f, nameW + 2.0f * pad);
         const ImVec2 p(x, origin.y);
         const ImVec2 q(p.x + tabW, p.y + tabH);
         x += tabW + gap;
@@ -1379,7 +1393,7 @@ void DrawTabStrip()
         const ImVec2 c((p.x + q.x) * 0.5f, (p.y + q.y) * 0.5f);
         const ImU32 col = sel ? IM_COL32_WHITE : IM_COL32(190, 190, 190, 255);
         if (const MenuArt* nm = ArtOf(kArtFixedCount + i)) {
-            ArtFit(dl, nm, c, 228.0f, 40.0f, col);
+            ArtFit(dl, nm, c, (std::min)(228.0f, nameMaxW), 40.0f, col);
         } else {
             const ImVec2 ts = ImGui::CalcTextSize(kTabs[i].name);
             dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col, kTabs[i].name);
@@ -1756,7 +1770,7 @@ constexpr const char* kComfortGroup = "VR Comfort";
 // with NO error. A prefix rule would file them under Diagnostic, next to
 // switches that are genuinely safe to toggle, which is precisely the mistake
 // this project has already paid for by naming them `diag_`.
-enum class Tab { Settings, Camera, Dlss, Rigging, Diagnostic, Aim, Bindings, Comfort, Hud };
+enum class Tab { Settings, Camera, Dlss, Rigging, Diagnostic, Aim, Bindings, Comfort, Hud, Cheats };
 
 bool KeyHasPrefix(const char* key, const char* prefix)
 {
@@ -1771,6 +1785,18 @@ Tab TabForSetting(const Setting& st)
     if (KeyHasPrefix(st.key, "ui_")) { return Tab::Hud; }
     // the in-world prompt's switch keeps its key (on disk; the bootstrap reads it by name) - filed with ui_prompt_* (trace 20261123_1730)
     if (strcmp(st.key, "inworld_prompts") == 0) { return Tab::Hud; }
+    // Jay 2026-12-04: Alternate Frame Warp + the desktop mirror moved to the Anti-Aliasing tab (DrawDlssTab draws them by key; trace
+    // docs/traces/20261204_1450_aa_tab_afw_mirror.md). BEFORE the group test, like ui_: they stay in "VR Comfort" so BETA lean keeps
+    // their text. Nothing in this tree draws a generic Tab::Dlss list, so this only takes them off the VR Comfort tab.
+    if (strcmp(st.key, "afw_enable") == 0 || strcmp(st.key, "mirror") == 0) { return Tab::Dlss; }
+    // THE CHEATS TAB (Jay 2026-12-04; trace docs/traces/20261205_1117_cheats_tab_shell.md): every cheat_ key, and skill_unlock moved
+    // from VR Comfort. BEFORE the group test, like ui_: they stay in "VR Comfort" so BETA lean keeps their text.
+    // tools/settings_schema.py reads the cheat_ rule below (launcher: hidden - the cheats are in-game only).
+    if (KeyHasPrefix(st.key, "cheat_")) { return Tab::Cheats; }
+    if (strcmp(st.key, "skill_unlock") == 0) { return Tab::Cheats; }
+    // Jay 2026-12-06: "I'd also like Fast travel itself to be a toggle in cheats" (trace docs/traces/20261206_1854_fast_travel_cheats_tab.md).
+    // The key is kept (fasttravel.cpp reads it live; his disk line stays valid).
+    if (strcmp(st.key, "fast_travel") == 0) { return Tab::Cheats; }
     // Groups that already own a dedicated tab keep it.
     if (strcmp(st.group, kControllerBindingsGroup) == 0) { return Tab::Bindings; }
     if (strcmp(st.group, kAimGroup) == 0)                { return Tab::Aim; }
@@ -2411,7 +2437,7 @@ void DrawComfortTab()
     const auto isRig = [](const Setting& st) {
         // 2026-11-16, Jay: "put the sliders that the users wanted into the rig settings in VR comfort" -> + the six hand-angle dials
         // and the six controller grip offsets (trace docs/traces/20261116_1750_grip_offset_sliders.md); drawn in table order.
-        static const char* const kRigKeys[] = { "buggy_hand_steer", "rig_cutscene_standdown", "finger_track",
+        static const char* const kRigKeys[] = { "buggy_hand_steer", "rig_cutscene_standdown", "rig_finisher_standdown", "finger_track",
                                                 "rig_two_hand_tune_rz_deg", "comfort_body_follows_head", "calib_posture",
                                                 "rig_grip_pitch_deg", "rig_grip_yaw_deg", "rig_grip_roll_deg",
                                                 "rig_left_grip_pitch_deg", "rig_left_grip_yaw_deg", "rig_left_grip_roll_deg",
@@ -2692,6 +2718,81 @@ void DrawHudTab()
     SaveSettingsIfChanged();
 }
 
+// THE KICK / SHOULDER-CHARGE ROW (Jay 2026-12-04: "Kick won't be a slider. 4 boxes, 1x, 10x, 100x, 1000"): four boxes on one row,
+// exactly one selected. A on a box selects it; the right stick on a focused box steps the selection. Writes dlvr::CheatKickMult.
+bool KickBoxesRow(const char* name, const char* help)
+{
+    MenuRow r;
+    RowOpen(r, name, false);
+    const int before = ::dlvr::cheats::KickIndexClamp(::dlvr::CheatKickMult);
+    int pick = before;
+    // Jay 2026-12-05: "The circles for the kick values are using the default IMGUI circles, not the mods art" (trace
+    // 20261205_1620): each box is drawn with the menu's checkbox art, the same clears RowCheckbox uses; missing art = ImGui's circle.
+    const MenuArt* off = ArtOf(kArtCheckOff);
+    const MenuArt* on = ArtOf(kArtCheckOn);
+    const bool art = off && on;
+    for (int i = 0; i < ::dlvr::cheats::kKickBoxCount; ++i) {
+        if (i > 0) { ImGui::SameLine(); }
+        char id[24];
+        _snprintf_s(id, sizeof(id), _TRUNCATE, "%s##kick%d", ::dlvr::cheats::KickLabel(i), i);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        PushClear(ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive);
+        if (art) { ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(0.0f, 0.0f, 0.0f, 0.0f)); }
+        const bool hit = ImGui::RadioButton(id, pick == i);
+        ImGui::PopStyleColor(art ? 4 : 3);
+        if (hit) { pick = i; }
+        if (art) {
+            const float h = ImGui::GetFrameHeight();
+            ArtDraw(r.dl, pick == i ? on : off, p, ImVec2(p.x + h, p.y + h));
+        }
+        if (ImGui::IsItemFocused()) {
+            r.focused = true;
+            const int s = FocusedStep();
+            if (s != 0) { pick = ::dlvr::cheats::KickIndexClamp(pick + (s > 0 ? 1 : -1)); }
+        }
+    }
+    RowClose(r, help, false);
+    ::dlvr::CheatKickMult = pick;
+    return pick != before;
+}
+
+// THE CHEATS TAB (Jay 2026-12-04: "for people to just mess around in the game"; plan 2026-12-04-cheats-tab Task 2; trace
+// docs/traces/20261205_1117_cheats_tab_shell.md). Every Tab::Cheats setting in table order, the kick row as four boxes. Jay: "Single-
+// player only, grey it out in co-op" - while the session does not read single player (co-op, or unreadable) every row is greyed and
+// a note says why; the file values are kept. COST: while the tab is open only - one session read + the rows.
+void DrawCheatsTab()
+{
+    int count = 0;
+    const Setting* all = AllSettings(count);
+    const bool allowed = ::dlvr::CheatsAllowedNow();
+    if (!allowed) {
+        ImGui::PushFont(g_descFont, 0.0f);
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Single-player only - cheats are off in co-op.");
+        ImGui::PopFont();
+        ImGui::BeginDisabled();
+    }
+    int drawn = 0;
+    for (int i = 0; i < count; ++i) {
+        const Setting& st = all[i];
+        if (st.locked || TabForSetting(st) != Tab::Cheats) { continue; }
+        ++drawn;
+        if (st.value == &::dlvr::CheatKickMult) {
+            KickBoxesRow(st.label, st.help);
+            continue;
+        }
+        DrawOneSetting(st, i);
+    }
+    // Cash (plan Task B7; Jay 2026-12-05: "200k"): a button, not a setting - each press queues one gift, made on the game thread.
+    if (MenuButton("Give $200,000###cheatcash", ImVec2(400.0f, 64.0f),
+                   "Adds $200,000 to your money. Each press gives it again. Single-player only.")) {
+        ::dlvr::CheatCashPress();
+    }
+    ++drawn;
+    if (!allowed) { ImGui::EndDisabled(); }
+    if (drawn == 0) { ImGui::TextDisabled("Nothing here yet."); }
+    SaveSettingsIfChanged();
+}
+
 // THE BUTTON ROW (Jay 2026-11-12, the BioShock-style menu: "Re-centre HUD, Calibrate my arms, Basic / Advanced"): three 400 x 64
 // buttons, 20 px apart, at the top of the panel on every tab. The first two MOVED here from the VR Comfort tab and do exactly
 // what they did there. Labels that change keep one ImGui id (###), so the controller stays on the button when its text changes.
@@ -2839,8 +2940,8 @@ void DrawDlssTab()
     ImGui::PushFont(g_descFont, 0.0f);
     ImGui::TextWrapped("Anti-aliasing for the game's own image - in the headset, two eyes and two "
                        "histories. Choose the method below; the options under it follow the method.");
-    ImGui::TextColored(kAmber, "Changes on this tab take effect after a restart - except sharpening, "
-                               "which is live.");
+    ImGui::TextColored(kAmber, "Changes on this tab take effect after a restart - except Alternate Frame Warp, "
+                               "Desktop mirror and sharpening, which are live.");
     ImGui::PopFont();
     MenuDivider();   // was ImGui::Separator; this tab's SeparatorText headings are MenuHeading (2026-11-12, BioShock-style layout)
 
@@ -2864,6 +2965,39 @@ void DrawDlssTab()
         if (TextureAniso != running) {
             ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.4f, 1.0f), "running now: %d  -  restart to apply the change", running);
         }
+    }
+
+    // ALTERNATE FRAME WARP + DESKTOP MIRROR (Jay 2026-12-04: "both AFW & the Desktop mirror are going to be moved into that tab",
+    // "Between Texture sharpness & AA", "AFW first, then the mirror. Both are live toggles"; trace
+    // docs/traces/20261204_1450_aa_tab_afw_mirror.md). Drawn by key with the VR Comfort tab's own row (DrawOneSetting); TabForSetting
+    // files them as Tab::Dlss so VR Comfort no longer draws them. A change saves at once: SaveSettingsIfChanged runs SyncFollowers,
+    // which carries afw_enable to afw_alt_eye / afw_rebuild (the VR Comfort tab got that from its end-of-tab save).
+    // COST: the registry indices are resolved ONCE (two walks on the first draw); then two rows + two bool reads a frame.
+    MenuHeading("Display");
+    {
+        static const char* const kKeys[] = { "afw_enable", "mirror" };
+        static int idx[2] = { -2, -2 };   // -2 = not looked up yet, -1 = not a registered setting
+        int count = 0;
+        const Setting* all = AllSettings(count);
+        bool changed = false;
+        for (int k = 0; k < 2; ++k) {
+            if (idx[k] == -2) {
+                idx[k] = -1;
+                for (int i = 0; i < count; ++i) {
+                    if (strcmp(all[i].key, kKeys[k]) == 0) { idx[k] = i; break; }
+                }
+                if (idx[k] < 0) {
+                    LOG("overlay: [MENU] Anti-Aliasing tab: '%s' is NOT a registered setting - its row is not drawn", kKeys[k]);
+                }
+            }
+            if (idx[k] < 0) { continue; }
+            const Setting& st = all[idx[k]];
+            const bool isBool = st.type == SetType::Bool;
+            const bool before = isBool && *static_cast<const bool*>(st.value);
+            DrawOneSetting(st, idx[k]);
+            if (!isBool || *static_cast<const bool*>(st.value) != before) { changed = true; }
+        }
+        if (changed) { SaveSettingsIfChanged(); }
     }
 
     MenuHeading("Method");
@@ -4633,6 +4767,186 @@ int OverlayRenderHolsterRings(XrSpace appSpace, XrCompositionLayerQuad* out, int
 }
 
 namespace {
+// The weapon wheel's FISTS badge - Jay's pick "B" (backups/20261202_stow_marker_renders/index.html): a dark circle (black, 0.8), a white
+// ring (0.25 at rest, solid while pointed at, +15 % size) and a fist (the render's 48 x 48 symbol, 44 / 50 units across). Sizes in the
+// game's UI canvas units (wheel_logic.h), so the picture keeps the render's proportions at any quad size. The DROP badge (trace
+// 20261202_1640, layout 1 render): the same circle with a falling weapon over a down arrow. user = const BadgeUser*.
+struct BadgeUser { bool hot; int kind; };
+void DrawWheelBadge(void* drawList, float w, float h, const void* user)
+{
+    const BadgeUser* bu = static_cast<const BadgeUser*>(user);
+    const bool hot = bu && bu->hot;
+    ImDrawList* dl = static_cast<ImDrawList*>(drawList);
+    const float s = std::min(w, h) * 0.5f / (wheel::kFistsBadgeRHot + 3.0f);   // pixels per canvas unit (the quad = the hot badge + 3)
+    const ImVec2 c(w * 0.5f, h * 0.5f);
+    const float r = (hot ? wheel::kFistsBadgeRHot : wheel::kFistsBadgeR) * s;
+    dl->AddCircleFilled(c, r, IM_COL32(0, 0, 0, 204), 0);
+    dl->AddCircle(c, r, IM_COL32(255, 255, 255, hot ? 255 : 64), 0, (hot ? 2.5f : 1.5f) * s);
+    const float box = (hot ? 50.0f : 44.0f) * s, k = box / 48.0f;
+    const ImVec2 o(c.x - box * 0.5f, c.y - box * 0.5f);
+    auto P = [&](float x, float y) { return ImVec2(o.x + x * k, o.y + y * k); };
+    const ImU32 col = hot ? IM_COL32(255, 255, 255, 255) : IM_COL32(207, 207, 207, 255);
+    const ImU32 crease = IM_COL32(0, 0, 0, 130);
+    if (bu && bu->kind == wheel::kBadgeDrop) {
+        dl->AddQuadFilled(P(14.0f, 6.0f), P(28.0f, 20.0f), P(25.0f, 23.0f), P(11.0f, 9.0f), col);      // the blade
+        dl->AddQuadFilled(P(24.0f, 20.0f), P(30.0f, 18.0f), P(32.0f, 20.0f), P(30.0f, 26.0f), col);    // the guard
+        dl->AddQuadFilled(P(29.0f, 25.0f), P(34.0f, 30.0f), P(31.5f, 32.5f), P(26.5f, 27.5f), col);    // the grip
+        dl->AddLine(P(24.0f, 30.0f), P(24.0f, 39.0f), col, 2.6f * k);                                    // the down arrow
+        dl->AddLine(P(19.0f, 34.0f), P(24.0f, 39.0f), col, 2.6f * k);
+        dl->AddLine(P(29.0f, 34.0f), P(24.0f, 39.0f), col, 2.6f * k);
+        dl->AddRectFilled(P(12.0f, 42.0f), P(36.0f, 44.4f), col, 1.2f * k);                              // the ground
+        return;
+    }
+    dl->AddRectFilled(P(9.0f, 9.0f), P(17.0f, 22.0f), col, 4.0f * k);     // four finger rolls
+    dl->AddRectFilled(P(17.0f, 7.0f), P(25.0f, 21.0f), col, 4.0f * k);
+    dl->AddRectFilled(P(25.0f, 8.0f), P(33.0f, 22.0f), col, 4.0f * k);
+    dl->AddRectFilled(P(33.0f, 11.0f), P(40.0f, 23.0f), col, 3.5f * k);
+    dl->AddRectFilled(P(9.0f, 18.0f), P(40.0f, 30.0f), col, 0.0f);        // the palm block
+    dl->AddRectFilled(P(11.0f, 24.0f), P(40.0f, 42.0f), col, 10.0f * k, ImDrawFlags_RoundCornersBottom);   // the heel of the hand
+    dl->AddLine(P(11.0f, 26.0f), P(27.0f, 26.0f), crease, 2.2f * k);      // the thumb across
+    dl->AddLine(P(17.0f, 11.0f), P(17.0f, 19.0f), crease, 1.4f * k);      // the gaps between the fingers
+    dl->AddLine(P(25.0f, 10.0f), P(25.0f, 19.0f), crease, 1.4f * k);
+    dl->AddLine(P(33.0f, 12.0f), P(33.0f, 20.0f), crease, 1.4f * k);
+}
+// The pointer beam's texels: solid white (0.85, as the render), the whole canvas - the quad is stretched to kBeamW x its length.
+void DrawWheelBeam(void* drawList, float w, float h, const void*)
+{
+    static_cast<ImDrawList*>(drawList)->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(w, h), IM_COL32(255, 255, 255, 217));
+}
+// The pointer's hit dot: a white disc with a dark edge (the render's r 6, stroke 2), 80 % of the quad.
+void DrawWheelDot(void* drawList, float w, float h, const void*)
+{
+    ImDrawList* dl = static_cast<ImDrawList*>(drawList);
+    const ImVec2 c(w * 0.5f, h * 0.5f);
+    const float r = std::min(w, h) * 0.5f * 0.8f;
+    dl->AddCircleFilled(c, r, IM_COL32(255, 255, 255, 255), 0);
+    dl->AddCircle(c, r, IM_COL32(0, 0, 0, 153), 0, r * (2.0f / 6.0f));
+}
+// The rotation whose columns are X / Y / Z (unit, right-handed). False = not a rotation (NaN fails too).
+bool QuatFromColumns(const float X[3], const float Y[3], const float Z[3], XrQuaternionf& q)
+{
+    const float m00 = X[0], m01 = Y[0], m02 = Z[0], m10 = X[1], m11 = Y[1], m12 = Z[1], m20 = X[2], m21 = Y[2], m22 = Z[2];
+    const float tr = m00 + m11 + m22;
+    float qx, qy, qz, qw;
+    if (tr > 0.0f) {
+        const float s = std::sqrt(tr + 1.0f) * 2.0f;
+        qw = 0.25f * s; qx = (m21 - m12) / s; qy = (m02 - m20) / s; qz = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        qw = (m21 - m12) / s; qx = 0.25f * s; qy = (m01 + m10) / s; qz = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        qw = (m02 - m20) / s; qx = (m01 + m10) / s; qy = 0.25f * s; qz = (m12 + m21) / s;
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        qw = (m10 - m01) / s; qx = (m02 + m20) / s; qy = (m12 + m21) / s; qz = 0.25f * s;
+    }
+    const float qn = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+    if (!(qn > 0.5f && qn < 1.5f)) { return false; }
+    q = { qx / qn, qy / qn, qz / qn, qw / qn };
+    return true;
+}
+}  // namespace
+
+// THE SELECTION WHEELS' EXTRAS (traces docs/traces/20261202_1545_fists_badge.md + 20261202_1640_wheel_pointer_drop.md): up to maxOut
+// quads in appSpace. Weapons wheel only: the FISTS badge (left) and the DROP badge (right), on the wheel's plane (uipanel::WheelFrame),
+// wheel_logic.h's layout 1, sized from the drawn wheel (any headset), while fistswap says shown + available. EVERY shown wheel: the
+// POINTER - the free hand's aim ray (GetControllerPose) as a kBeamW white strip from the controller to its hit on the wheel's plane
+// (wheel_logic.h WheelRayHit - the pick's own maths) or kBeamLenM, turned to face the head (wristquad.cpp:1497-1523's construction),
+// and a dot at the hit. STARTS AN IMGUI FRAME per quad (the rings' route; never with the panel open). COST no wheel: a few volatile reads.
+int OverlayRenderWheelExtras(XrSpace appSpace, XrCompositionLayerQuad* out, int maxOut)
+{
+    if (!out || maxOut <= 0 || appSpace == XR_NULL_HANDLE || !g.initialised || g.visible) { return 0; }
+    int hot = wheel::kBadgeNone;
+    const bool badges = FistSwapBadges(&hot);
+    const int ph = HolsterWheelPointerHand();
+    if (!badges && ph < 0) { return 0; }
+    float c[3], rgt[3], up[3], n[3], ext[4];
+    if (!uipanel::WheelFrame(c, rgt, up, n, ext)) { return 0; }
+    const float u = wheel::FistsBadgeUnit(ext);
+    if (!(u > 0.0f)) { return 0; }
+    XrQuaternionf panelQ{};
+    if (!QuatFromColumns(rgt, up, n, panelQ)) { return 0; }   // a broken frame: nothing this submit
+    int k = 0;
+    static BadgeUser s_badge[2] = {};   // the draw callbacks' user data must outlive the call; render thread only
+    if (badges) {
+        for (int b = wheel::kBadgeFists; b <= wheel::kBadgeDrop && k < maxOut; ++b) {
+            const float bx = wheel::BadgeDx(b) * u, by = wheel::kFistsBadgeDy * u;
+            XrPosef pose{};
+            pose.position = { c[0] + rgt[0] * bx + up[0] * by, c[1] + rgt[1] * bx + up[1] * by, c[2] + rgt[2] * bx + up[2] * by };
+            pose.orientation = panelQ;
+            s_badge[b - 1] = BadgeUser{ hot == b, b };
+            const float sizeM = 2.0f * (wheel::kFistsBadgeRHot + 3.0f) * u;
+            if (RenderCalibQuadInto(g.swapchainWx[b - 1], g.imagesWx[b - 1], g.rtvsWx[b - 1], g.wxTried[b - 1],
+                                    b == wheel::kBadgeFists ? "fists badge" : "drop badge", appSpace, pose, sizeM, true, DrawWheelBadge,
+                                    &s_badge[b - 1], &out[k], nullptr, "that badge is not shown; the weapon wheel still works")) {
+                ++k;
+            }
+        }
+        static bool s_saidBadges = false;
+        if (!s_saidBadges && k > 0) {
+            s_saidBadges = true;
+            // [PROBE: FISTS] gate=none(shipped-on)  site=HEADSET  log-only=yes
+            LOG("overlay: [FISTS] badges FIRST drawn (logged unconditionally) - %d quad(s), each %.3f m across, centres %.3f m either side "
+                "and %.3f m below the wheel centre, %.5f m per canvas unit (the wheel's crop %.3f m wide)", k,
+                2.0f * (wheel::kFistsBadgeRHot + 3.0f) * u, wheel::kBadgeDx * u, -wheel::kFistsBadgeDy * u, u, ext[1] - ext[0]);
+        }
+    }
+    XrPosef aim{}, head{};
+    // The pointer pose (trace 20261202_1700): the same ray the pick uses (holster.cpp WheelHandPlane).
+    if (ph >= 0 && k < maxOut && GetControllerPointerPose(static_cast<Hand>(ph), aim) && GetHeadPose(head)) {
+        constexpr float kBeamW = 0.004f, kBeamLenM = 2.0f;   // wristquad.cpp:157's beam (4 mm, 2 m when it hits nothing)
+        const float o[3] = { aim.position.x, aim.position.y, aim.position.z };
+        const float qx = aim.orientation.x, qy = aim.orientation.y, qz = aim.orientation.z, qw = aim.orientation.w;
+        const float Y[3] = { -2.0f * (qx * qz + qw * qy), -2.0f * (qy * qz - qw * qx), -(1.0f - 2.0f * (qx * qx + qy * qy)) };   // -Z
+        float dx = 0.0f, dy = 0.0f, t = 0.0f;
+        const bool hit = wheel::WheelRayHit(o, Y, c, rgt, up, n, &dx, &dy, &t) == 1 && t <= kBeamLenM;
+        const float L = hit ? t : kBeamLenM;
+        const float mc[3] = { o[0] + Y[0] * L * 0.5f, o[1] + Y[1] * L * 0.5f, o[2] + Y[2] * L * 0.5f };
+        const float th[3] = { head.position.x - mc[0], head.position.y - mc[1], head.position.z - mc[2] };
+        float X[3] = { Y[1] * th[2] - Y[2] * th[1], Y[2] * th[0] - Y[0] * th[2], Y[0] * th[1] - Y[1] * th[0] };   // Y x toHead
+        const float xl = std::sqrt(X[0] * X[0] + X[1] * X[1] + X[2] * X[2]);
+        XrQuaternionf beamQ{};
+        if (xl > 1e-5f) {   // looking straight down the beam: no strip to draw
+            for (int i = 0; i < 3; ++i) { X[i] /= xl; }
+            const float Z[3] = { X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0] };   // toward the head
+            XrPosef pose{};
+            pose.position = { mc[0], mc[1], mc[2] };
+            if (QuatFromColumns(X, Y, Z, beamQ)) {
+                pose.orientation = beamQ;
+                if (RenderCalibQuadInto(g.swapchainWx[2], g.imagesWx[2], g.rtvsWx[2], g.wxTried[2], "wheel pointer beam", appSpace, pose,
+                                        1.0f, true, DrawWheelBeam, nullptr, &out[k], nullptr, "the pointer beam is not shown; the wheel "
+                                        "still picks")) {
+                    out[k].size = { kBeamW, L };   // the white canvas stretched to the strip
+                    ++k;
+                }
+            }
+        }
+        if (hit && k < maxOut) {
+            XrPosef pose{};
+            const float lift = 0.002f;   // 2 mm toward the viewer, so the dot sits on the wheel's face
+            pose.position = { o[0] + Y[0] * t + n[0] * lift, o[1] + Y[1] * t + n[1] * lift, o[2] + Y[2] * t + n[2] * lift };
+            pose.orientation = panelQ;
+            const float sizeM = 2.0f * wheel::kPointerDotR * u / 0.8f;   // DrawWheelDot fills 80 % of the quad
+            if (RenderCalibQuadInto(g.swapchainWx[3], g.imagesWx[3], g.rtvsWx[3], g.wxTried[3], "wheel pointer dot", appSpace, pose,
+                                    sizeM, true, DrawWheelDot, nullptr, &out[k], nullptr, "the pointer dot is not shown; the wheel "
+                                    "still picks")) {
+                ++k;
+            }
+        }
+        static bool s_saidPointer = false;
+        if (!s_saidPointer) {
+            s_saidPointer = true;
+            // [PROBE: WHEELPTR] gate=none(shipped-on)  site=HEADSET  log-only=yes
+            LOG("overlay: [WHEELPTR] FIRST pointer (logged unconditionally) - the %s hand's aim ray %s the wheel's plane %.3f m away "
+                "(dx %+.3f, dy %+.3f m from the wheel centre); beam %.3f x %.3f m", ph == static_cast<int>(kLeftHand) ? "LEFT" : "RIGHT",
+                hit ? "hits" : "MISSES (within 2 m)", hit ? t : 0.0f, hit ? dx : 0.0f, hit ? dy : 0.0f, kBeamW, L);
+        }
+    }
+    return k;
+}
+
+namespace {
 // title.png at the canvas's top-left, at its own size (clamped to the canvas).
 void DrawMenuTitle(void* drawList, float w, float h, const void* user)
 {
@@ -5161,6 +5475,16 @@ void OverlayShutdown()
         if (g.swapchainRing[i] != XR_NULL_HANDLE && xrDestroySwapchain_) {
             xrDestroySwapchain_(g.swapchainRing[i]);
             g.swapchainRing[i] = XR_NULL_HANDLE;
+        }
+    }
+    for (int i = 0; i < 4; ++i) {   // the wheels' extras (traces 20261202_1545 / _1640), same as the rings
+        for (auto* r : g.rtvsWx[i]) {
+            if (r) { r->Release(); }
+        }
+        g.rtvsWx[i].clear();
+        if (g.swapchainWx[i] != XR_NULL_HANDLE && xrDestroySwapchain_) {
+            xrDestroySwapchain_(g.swapchainWx[i]);
+            g.swapchainWx[i] = XR_NULL_HANDLE;
         }
     }
     for (auto* r : g.rtvs9) {   // the menu title's quad (OverlayRenderTitle), same as rtvs8

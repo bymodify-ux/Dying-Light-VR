@@ -529,6 +529,68 @@ int HudHiddenForPause()
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
+// CHALLENGE PROMPT LATCH (uipin.h; trace docs/traces/20261205_1542_challenge_prompt_menu_latch.md). HudChallengeAvailable (OUR gamedll:
+// constructor +536CC0, id 123 at +44, vtable +14DB1A0; Epic the same layout by fingerprint + byte compare) found by RTTI class once,
+// then (id, pointer, vtable) re-checked on every call - a level change re-registers components and is picked up. Flags +0x30 bit 0 =
+// active (INV-642 / INV-725 / INV-780 - the read ChallengeBriefActive and holster.cpp GameWheelActive make); the hold fill at +184.
+// Own constants and cache: PAD-POLL THREAD ONLY (ChallengeBriefActive, BETA, runs on the submit thread with its own statics).
+namespace {
+constexpr uintptr_t kCaRegOff    = 72;      // components at +72 + 8 x id (INV-642)
+constexpr uintptr_t kCaFlagsOff  = 0x30;    // flags byte: bit 0 active (INV-642)
+constexpr uintptr_t kCaFillOff   = 184;     // the hold fill float (+537B50: comp+184, 0xB8)
+constexpr int       kCaMaxId     = 0x88;    // our unregister sub_180560D90's bound (holster.cpp kHhMaxId)
+constexpr ULONGLONG kCaRescanMs  = 500;     // a failed scan is retried at most this often
+int       g_caId = -1;
+uintptr_t g_caComp = 0, g_caVt = 0;
+ULONGLONG g_caScanMs = 0;
+}  // namespace
+
+int ChallengeAvailableRead(float* fill, int* idOut)
+{
+    if (fill) { *fill = -1.0f; }
+    if (idOut) { *idOut = -1; }
+    static uintptr_t s_gd = 0;
+    if (!s_gd) {
+        s_gd = reinterpret_cast<uintptr_t>(GetModuleHandleA("gamedll_x64_rwdi.dll"));
+        if (!s_gd) { return -1; }
+    }
+    __try {
+        const uintptr_t mgr = *reinterpret_cast<const uintptr_t*>(s_gd + DLVR_UP_GD(kHudMgrRva));
+        if (!mgr) { return -1; }
+        uintptr_t comp = 0;
+        if (g_caId >= 0) {
+            const uintptr_t c = *reinterpret_cast<const uintptr_t*>(mgr + kCaRegOff + 8ull * static_cast<unsigned>(g_caId));
+            if (c && c == g_caComp && *reinterpret_cast<const uintptr_t*>(c) == g_caVt) {
+                comp = c;
+            } else {
+                g_caId = -1; g_caComp = 0; g_caVt = 0;   // re-registered / gone: scan again
+            }
+        }
+        if (!comp) {
+            const ULONGLONG now = GetTickCount64();
+            if (g_caScanMs && now - g_caScanMs < kCaRescanMs) { return -1; }
+            g_caScanMs = now;
+            for (int id = 0; id <= kCaMaxId; ++id) {
+                const uintptr_t c = *reinterpret_cast<const uintptr_t*>(mgr + kCaRegOff + 8ull * static_cast<unsigned>(id));
+                if (!c) { continue; }
+                char cls[64];
+                ClassNameOf(c, cls, sizeof(cls));
+                if (strcmp(cls, "HudChallengeAvailable") != 0) { continue; }
+                g_caId = id;
+                g_caComp = c;
+                g_caVt = *reinterpret_cast<const uintptr_t*>(c);
+                comp = c;
+                break;
+            }
+            if (!comp) { return -1; }   // not registered (yet)
+        }
+        if (idOut) { *idOut = g_caId; }
+        if (fill) { *fill = *reinterpret_cast<const float*>(comp + kCaFillOff); }
+        return (*reinterpret_cast<const unsigned char*>(comp + kCaFlagsOff) & 1u) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { g_caId = -1; g_caComp = 0; g_caVt = 0; return -1; }
+}
+
 // LOADING-SCREEN VOID (loadscreen.cpp, amendment 1): the visible screens of the first level of class `cls`. The same walk as
 // HudShowing; nothing remembered. Submit thread only.
 int LevelScreensShowing(const char* cls)

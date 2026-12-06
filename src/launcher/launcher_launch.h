@@ -7,6 +7,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "launcher_json.h"
 #include "setup_store.h"
@@ -85,6 +86,62 @@ inline bool EpicAppName(const std::string& manifestJson, std::string* appName)
     if (!main.empty() && main != app) { return false; }
     *appName = app;
     return true;
+}
+
+// One Dying Light install from the Epic Games launcher PREVIEW (2026, "eglv2"). It has no Manifests\*.item files (a tester,
+// 2026-12-01: that folder does not exist after the switch); its install list is %LOCALAPPDATA%\com.epicgames.eglv2\
+// installations.jsonl - a header line, then one JSON record per line, APPENDED (the tester's file holds Fortnite three times), so a
+// later record with the same installationId replaces the earlier. The records carry no DisplayName and no AppName: the main
+// game is the record whose launchExecutable is DyingLightGame.exe with no parentInstallationId (the DLC records - The
+// Following, Bozak - carry the main one's id there). launchId = namespace:itemId:artifactId, the form third-party launchers
+// report the preview accepting in its apps/ URI (BoilR #641, lbk-launcher PR #349) - NOT tested on a real install here.
+struct EpicPreviewInstall {
+    std::string dir;
+    std::string launchId;
+};
+
+inline std::vector<EpicPreviewInstall> EpicPreviewInstalls(const std::string& jsonl)
+{
+    struct Rec {
+        std::string id;
+        bool match = false;
+        EpicPreviewInstall inst;
+    };
+    std::vector<Rec> recs;   // file order kept; a later record for an id overwrites in place
+    size_t p = 0;
+    while (p < jsonl.size()) {
+        size_t e = jsonl.find('\n', p);
+        if (e == std::string::npos) { e = jsonl.size(); }
+        std::string line = jsonl.substr(p, e - p);
+        p = e + 1;
+        if (line.compare(0, 3, "\xEF\xBB\xBF") == 0) { line.erase(0, 3); }
+        if (!line.empty() && line.back() == '\r') { line.pop_back(); }
+        json::Value v;
+        std::string why;
+        if (line.empty() || !json::Parse(line, &v, &why)) { continue; }
+        const std::string id = v.Get("installationId").Str();
+        if (id.empty()) { continue; }   // the header line, or a record without an id
+        std::string exe = v.Get("launchExecutable").Str();
+        const size_t slash = exe.find_last_of("/\\");
+        if (slash != std::string::npos) { exe.erase(0, slash + 1); }
+        Rec r;
+        r.id = id;
+        r.inst.dir = v.Get("dir").Str();
+        const std::string ns = v.Get("namespace").Str(), item = v.Get("itemId").Str(), art = v.Get("artifactId").Str();
+        r.match = setup::detail::LowerAscii(exe) == "dyinglightgame.exe" && v.Get("parentInstallationId").Str().empty() &&
+                  !r.inst.dir.empty() && !ns.empty() && !item.empty() && !art.empty();
+        r.inst.launchId = ns + ":" + item + ":" + art;
+        bool replaced = false;
+        for (auto& old : recs) {
+            if (old.id == id) { old = r; replaced = true; break; }
+        }
+        if (!replaced) { recs.push_back(r); }
+    }
+    std::vector<EpicPreviewInstall> out;
+    for (const auto& r : recs) {
+        if (r.match) { out.push_back(r.inst); }
+    }
+    return out;
 }
 
 // "goggame-<digits>.info" -> the digits.

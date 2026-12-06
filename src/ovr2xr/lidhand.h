@@ -6,7 +6,9 @@
 
 namespace dlvr {
 
-extern bool  LidByHand;     // lid_by_hand - the feature (needs vr_grip; NOT loot_by_hand - the camouflage poll installs the detour)
+extern bool  LidByHand;     // lid_by_hand - the feature (needs vr_grip; NOT loot_by_hand - the camouflage poll installs the detour).
+                            // Constant for the session: set once from LidByHandMenu in LoadLayerConfig (2026-12-04).
+extern bool  LidByHandMenu; // lid_by_hand's settings-row / file value - applies at the next launch
 extern float LidOpenFrac;   // lid_open_frac - the open point as a fraction of the lid's own open angle (Tier D)
 
 // From looting.cpp's NearbyHook (the HUD trigger update), right after the gaze re-pick, with the game's gathered list and the gaze
