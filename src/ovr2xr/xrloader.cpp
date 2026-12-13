@@ -8,6 +8,7 @@
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
+#include "v21_bridge.h"
 
 namespace dlvr {
 
@@ -216,6 +217,7 @@ bool ResolveInstanceFunctions(XrInstance instance)
     }
     DLVR_XR_INSTANCE_FUNCS(DLVR_RESOLVE)
 #undef DLVR_RESOLVE
+    if(ok)gpu::install();
     return ok;
 }
 

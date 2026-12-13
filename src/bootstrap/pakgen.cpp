@@ -158,6 +158,7 @@ bool PpIsRenderName(const char* n)
 // Halton paths OFF, so DLSS never evaluates on top of it.
 // [DEP: aa_native] required-for=NATIVE AA - the native-resolution pak WITH the engine's SMAA 1x passes (marker dlvr\aa_native.txt; absent = token empty, pak byte-identical to before)  tree=INERT
 bool g_nativeAaPak = false;
+bool g_spatialTwice = false;
 // TAA (dlvr\aa_taa.txt, dlssflat.cpp g_taaMode): our own temporal AA runs at
 // NATIVE resolution, so the pak is the divisor-1 one with the SMAA token EMPTY -
 // it needs no engine AA and must not be a DLSS upscale pak (dlssflat forces
@@ -968,10 +969,10 @@ bool RegenerateByDivisor(int mode, int d, const char* why)
         _snprintf_s(nH, sizeof(nH), _TRUNCATE, "DLVR_H%d", lvl);
         PpSet(nD, lvl * d); PpSet(nW, 0); PpSet(nH, 0);
     }
-    PpSet("DLVR_NATIVE_AA", g_nativeAaPak ? 1 : 0);
+    PpSet("DLVR_NATIVE_AA", g_nativeAaPak ? (g_spatialTwice ? 2 : 1) : 0);
     PpSet("DLVR_NATIVE_AA_EDGES", (g_nativeAaPak && g_nativeAaEdges) ? 1 : 0);
     g_ppRenderSet = true;
-    const char* label = g_nativeAaPak ? "NATIVE AA (SMAA 1x, no DLSS)"
+    const char* label = g_nativeAaPak ? (g_spatialTwice ? "NATIVE AA (2 spatial passes)" : "NATIVE AA (SMAA 1x, no DLSS)")
                       : g_taaPak      ? "TAA (native resolution, no DLSS)"
                       : g_noAaPak     ? "NO AA (native resolution)"
                       : (g_fsrPak && mode >= 0 && mode <= 3) ? kFsrModeNames[mode]
@@ -990,7 +991,7 @@ bool RegenerateByDivisor(int mode, int d, const char* why)
     if (g_nativeAaPak) {
         // No DLSS mode is live, so the overlay must not be told one is.
         g_activeMode = -1; g_activeDiv = d; g_activeW = 0; g_activeH = 0;
-        PLOG("[PAKGEN] *** %s READY *** divisor %d, SMAA 1x block written (%zu bytes)%s",
+        PLOG("[PAKGEN] *** %s READY *** divisor %d, spatial SMAA block selected (%zu bytes)%s",
              label, d, g_nativeAaBlockText.size(),
              g_nativeAaEdges ? " - *** EDGE-MASK DEBUG: the view shows the SMAA edge mask, NOT a "
                                "playable image. Change the first line of aa_native.txt to revert. ***"
@@ -1494,6 +1495,11 @@ void GenerateRenderLoopPak(const char* dlvrDir, const char* gameDir)
         }
         g_nativeAaEdges = _strnicmp(nbuf, "edges", 5) == 0;
         g_nativeAaBlockText = kNativeAaBlock;
+        // The first pass resolves back into SRGB_B, the source of the next pass.
+        // Each pass clears its edge and weight targets. No temporal history.
+        g_spatialTwice = _strnicmp(nbuf, "smaa2", 5) == 0 && (nbuf[5] == 0 || nbuf[5] == 13 || nbuf[5] == 10);
+        if (g_spatialTwice) { g_nativeAaBlockText += kNativeAaBlock; }
+
         if (g_nativeAaEdges) {
             const size_t at = g_nativeAaBlockText.find(kNativeAaFinalCopy);
             if (at == std::string::npos) {
@@ -1505,10 +1511,10 @@ void GenerateRenderLoopPak(const char* dlvrDir, const char* gameDir)
             }
         }
         PLOG("[PAKGEN] native AA variant: %s (first line of aa_native.txt reads \"%.12s\")",
-             g_nativeAaEdges ? "*** EDGE-MASK DEBUG ***" : "normal SMAA 1x", nbuf);
+             g_nativeAaEdges ? "*** EDGE-MASK DEBUG ***" : (g_spatialTwice ? "SMAA spatial x2" : "normal SMAA 1x"), nbuf);
         const bool dlssAsked = GetFileAttributesA(marker) != INVALID_FILE_ATTRIBUTES;
         PLOG("[PAKGEN] NATIVE AA - %s is present. Writing the NATIVE-resolution pak (divisor 1) WITH "
-             "the engine's SMAA 1x passes. %s dlssflat forces DLSS, upscaling and the Halton jitter "
+             "the selected spatial SMAA passes. %s dlssflat forces DLSS, upscaling and the Halton jitter "
              "off this launch.", nativeMarker,
              dlssAsked ? "dlss_quality.txt is ALSO present and is IGNORED this launch." : "");
         RegenerateByDivisor(0, 1, "native AA - the scene renders at output size, nothing to upscale");

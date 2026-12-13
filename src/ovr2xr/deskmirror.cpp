@@ -20,12 +20,12 @@ namespace {
 
 // Jay 2026-11-14: "60FPS cap for the window ONLY is fine, but if it affects the refresh rate in HEADSET, then we'll have it set to the
 // same AS the headset". The cap only spaces OUR draws; the engine's window copy + Present(0, 0) run every submit either way.
-constexpr int    kLivePerSec     = 60;
 constexpr double kReportEverySec = 30.0;
 constexpr double kWindowEverySec = 2.0;   // how often the window handle is looked up again
 constexpr int    kSrvCache       = 8;
 
 int64_t g_freq = 0;
+int g_liveRate = 60;
 RateGate g_gate;
 
 // The desktop window: the largest visible, unowned top-level window of this process (the engine's swap chain window).
@@ -155,8 +155,13 @@ ID3D11RenderTargetView* RtvFor(ID3D11Device* dev, ID3D11Texture2D* mirror)
 
 }  // namespace
 
-int Due(bool live, bool backdropDue)
+int Due(bool live, bool backdropDue, int fps)
 {
+    const int liveRate = MirrorRate(fps);
+    if (liveRate != g_liveRate) {
+        g_liveRate = liveRate;
+        g_gate.Reset();
+    }
     const int64_t now = Now();
     ++g_dueCalls;
     if (!g_reportAt) { g_reportAt = now; }
@@ -165,7 +170,7 @@ int Due(bool live, bool backdropDue)
         LOG("[DESKMIRROR] %.0f s: live draws %ld (%.1f / s, cap %d), menu backdrop draws %ld, of %ld submits | not drawn: no image held "
             "%ld, no window %ld, minimised %ld, no view %ld, no ImGui frame yet %ld, overlay not up %ld | game menu panel draws %ld, "
             "failed %ld",
-            since, g_live, static_cast<double>(g_live) / since, kLivePerSec, g_backdrop, g_dueCalls, g_noSource, g_noWindow,
+            since, g_live, static_cast<double>(g_live) / since, liveRate, g_backdrop, g_dueCalls, g_noSource, g_noWindow,
             g_minimised, g_noView, g_noFrame, g_notInit, g_panelDraws, g_panelFail);
         g_reportAt = now;
         g_live = g_backdrop = g_noSource = g_noWindow = g_minimised = g_noView = g_noFrame = g_notInit = 0;
@@ -173,7 +178,7 @@ int Due(bool live, bool backdropDue)
         g_dueCalls = 0;
     }
     if (live) {
-        return g_gate.Due(now, g_freq / kLivePerSec) ? 1 : 0;
+        return g_gate.Due(now, g_freq / liveRate) ? 1 : 0;
     }
     g_gate.Reset();   // switched off: the next switch-on starts due
     return backdropDue ? 2 : 0;
@@ -262,7 +267,7 @@ bool Draw(ID3D11Device* device, ID3D11Texture2D* mirror, ID3D11Texture2D* shown,
             why == 1 ? "live" : "menu backdrop", eye, sd.Width, sd.Height, static_cast<int>(sd.Format), static_cast<int>(eyeFmt),
             kMirrorView, rect[0], rect[1], rect[2], rect[3], c.x, c.y, c.w, c.h, aspect, u, v,
             haveTan ? "the game frustum's forward point" : "rect centre - no frustum described yet", md.Width, md.Height,
-            static_cast<int>(md.Format), kLivePerSec);
+            static_cast<int>(md.Format), g_liveRate);
     }
     return true;
 }

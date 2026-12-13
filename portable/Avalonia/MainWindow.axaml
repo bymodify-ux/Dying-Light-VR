@@ -1,0 +1,124 @@
+﻿<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ x:Class="Harran.MainWindow" Width="1120" Height="700" WindowDecorations="None" CanResize="False"
+ Title="Dying Light VR • Portable 2.4" WindowStartupLocation="CenterScreen" Background="#101011"
+ FontFamily="Segoe UI" Foreground="#FAF8F3">
+ <Window.Styles>
+   <Style Selector="Button">
+     <Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="12,8"/>
+     <Setter Property="Background" Value="Transparent"/><Setter Property="CornerRadius" Value="3"/>
+     <Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+     <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#F3F1EC"/>
+   </Style>
+   <Style Selector="Button:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#46433F"/></Style>
+   <Style Selector="Button.chrome"><Setter Property="Width" Value="42"/><Setter Property="Height" Value="36"/><Setter Property="Foreground" Value="#121212"/></Style>
+   <Style Selector="Button.chrome:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#22AC4900"/></Style>
+   <Style Selector="Button.main"><Setter Property="Background" Value="#FF762A"/><Setter Property="Foreground" Value="#111111"/><Setter Property="CornerRadius" Value="0"/><Setter Property="Padding" Value="0"/></Style>
+   <Style Selector="Button.main:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#FF994A"/><Setter Property="Foreground" Value="Black"/></Style>
+   <Style Selector="Button.main:pressed /template/ ContentPresenter"><Setter Property="Background" Value="#EB6014"/></Style>
+   <Style Selector="Button.outline"><Setter Property="BorderBrush" Value="#64605C"/><Setter Property="BorderThickness" Value="1"/></Style>
+   <Style Selector="TextBlock.caption"><Setter Property="FontWeight" Value="Bold"/><Setter Property="FontSize" Value="12"/><Setter Property="LetterSpacing" Value="1.7"/><Setter Property="Foreground" Value="#FF893D"/></Style>
+   <Style Selector="TextBlock.row"><Setter Property="FontSize" Value="15"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
+   <Style Selector="Border.line"><Setter Property="Height" Value="1"/><Setter Property="Background" Value="#39FFFFFF"/></Style>
+ </Window.Styles>
+ <Viewbox Stretch="Uniform">
+  <Grid Width="1120" Height="700" RowDefinitions="630,70">
+   <Image Source="/Cover.png" Stretch="UniformToFill" RenderOptions.BitmapInterpolationMode="HighQuality"/>
+   <Border VerticalAlignment="Bottom" Height="268" IsHitTestVisible="False">
+    <Border.Background><LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+     <GradientStop Color="#00070809" Offset="0"/><GradientStop Color="#E5090B0D" Offset="0.43"/><GradientStop Color="#FF0E1012" Offset="1"/>
+    </LinearGradientBrush></Border.Background>
+   </Border>
+   <Border Background="Transparent" PointerPressed="Drag"/>
+   <Border VerticalAlignment="Top" HorizontalAlignment="Left" Margin="122,365,0,0" CornerRadius="2" Background="#EB13100E" BorderBrush="#C48049" BorderThickness="1" IsHitTestVisible="False">
+    <StackPanel Orientation="Horizontal" Spacing="12" Margin="15,6">
+     <TextBlock Text="DXVK 3.2.1" FontSize="14" FontWeight="Bold" LetterSpacing="1.2" Foreground="#FF8A42"/>
+     <Path Stroke="#FC8242" StrokeThickness="1.6" VerticalAlignment="Center" Data="M0,5 H25 M19,0 L25,5 L19,10"/>
+     <TextBlock Text="VULKAN" FontSize="14" LetterSpacing="1.4" FontWeight="Bold" Foreground="#FFF1DA"/>
+    </StackPanel>
+   </Border>
+   <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,10,12,0">
+    <Button Classes="chrome" x:Name="Min" ToolTip.Tip="Réduire"><Path Stroke="White" StrokeThickness="1.8" Data="M0,6 L14,6"/></Button>
+    <Button Classes="chrome" x:Name="Quit" ToolTip.Tip="Fermer"><Path Stroke="White" StrokeThickness="1.8" Data="M0,0 L13,13 M13,0 L0,13"/></Button>
+   </StackPanel>
+   <Grid Height="152" Margin="34,0,34,22" VerticalAlignment="Bottom" ColumnDefinitions="296,42,316,42,*" RowDefinitions="34,58,60">
+    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+     <Ellipse x:Name="Dot" Width="8" Height="8"/>
+     <TextBlock x:Name="State" FontWeight="SemiBold" FontSize="14"/>
+    </StackPanel>
+    <Button x:Name="Primary" Grid.Row="1" Grid.RowSpan="2" Height="76" VerticalAlignment="Center" Classes="main" HorizontalAlignment="Stretch" >
+     <Grid Width="296" Height="76" ClipToBounds="True">
+      <Path x:Name="PlayMark" Data="M0,0 L0,24 L20,12 Z" Fill="#16100B" VerticalAlignment="Center" Margin="24,0,0,0"/>
+      <TextBlock x:Name="ActionText" FontSize="29" FontFamily="Impact" Margin="61,0,0,0" VerticalAlignment="Center" LetterSpacing="0.8"/>
+      <Path HorizontalAlignment="Right" Fill="#30000000" Data="M24,0 L33,0 L9,76 L0,76 Z M40,0 L54,0 L30,76 L16,76 Z M61,0 L61,76 L37,76 Z"/>
+     </Grid>
+    </Button>
+    <TextBlock Grid.Column="2" Classes="caption" x:Name="Neural" Text="NEURALRENDERINGVR" FontSize="11" VerticalAlignment="Center"/>
+    <Grid Grid.Column="2" Grid.Row="1" ColumnDefinitions="*,172">
+     <TextBlock Classes="row" Text="Anticrénelage"/>
+     <ComboBox Grid.Column="1" x:Name="Quality" HorizontalAlignment="Stretch" VerticalAlignment="Center" Height="37" Background="#EE28292A" BorderBrush="#525254" CornerRadius="3"/>
+    </Grid>    <Grid Grid.Column="2" Grid.Row="2" ColumnDefinitions="*,156">
+     <TextBlock Classes="row" Text="Résolution" ToolTip.Tip="Échelle du rendu par œil"/>
+     <Border Grid.Column="1" Background="#EE28292A" BorderBrush="#525254" BorderThickness="1" CornerRadius="3" Height="37">
+      <Grid ColumnDefinitions="37,*,37">
+       <Button x:Name="Less" FontSize="20" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Content="−" ToolTip.Tip="Réduire de 5 points"/>
+       <TextBlock x:Name="ScaleText" Grid.Column="1" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       <Button x:Name="More" Grid.Column="2" FontSize="19" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Content="+" ToolTip.Tip="Augmenter de 5 points"/>
+      </Grid>
+     </Border>
+    </Grid>
+    <TextBlock Grid.Column="4" Classes="caption" Text="OPENXR   /   STÉRÉO   /   V2.4" VerticalAlignment="Center"/>
+    <Grid Grid.Column="4" Grid.Row="1" ColumnDefinitions="*,156">
+     <TextBlock Classes="row" x:Name="PresetLabel" Text="Preset DLSS"/>
+     <ComboBox Grid.Column="1" x:Name="Preset" HorizontalAlignment="Stretch" VerticalAlignment="Center" Height="37" Background="#EE28292A" BorderBrush="#525254" CornerRadius="3" ToolTip.Tip="Mod et profil NVIDIA de Dying Light"/>
+    </Grid>
+    <Grid IsVisible="False" ColumnDefinitions="*,Auto">
+     <StackPanel VerticalAlignment="Center" Spacing="2">
+      <TextBlock Classes="row" Text="Alternance des yeux"/>
+      <TextBlock Text="Alternate Frame Warp (AFW)" Foreground="#BCBCBC" FontSize="12"/>
+     </StackPanel>
+     <Button x:Name="Afw" Grid.Column="1" Padding="4,7" ToolTip.Tip="Reconstruire la vue opposée à chaque image">
+      <StackPanel Orientation="Horizontal" Spacing="10">
+       <TextBlock x:Name="AfwLabel" FontSize="13" VerticalAlignment="Center"/>
+       <Border x:Name="Track" CornerRadius="14" Width="42" Height="23" Padding="3"><Border x:Name="Thumb" Width="17" Height="17" Background="White" CornerRadius="10"/></Border>
+      </StackPanel>
+     </Button>
+    </Grid>    <Grid Grid.Row="2" Grid.Column="4" Height="41" ColumnDefinitions="*,10,*">
+     <Button x:Name="Install" Classes="outline" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Content="Appliquer"/>
+     <Button x:Name="Tools" Grid.Column="2" Classes="outline" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+      <StackPanel Orientation="Horizontal" Spacing="9"><Path VerticalAlignment="Center" Stroke="#EEE" StrokeThickness="1.6" Data="M0 2H16 M0 8H16 M0 14H16 M4 0V4 M12 6V10 M6 12V16"/><TextBlock Text="Outils"/></StackPanel>
+     </Button>
+    </Grid>
+   </Grid>
+   <Border Grid.Row="1" Background="#111316" BorderBrush="#353636" BorderThickness="0,1,0,0">
+    <Grid Margin="34,0" ColumnDefinitions="42,*,Auto,10,Auto">
+     <Path VerticalAlignment="Center" Stroke="#FA803B" StrokeThickness="1.8" StrokeJoin="Round" Data="M1 4H11L14 7H26V23H1Z M1 11H26"/>
+     <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+      <TextBlock Text="INSTALLATION STEAM" Classes="caption" FontSize="10" Foreground="#A9ABA9"/>
+      <TextBlock x:Name="Folder" TextTrimming="CharacterEllipsis" FontSize="14"/>
+     </StackPanel>
+     <Button x:Name="Browse" Grid.Column="2" Content="Parcourir…"/>
+     <Button x:Name="OpenFolder" Grid.Column="4" Classes="outline" Content="Ouvrir le dossier"/>
+    </Grid>
+   </Border>
+   <Grid Grid.RowSpan="2" x:Name="Shade" Background="#AF050608" IsVisible="False">
+    <Border HorizontalAlignment="Center" VerticalAlignment="Center" Background="#191B1E" BorderThickness="0,4,0,0" BorderBrush="#FF792F" Width="494" Padding="30,25">
+     <StackPanel Spacing="18">
+      <TextBlock x:Name="Heading" FontFamily="Bahnschrift" FontWeight="Bold" FontSize="23"/>
+      <TextBlock x:Name="Message" TextWrapping="Wrap" FontSize="15" LineHeight="22"/>
+      <ProgressBar x:Name="Progress" Height="4" Foreground="#FF792F" IsIndeterminate="True"/>
+      <StackPanel x:Name="Options" Spacing="7">
+       <Button x:Name="Detect" HorizontalAlignment="Stretch" Classes="outline" Content="Détecter le jeu dans Steam"/>
+       <Button x:Name="Restore" HorizontalAlignment="Stretch" Classes="outline" Content="Restaurer la sauvegarde initiale"/>
+       <Button x:Name="Redist" HorizontalAlignment="Stretch" Classes="outline" Content="Installer Microsoft Visual C++ x64"/>
+       <Button x:Name="About" HorizontalAlignment="Stretch" Classes="outline" Content="À propos du mod"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
+       <Button x:Name="Cancel" Content="Fermer"/>
+       <Button x:Name="Confirm" Classes="main" Padding="18,9" Content="Confirmer"/>
+      </StackPanel>
+     </StackPanel>
+    </Border>
+   </Grid>
+  </Grid>
+ </Viewbox>
+</Window>

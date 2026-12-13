@@ -64,6 +64,7 @@
 
 namespace dlvr {
 namespace dlssflat {
+void PrepareGraphics();
 
 // True when dlvr\dlss_flat.txt exists. Read once, at DllMain.
 extern bool Enabled;

@@ -444,3 +444,12 @@ if(NOT DLVR_BETA_BUILD)
         COMMENT "Deploying the AMD FidelityFX DLLs + licence to ${DLVR_GAME_DIR}"
     )
 endif()
+
+# Portable VR 2.4 - Vulkan headers only. DXVK supplies the runtime handles.
+find_path(DLVR_VK_INCLUDE vulkan/vulkan_core.h HINTS "$ENV{VULKAN_SDK}/Include" REQUIRED)
+foreach(t IN ITEMS xinput1_3 LibOVRRT64_1)
+    target_include_directories(${t} PRIVATE "${DLVR_VK_INCLUDE}")
+endforeach()
+add_library(dlvr_lab SHARED src/dxvk/layer/lab.cpp)
+target_include_directories(dlvr_lab PRIVATE "${DLVR_VK_INCLUDE}")
+target_compile_features(dlvr_lab PRIVATE cxx_std_17)

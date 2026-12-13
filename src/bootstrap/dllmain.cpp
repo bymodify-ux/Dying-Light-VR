@@ -1524,6 +1524,7 @@ void PatchSignatureGate(uintptr_t base);
 
 DWORD WINAPI Rd3d11Watchdog(LPVOID)
 {
+    ::dlvr::dlssflat::PrepareGraphics();
     for (int i = 0; i < 120000; ++i) {  // ~2 minutes at 1 ms
         HMODULE rd = GetModuleHandleA("rd3d11_x64_rwdi.dll");
         if (rd) {

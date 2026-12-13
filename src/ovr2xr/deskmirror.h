@@ -8,7 +8,7 @@
 // image and rectangle the headset is given for view 0), cropped to the window's shape, through the overlay's ImGui DX11 backend.
 // The headset's own add-ons (wrist HUD, HUD layer, grapple, calibration quads) are compositor layers and are NOT in it (Jay: later).
 //
-// Setting `mirror` (Timing tab): on = live, at most kLivePerSec per second. Off = only the overlay's backdrop (every 8th submit while the
+// Setting `mirror` (VR Comfort): live at desktop_mirror_fps. Off = only the overlay's backdrop (every 8th submit while the
 // mod menu is open, the rule ovr2xr.cpp has always had). Render thread only (ovr_SubmitFrame).
 #include <d3d11.h>
 
@@ -22,7 +22,7 @@ constexpr int kMirrorView = 1;
 
 // Why a submit draws: 0 = not this submit, 1 = live (mirror on, the 60 per second clock is due), 2 = the overlay's backdrop. Also keeps
 // the 30 s [DESKMIRROR] line. COST: off and the menu shut = not called; else one QueryPerformanceCounter.
-int Due(bool live, bool backdropDue);
+int Due(bool live, bool backdropDue, int fps);
 
 // Draws `shown` (the texture the view-0 image is in; nullptr = none this submit - counted, nothing drawn) region `rect` (x, y, w, h) into
 // `mirror`, cropped to the desktop window's client shape and centred on game eye `eye`'s forward point. `eyeFmt` = the format the

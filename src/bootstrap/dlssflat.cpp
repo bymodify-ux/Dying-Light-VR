@@ -50,6 +50,8 @@
 // Same convention as the rest of the bootstrap: log.h supplies LogTo, the
 // destination is chosen per translation unit.
 #define LOG(...) ::dlvr::LogTo("dlvr_bootstrap.log", __VA_ARGS__)
+#include "../dxvk/light-fxaa.h"
+#include "../dxvk/vkngx.h"
 // A TIMER-DRIVEN report line (5 s windows etc.). 2026-11-08 log trim (Jay: the 5 s summaries "Out of BETA, kept in DEV"):
 // BETA prints only the window's FIRST sample (`first` true); DEV prints every window, as before. Only the LOG statement is
 // gated - every counter reset and throttle stamp around it runs as before. The bootstrap has no diag_periodic_logs (a
@@ -79,6 +81,31 @@ typedef HRESULT(WINAPI* PFN_D3D11CreateDevice)(
     UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
 
 PFN_D3D11CreateDevice g_realCreateDevice = nullptr;
+static decltype(&CreateDXGIFactory1) dxvkFactory = nullptr;
+
+// Keep VDXR, the desktop and the rest of the mod on native Windows D3D11.
+// Only the game's renderer uses the private, paired DXVK backend.
+static PFN_D3D11CreateDevice dxvkDevice = nullptr;
+static bool LoadGameBackend() {
+    wchar_t exe[MAX_PATH]{};
+    if(GetModuleFileNameW(nullptr,exe,MAX_PATH)>=MAX_PATH)return false;
+    auto slash=wcsrchr(exe,L'\\');
+    if(!slash)return false;
+    slash[1]=0;
+    std::wstring dir=std::wstring(exe)+L"dlvr\\dxvk\\";
+    if(GetFileAttributesW((dir+L"dxgi.dll").c_str())==INVALID_FILE_ATTRIBUTES)return false;
+    dlvrvk::setup(dir);
+    auto factory=LoadLibraryW((dir+L"dxgi.dll").c_str());
+    auto graphics=LoadLibraryW((dir+L"d3d11.dll").c_str());
+    if(!factory||!graphics)return false;
+    auto make=GetProcAddress(factory,"CreateDXGIFactory1");
+    auto render=GetProcAddress(graphics,"D3D11CreateDevice");
+    if(!make||!render)return false;
+    dxvkDevice=reinterpret_cast<PFN_D3D11CreateDevice>(render);
+    dxvkFactory=reinterpret_cast<decltype(&CreateDXGIFactory1)>(make);
+    LOG("[GPU] private DXVK backend ready for Dying Light");
+    return true;
+}
 
 ID3D11Device*        g_device = nullptr;
 ID3D11DeviceContext* g_context = nullptr;
@@ -608,6 +635,7 @@ bool EnsureNis(UINT w, UINT h);
 extern ID3D11ComputeShader*       g_nisCs;
 extern ID3D11Buffer*              g_nisCb;
 extern ID3D11SamplerState*        g_nisSampler;
+extern ID3D11Texture2D* g_nisTex[2];
 extern ID3D11UnorderedAccessView* g_nisUav[2];
 extern ID3D11ShaderResourceView*  g_nisSrv[2];
 extern UINT g_nisBlockW, g_nisBlockH;
@@ -2533,7 +2561,8 @@ bool EnsureVisibleFeature()
     info.LoggingInfo.LoggingCallback     = &NgxLog;
     info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_ON;
 
-    NVSDK_NGX_Result r = NVSDK_NGX_D3D11_Init_with_ProjectID(
+    if(!g_upscale)dlvrvk::enabled=false;
+    NVSDK_NGX_Result r = dlvrvk::enabled ? dlvrvk::backend().init(g_device,exeDir,&info) : NVSDK_NGX_D3D11_Init_with_ProjectID(
         "a7f2c1e4-8b3d-4f6a-9c2e-5d1b0a7e3f48",
         NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", exeDir, g_device, &info);
     if (!NVSDK_NGX_SUCCEED(r)) {
@@ -2543,7 +2572,7 @@ bool EnsureVisibleFeature()
         return false;
     }
 
-    r = NVSDK_NGX_D3D11_GetCapabilityParameters(&g_params);
+    r = dlvrvk::enabled ? dlvrvk::backend().caps(&g_params) : NVSDK_NGX_D3D11_GetCapabilityParameters(&g_params);
     if (!NVSDK_NGX_SUCCEED(r) || !g_params) {
         LOG("[DLSSV] GetCapabilityParameters FAILED (0x%08X %s)",
             static_cast<unsigned>(r), ResName(r));
@@ -15688,7 +15717,7 @@ volatile LONG g_upReset[kEyes] = { 1, 1 };
 void ReleaseUpscale()
 {
     for (int e = 0; e < kEyes; ++e) {
-        if (g_upFeature[e]) { NVSDK_NGX_D3D11_ReleaseFeature(g_upFeature[e]); g_upFeature[e] = nullptr; }
+        if (g_upFeature[e]) { if(dlvrvk::enabled) dlvrvk::backend().release(g_upFeature[e]); else NVSDK_NGX_D3D11_ReleaseFeature(g_upFeature[e]); g_upFeature[e] = nullptr; }
         g_upHandleH[e] = 0;   // LENS CROP: the next handle is EnsureUpscale's full-size one
         if (g_lcPrivB[e]) { g_lcPrivB[e]->Release(); g_lcPrivB[e] = nullptr; }
         if (g_upSrv[e]) { g_upSrv[e]->Release(); g_upSrv[e] = nullptr; }
@@ -16299,7 +16328,7 @@ bool EnsureUpscale(ID3D11DeviceContext* ctx, UINT inW, UINT inH, UINT outW, UINT
         // MVJittered flags the SDK audit caught.
         int dummy = 0;
         const NVSDK_NGX_Result r =
-            NGX_D3D11_CREATE_DLSS_EXT(ctx, &g_upFeature[e], g_params, &cp);
+            dlvrvk::enabled ? dlvrvk::backend().create(&g_upFeature[e],g_params,&cp) : NGX_D3D11_CREATE_DLSS_EXT(ctx, &g_upFeature[e], g_params, &cp);
         (void)dummy;
         if (!NVSDK_NGX_SUCCEED(r)) {
             LOG("[DLSSUP] eye %d: CREATE FAILED (0x%08X %s) for %ux%u -> %ux%u",
@@ -16325,7 +16354,7 @@ bool EnsureUpscale(ID3D11DeviceContext* ctx, UINT inW, UINT inH, UINT outW, UINT
 // the copy into g_upTex is legal) from (0, 0) - NO output sub-rectangle; lenscrop::Place copies the rows into g_upTex[eye].
 bool RecreateUpHandle(ID3D11DeviceContext* ctx, int eye, UINT inH, UINT outH, bool outSubrects)
 {
-    if (g_upFeature[eye]) { NVSDK_NGX_D3D11_ReleaseFeature(g_upFeature[eye]); g_upFeature[eye] = nullptr; }
+    if (g_upFeature[eye]) { if(dlvrvk::enabled) dlvrvk::backend().release(g_upFeature[eye]); else NVSDK_NGX_D3D11_ReleaseFeature(g_upFeature[eye]); g_upFeature[eye] = nullptr; }
     if (g_lcPrivB[eye]) { g_lcPrivB[eye]->Release(); g_lcPrivB[eye] = nullptr; }
     if (outSubrects) {   // "cropped": the private output first - no texture, no cropped handle
         D3D11_TEXTURE2D_DESC td = {};
@@ -16353,7 +16382,7 @@ bool RecreateUpHandle(ID3D11DeviceContext* ctx, int eye, UINT inH, UINT outH, bo
                               NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
     const unsigned preset = SetPresetHints();
     const DWORD t0 = GetTickCount();
-    const NVSDK_NGX_Result r = NGX_D3D11_CREATE_DLSS_EXT(ctx, &g_upFeature[eye], g_params, &cp);
+    const NVSDK_NGX_Result r = dlvrvk::enabled ? dlvrvk::backend().create(&g_upFeature[eye],g_params,&cp) : NGX_D3D11_CREATE_DLSS_EXT(ctx, &g_upFeature[eye], g_params, &cp);
     const bool ok = NVSDK_NGX_SUCCEED(r) && g_upFeature[eye];
     // [PROBE: LENSCROP] gate=dlss_lens_crop (each handle recreate, bounded by the debounce)  site=HEADSET  log-only=no
     LOG("[LENSCROP] upscale eye %d handle %s at %ux%u -> %ux%u (%s, preset %u) in %lu ms%s", eye,
@@ -16821,7 +16850,7 @@ bool TryUpscaleSubstitute(ID3D11DeviceContext* ctx, UINT StartSlot, UINT NumView
     bool fovReset = false;
     bool fovOn = false;
     if (lcPath == lenscrop::kPathUpscale || lcPath == lenscrop::kPathFsrUpscale) {
-        fovOn = fovdlss::Get(lcPath, eye, g_renderW, g_renderH, g_upOutW, g_upOutH, &fovPlan, &fovReset);
+        fovOn = !dlvrvk::enabled && fovdlss::Get(lcPath, eye, g_renderW, g_renderH, g_upOutW, g_upOutH, &fovPlan, &fovReset);
         if (fovOn) {
             bool made = false;
             if (!fovdlss::EnsureEye(ctx, lcPath, eye, fovPlan, srcTex, &made)) { fovOn = false; }
@@ -16832,7 +16861,7 @@ bool TryUpscaleSubstitute(ID3D11DeviceContext* ctx, UINT StartSlot, UINT NumView
     if (fovReset) { InterlockedExchange(&g_upReset[eye], 1); }
     ::dlvr::lenscrop::Rect lcIn = {}, lcOut = {};
     bool lcReset = false;
-    bool lcOn = !fovOn && lenscrop::Get(lcPath, eye, g_renderW, g_renderH, g_upOutW, g_upOutH, &lcIn, &lcOut, &lcReset);
+    bool lcOn = !fovOn && !dlvrvk::enabled && lenscrop::Get(lcPath, eye, g_renderW, g_renderH, g_upOutW, g_upOutH, &lcIn, &lcOut, &lcReset);
     if (lcPath == lenscrop::kPathUpscale && !fovOn) {
         const UINT want = lcOn ? lcOut.h : 0;
         if (want != g_upHandleH[eye]) {
@@ -16911,7 +16940,7 @@ bool TryUpscaleSubstitute(ID3D11DeviceContext* ctx, UINT StartSlot, UINT NumView
                          (g_mvFix && g_mvHaveBoth[eye]) ? g_vpCur[eye] : nullptr, ep.InReset != 0,
                          g_upTex[eye], lcOn ? &lcIn : nullptr, lcOn ? &lcOut : nullptr)
            ? NVSDK_NGX_Result_Success : NVSDK_NGX_Result_Fail)
-        : NGX_D3D11_EVALUATE_DLSS_EXT(ctx, g_upFeature[eye], g_params, &ep);
+        : dlvrvk::enabled ? dlvrvk::backend().eval(eye,g_upFeature[eye],g_params,ep) : NGX_D3D11_EVALUATE_DLSS_EXT(ctx, g_upFeature[eye], g_params, &ep);
     if (gt && !fovOn) { GpuTimerEnd(ctx, kPassEval, eye); }
     // LENS CROP: the cropped bands get a bilinear upscale of the input, encoded in -> encoded out (INV-13), BEFORE NIS.
     if (lcOn && NVSDK_NGX_SUCCEED(r)) {
@@ -16966,6 +16995,14 @@ bool TryUpscaleSubstitute(ID3D11DeviceContext* ctx, UINT StartSlot, UINT NumView
                 InterlockedIncrement(&g_nisDispatches);
                 srvOut = g_nisSrv[eye];
             }
+        }
+    }
+    if (dlvrvk::enabled && !g_fsrMode && lightfx::strength>0 && EnsureNis(g_upOutW,g_upOutH)) {
+        const bool sharpened = srvOut==g_nisSrv[eye];
+        if(lightfx::filter().run(g_device,ctx,eye,
+                sharpened?g_nisTex[eye]:g_upTex[eye],sharpened?g_upTex[eye]:g_nisTex[eye],
+                g_nisSampler,g_upOutW,g_upOutH)){
+            srvOut=sharpened?g_upSrv[eye]:g_nisSrv[eye];
         }
     }
     // Re-issue the bind with the reconstructed full-res image in place of the
@@ -19104,12 +19141,41 @@ HRESULT WINAPI HookedD3D11CreateDevice(
     ID3D11Device** outDevice, D3D_FEATURE_LEVEL* outFeatureLevel,
     ID3D11DeviceContext** outContext)
 {
-    // Pass everything through UNCHANGED. A device created with different flags
-    // or a different feature level is a different device, and the point of this
-    // hook is to observe the real one.
-    const HRESULT hr = g_realCreateDevice(adapter, driverType, software, flags, featureLevels,
+    // The engine may have cached an adapter before the renderer was initialized.
+    IDXGIAdapter1* selected=nullptr;
+    LOG("[GPU] renderer entry private=%d",int(dxvkFactory!=nullptr));
+    if(dxvkFactory){
+        IDXGIFactory1* factory=nullptr;
+        HRESULT result=dxvkFactory(IID_PPV_ARGS(&factory));
+        if(FAILED(result))return result;
+        DXGI_ADAPTER_DESC original{};
+        bool match=adapter&&SUCCEEDED(adapter->GetDesc(&original));
+        for(UINT ix=0;SUCCEEDED(factory->EnumAdapters1(ix,&selected));ix++){
+            DXGI_ADAPTER_DESC1 desc{};
+            if(SUCCEEDED(selected->GetDesc1(&desc))&&(!match||!memcmp(&desc.AdapterLuid,&original.AdapterLuid,sizeof(LUID)))){
+                LOG("[GPU] DXVK adapter vendor %x LUID %lx",desc.VendorId,desc.AdapterLuid.LowPart);
+                break;
+            }
+            selected->Release();selected=nullptr;
+        }
+        factory->Release();
+        if(!selected)return DXGI_ERROR_NOT_FOUND;
+        adapter=selected;
+        driverType=D3D_DRIVER_TYPE_UNKNOWN;
+    }
+    auto create=selected?dxvkDevice:g_realCreateDevice;
+    const HRESULT hr = create(adapter, driverType, software, flags, featureLevels,
                                           numFeatureLevels, sdkVersion, outDevice,
                                           outFeatureLevel, outContext);
+    dlvrvk::restore();
+    if(selected)selected->Release();
+    if(SUCCEEDED(hr)&&outDevice&&*outDevice){
+        constexpr GUID vkId{0xe2ef5fa5,0xdc21,0x4af7,{0x90,0xc4,0xf6,0x7e,0xf6,0xa0,0x93,0x24}};
+        IUnknown* vk=nullptr;
+        bool actual=SUCCEEDED((*outDevice)->QueryInterface(vkId,reinterpret_cast<void**>(&vk)));
+        LOG("[GPU] IDXGIVkInteropDevice1=%d",int(actual));
+        if(vk)vk->Release();
+    }
 
     if (FAILED(hr) || !outDevice || !*outDevice) {
         LOG("[DLSSFLAT] rd3d11 called D3D11CreateDevice and it FAILED (hr=0x%08X) - "
@@ -19634,7 +19700,7 @@ void ReadMarker()
     g_nativeAa = GetFileAttributesA(nativeMarker) != INVALID_FILE_ATTRIBUTES;
     // [PROBE: NATIVEAA] gate=none (prints both ways at marker read)  site=FLAT  log-only=yes
     if (g_nativeAa) {
-        LOG("[NATIVEAA] ON (marker %s) - the engine's SMAA 1x runs from the pak. FORCED OFF this "
+        LOG("[NATIVEAA] ON (marker %s) - the engine's spatial SMAA runs from the pak. FORCED OFF this "
             "launch: DLSS visible=%d vr=%d upscale=%d halton=%d (the values the markers asked for). "
             "Milestone C is skipped. Delete the marker to get DLSS back.",
             nativeMarker, g_visibleMode ? 1 : 0, g_vrMode ? 1 : 0, g_upscale ? 1 : 0,
@@ -19853,6 +19919,7 @@ void ReadMarker()
     // Absent or 0 means the pass never runs at all (not "runs at zero"), so it
     // costs nothing when off.
     char sharpMarker[MAX_PATH] = {};
+    lightfx::configure(dir);
     _snprintf_s(sharpMarker, sizeof(sharpMarker), _TRUNCATE, "%s\\dlvr\\dlss_sharpness.txt", dir);
     if (GetFileAttributesA(sharpMarker) != INVALID_FILE_ATTRIBUTES) {
         FILE* f = nullptr;
@@ -20118,6 +20185,8 @@ void ReadMarker()
         g_jitterFlipY ? "NEGATED - DLSS is told -y" : "as told (no extra Y flip)", flipYMarker);
 }
 
+void PrepareGraphics(){LoadGameBackend();}
+
 void InstallFromWatchdog(HMODULE rd3d11)
 {
     if (!Enabled || !rd3d11) { return; }
@@ -20134,6 +20203,11 @@ void InstallFromWatchdog(HMODULE rd3d11)
     void* expected = d3d11 ? reinterpret_cast<void*>(GetProcAddress(d3d11, "D3D11CreateDevice"))
                            : nullptr;
 
+    if(dxvkFactory){
+        if(!::dlvr::PatchIat(rd3d11,"dxgi.dll","CreateDXGIFactory1",reinterpret_cast<void*>(dxvkFactory))){
+            LOG("[GPU] Renderer factory unavailable");return;
+        }
+    }
     void* orig = ::dlvr::PatchIat(rd3d11, "d3d11.dll", "D3D11CreateDevice",
                                   reinterpret_cast<void*>(&HookedD3D11CreateDevice));
     if (!orig) {

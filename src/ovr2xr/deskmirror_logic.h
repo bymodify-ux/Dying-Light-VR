@@ -7,6 +7,8 @@
 namespace dlvr {
 namespace deskmirror {
 
+constexpr int MirrorRate(int fps) { return fps < 5 ? 5 : (fps > 60 ? 60 : fps); }
+
 struct RectI { int x, y, w, h; };          // a region of the eye texture, pixels
 struct RectF { double x, y, w, h; };       // the source rectangle actually sampled, pixels
 

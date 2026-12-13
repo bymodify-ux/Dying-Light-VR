@@ -9,3 +9,5 @@ third_party/OVR/Include/
 
 # the launcher's art is not part of the public source (the launcher builds with a plain look without it)
 launcher_art/
+
+/b/

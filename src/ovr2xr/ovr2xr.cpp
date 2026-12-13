@@ -409,9 +409,15 @@ struct SwapChain {
     // been successfully waited on ... the app must release before waiting on the next acquired swapchain image"; VDXR refuses a
     // wait unless the OLDEST acquired image is unwaited, and an acquire when all images are acquired. So the second image is
     // ACQUIRED at the hand-out but WAITED only after the drawn one is released. qWaited[i] mirrors q[i]. sdFault = a runtime
-    // call failed in this mode: the next submit leaves the mode (release everything) and it is not re-entered until re-ticked.
+    // call failed in this mode: the next submit leaves the mode and drains the queue.
     bool      qWaited[4] = {};
     bool      sdFault = false;
+    bool      sdWaitOrderFault = false;
+    bool      sdPendingWait = false;
+    unsigned  sdCompletedWaits = 0;
+    bool      sdRetryUsed = false;
+    long long sdRetryAt = 0;
+    long long sdCheckAt = 0;
 };
 
 struct MirrorTexture {
@@ -611,6 +617,7 @@ int   g_maxDim = 0;   // 0 = no cap; pass the runtime's recommendation through
 // The desktop window shows the right eye (deskmirror.cpp kMirrorView; the left eye until 2026-11-16). SHIPS ON since 2026-11-14 - Tier A, Jay: "Done. Ship it on" after RUN DM2
 // (DM1 "That's worked"; Discord share "no issues"). Trace docs/traces/20261114_1115_mirror_ship_on.md.
 bool  g_mirror = true;
+int   g_mirrorFps = 15;
 // [DEP: vr_force_vsync_off] required-for=loading the game's VSync OFF in VR: patches the engine's own VSync=2 store (engine+0x2E63F2, inside the Oculus bring-up, INV-379) to 0 from ovr_Initialize, once at launch. Replaces the DXGI Present hook that crashed (INV-378, D-179). Jay 2026-10-03: "We NEED that to be off" / "it DOES AFFECT OTHER MACHINES"  tree=INERT. DEFAULT ON (Jay's requirement). Applies at launch only; the store only runs when the headset bring-up succeeds. WIDENED 2026-10-21 (Jay: "force the framerate cap to be off", "No new key"): the store is now a jmp to a stub that zeroes VSync, MaxFPS, HBAO+, DOF, PCSS and MotionBlur in the parsed video.scr values, and ovr_Create OK patches the engine frame limiter (engine+0x239E00) to ret - spec docs/superpowers/specs/2026-10-21-vr-video-force-design.md.
 bool  g_vrForceVsyncOff = true;
 // Stale default, corrected 2026-09-03 (see CLAUDE.md's "public test build round 2
@@ -748,6 +755,7 @@ bool  g_runtimeStretchesFov = false;
 // SteamVR takes the left Touch menu button (Jay 2026-11-18: "SteamVR eats the input"), so there the X + Y chord is the menu
 // button (dlvr_FilterScePad's face-button block). VDXR / WiVRn / Meta's runtime: false, X / Y unchanged.
 bool  g_runtimeIsSteamVr = false;
+bool  g_runtimeIsVdxr = false;
 
 int SymmetricFovMode()
 {
@@ -1832,6 +1840,8 @@ const Setting kSettings[] = {
            "Show the right eye's picture - what the headset is given - in the desktop window, cropped to the "
            "window's shape, refreshed at most 60 times a second. Wrist HUD and other headset add-ons are not "
            "in it. Off: the window only shows a picture behind the mod menu while the menu is open."),
+    S_INT("desktop_mirror_fps", g_mirrorFps, 5, 60, "Desktop mirror FPS", "VR Comfort",
+          "Refresh rate of the desktop preview only. The mod menu keeps the original 60 FPS limit."),
     S_ENUM("calib_posture", dlvr::CalibPosture, "I play (calibration)", "VR Comfort",
            "Standing or seated - asked first by the calibration screen ('Calibrate my arms' at the top of the menu), which saves "
            "your answer here. The seated poses are not built yet, so the screen asks you to stand either way.",
@@ -7304,7 +7314,6 @@ ovrFovPort OwnEyeFov(Session* s, int idx, const char** srcOut, int mode)
     }
 
     dlvr::eyefov::Tans t = dlvr::eyefov::Symmetrise(ToTans(f), mode);
-
     // Grow (never shrink) to the eye texture's aspect, so the tangent-derived
     // and aspect-derived readings of this frustum are the same frustum.
     if (g_fovMatchAspect && s) {
@@ -8519,12 +8528,11 @@ bool AcquireIfNeeded(SwapChain* c)
 // an image whose content was the composite of two frames earlier. Here the chain holds up to two images and each submit
 // releases the oldest (OpenXR releases the oldest acquired image by definition), i.e. the one that frame drew.
 // Locks: g_sdQLock guards q / nq / index / acquired AND every xr call on a chain in sdMode (OpenXR requires the swapchain to
-// be externally synchronised - hand-outs run on worker threads, the release on the render thread); g_sdHandOutLock
-// serialises hand-outs among themselves so two cannot both decide to acquire. Neither is held across xrEndFrame.
+// be externally synchronised). This exclusive lock covers the full hand-out, including the decision to acquire.
+// It is released before xrEndFrame.
 // COST: off -> one bool test per hand-out / commit / submit. On: one SRW lock per call; per frame one acquire + wait (as
 // before, moved) and one release (as before, moved). The wait is timed (max per 5 s in the log).
 SRWLOCK       g_sdQLock = SRWLOCK_INIT;
-SRWLOCK       g_sdHandOutLock = SRWLOCK_INIT;
 volatile LONG g_sdAcq = 0, g_sdAcqFail = 0, g_sdRepeat = 0, g_sdCap = 0, g_sdRelHeld2 = 0, g_sdRelHeld1 = 0, g_sdRelNone = 0;
 volatile LONG g_sdSwitchOn = 0, g_sdSwitchOff = 0;
 bool          g_sdFaultLatched = false;   // a runtime error left the mode; set until submit_drawn_image is unticked
@@ -8535,17 +8543,17 @@ volatile LONG g_sdWaitMaxUs = 0;
 uint32_t SdHandOut(SwapChain* c, bool* acquiredNew)
 {
     *acquiredNew = false;
-    AcquireSRWLockExclusive(&g_sdHandOutLock);
     AcquireSRWLockExclusive(&g_sdQLock);
     const int cap = c->images.size() > 2 ? 2 : 1;
     const bool want = c->nq == 0 || (c->commitSinceAcquire && c->nq < cap);
-    if (!want) {
+    const bool collect = ::dlvr::DiagPeriodicLogs;
+    if (collect && !want) {
         if (c->commitSinceAcquire) { InterlockedIncrement(&g_sdCap); }   // a new frame, but two are already held
         else { InterlockedIncrement(&g_sdRepeat); }                      // the same recorded frame asked again
     }
     if (want && !c->sdFault) {
-        LARGE_INTEGER t0, t1, fq;
-        QueryPerformanceCounter(&t0);
+        LARGE_INTEGER t0{};
+        if (collect) { QueryPerformanceCounter(&t0); }
         uint32_t idx = 0;
         XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
         if (XrOk(xrAcquireSwapchainImage_(c->handle, &ai, &idx), "xrAcquireSwapchainImage (submit_drawn_image)")) {
@@ -8556,7 +8564,7 @@ uint32_t SdHandOut(SwapChain* c, bool* acquiredNew)
             c->index = c->q[0];
             c->acquired = true;
             *acquiredNew = true;
-            InterlockedIncrement(&g_sdAcq);
+            if (collect) { InterlockedIncrement(&g_sdAcq); }
             // Only the OLDEST acquired image may be waited, and only while no waited image is held: here that is the case
             // exactly when this is the only one held. Otherwise the submit waits it after releasing the drawn one.
             if (at == 0) {
@@ -8573,14 +8581,16 @@ uint32_t SdHandOut(SwapChain* c, bool* acquiredNew)
             c->sdFault = true;
             InterlockedIncrement(&g_sdAcqFail);
         }
-        QueryPerformanceCounter(&t1);
-        QueryPerformanceFrequency(&fq);
-        const LONG us = fq.QuadPart ? static_cast<LONG>((t1.QuadPart - t0.QuadPart) * 1000000 / fq.QuadPart) : 0;
-        if (us > g_sdWaitMaxUs) { g_sdWaitMaxUs = us; }
+        if (collect) {
+            LARGE_INTEGER t1, fq;
+            QueryPerformanceCounter(&t1);
+            QueryPerformanceFrequency(&fq);
+            const LONG us = fq.QuadPart ? static_cast<LONG>((t1.QuadPart - t0.QuadPart) * 1000000 / fq.QuadPart) : 0;
+            if (us > g_sdWaitMaxUs) { g_sdWaitMaxUs = us; }
+        }
     }
     const uint32_t out = c->nq > 0 ? c->q[c->nq - 1] : c->index;
     ReleaseSRWLockExclusive(&g_sdQLock);
-    ReleaseSRWLockExclusive(&g_sdHandOutLock);
     return out;
 }
 
@@ -8604,11 +8614,27 @@ void SdWaitFrontIfNeeded(SwapChain* c)
 void* volatile g_sdDrawnTex = nullptr;
 volatile LONG  g_sdPathDrawn = 0, g_sdPathFallback = 0, g_sdPathKeep = 0, g_sdDrawnNotHeld = 0, g_sdDropped = 0;
 
-// The submit's release in sdMode (82cce37b released the oldest whenever ONE was held - with the recording one hand-out ahead
-// that is the image just handed out, so it never left the old pairing: backups/20261005_submitdrawn_run1, 1-held 100 %).
-// Now: if this frame's composite was seen and its image is held, release up to and including it (normally exactly one);
-// otherwise release the oldest only while TWO are held (the record-ahead steady state, INV-429) and keep a single one.
-// Returns how many were held before.
+// Called with g_sdQLock held. A second acquired image belongs to the next replay.
+void SdWaitNext(SwapChain* c, bool afterEnd)
+{
+    if (c->nq <= 0 || c->qWaited[0] || c->sdFault) { return; }
+    XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+    wi.timeout = XR_INFINITE_DURATION;
+    const XrResult result = xrWaitSwapchainImage_(c->handle, &wi);
+    if (XrOk(result, afterEnd ? "xrWaitSwapchainImage (after xrEndFrame)" :
+                              "xrWaitSwapchainImage (submit_drawn_image, after release)")) {
+        c->qWaited[0] = true;
+        if (afterEnd && (++c->sdCompletedWaits == 1 || c->sdCompletedWaits % 300 == 0)) {
+            LOG("[DLVR-LOCAL] v2 post-end waits OK=%u, index=%u", c->sdCompletedWaits, c->q[0]);
+        }
+    } else {
+        LOG("[DLVR-LOCAL] v2 wait failed afterEnd=%d held=%d front=%u successful=%u",
+            afterEnd ? 1 : 0, c->nq, c->q[0], c->sdCompletedWaits);
+        c->sdWaitOrderFault = g_runtimeIsVdxr && result == XR_ERROR_CALL_ORDER_INVALID;
+        c->sdFault = true;
+    }
+}
+
 int SdReleaseDrawn(SwapChain* c)
 {
     AcquireSRWLockExclusive(&g_sdQLock);
@@ -8620,15 +8646,17 @@ int SdReleaseDrawn(SwapChain* c)
         for (int i = 0; i < c->nq; ++i) {
             if (c->q[i] < c->images.size() && c->images[c->q[i]].texture == dt) { drawnAt = i; break; }
         }
-        if (drawnAt < 0) { InterlockedIncrement(&g_sdDrawnNotHeld); }
+        if (::dlvr::DiagPeriodicLogs && drawnAt < 0) { InterlockedIncrement(&g_sdDrawnNotHeld); }
     }
     // v3 (model2.py "v4", checked against VDXR's own rules before the build): composite seen and its image held -> release up
     // to and including it; seen but NOT held (the switch-on transient: the game drew an image the old path already released)
     // -> release nothing; NO composite seen this frame -> release everything held = the old path for this one frame (never an
     // unwaited image left in front, never a stuck pair). 848769b4's "oldest of two" fallback is gone.
     const int n = drawnAt >= 0 ? drawnAt + 1 : (dt ? 0 : c->nq);
-    InterlockedIncrement(drawnAt >= 0 ? &g_sdPathDrawn : (dt ? &g_sdPathKeep : &g_sdPathFallback));
-    if (drawnAt > 0) { InterlockedAdd(&g_sdDropped, drawnAt); }   // older held images released unshown (should stay 0)
+    if (::dlvr::DiagPeriodicLogs) {
+        InterlockedIncrement(drawnAt >= 0 ? &g_sdPathDrawn : (dt ? &g_sdPathKeep : &g_sdPathFallback));
+        if (drawnAt > 0) { InterlockedAdd(&g_sdDropped, drawnAt); }
+    }
     for (int i = 0; i < n; ++i) {
         SdWaitFrontIfNeeded(c);   // a release is refused unless the front image was waited (VDXR swapchain.cpp)
         XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
@@ -8637,16 +8665,10 @@ int SdReleaseDrawn(SwapChain* c)
         for (int k = 1; k < c->nq; ++k) { c->q[k - 1] = c->q[k]; c->qWaited[k - 1] = c->qWaited[k]; }
         --c->nq;
     }
-    // The image the NEXT replay draws into is now the oldest held: wait it here (legal now - no waited image is held).
-    if (c->nq > 0 && !c->qWaited[0] && !c->sdFault) {
-        XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
-        wi.timeout = XR_INFINITE_DURATION;
-        if (XrOk(xrWaitSwapchainImage_(c->handle, &wi), "xrWaitSwapchainImage (submit_drawn_image, after release)")) {
-            c->qWaited[0] = true;
-        } else {
-            c->sdFault = true;
-        }
-    }
+    // Let VDXR consume the released image before waiting the next one.
+    // The render thread completes this before returning to the engine.
+    c->sdPendingWait = g_runtimeIsVdxr && n > 0 && c->nq > 0 && !c->qWaited[0] && !c->sdFault;
+    if (!c->sdPendingWait) { SdWaitNext(c, false); }
     if (c->nq > 0) { c->index = c->q[0]; }
     c->acquired = c->nq > 0;
     ReleaseSRWLockExclusive(&g_sdQLock);
@@ -8673,25 +8695,26 @@ ID3D11Texture2D* SdShownTexture(SwapChain* c)
     return out;
 }
 
-// Release EVERY held image of a chain in sdMode (leaving sdMode). Returns how many were held before.
-int SdRelease(SwapChain* c, bool all)
+// Drain the queue on leaving sdMode. Only a clean drain permits a retry.
+bool SdRelease(SwapChain* c, bool all)
 {
     AcquireSRWLockExclusive(&g_sdQLock);
-    const int before = c->nq;
+    bool clean = true;
     const int n = all ? c->nq : (c->nq > 0 ? 1 : 0);
     for (int i = 0; i < n; ++i) {
         SdWaitFrontIfNeeded(c);   // 7a59e640 released an UNWAITED second image here at the switch-off: refused (-37), so VDXR kept it
                                   // and every later old-path release was one image off (Jay, block 3: "ghosted/doubled on everything")
         XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
         ::dlvr::loadscreen::CaptureBeforeRelease(c->handle, c->q[0] < c->images.size() ? c->images[c->q[0]].texture : nullptr);
-        XrOk(xrReleaseSwapchainImage_(c->handle, &ri), "xrReleaseSwapchainImage (submit_drawn_image)");
+        if (!c->qWaited[0]) { clean = false; }
+        if (!XrOk(xrReleaseSwapchainImage_(c->handle, &ri), "xrReleaseSwapchainImage (submit_drawn_image)")) { clean = false; }
         for (int k = 1; k < c->nq; ++k) { c->q[k - 1] = c->q[k]; c->qWaited[k - 1] = c->qWaited[k]; }
         --c->nq;
     }
     if (c->nq > 0) { c->index = c->q[0]; }
     c->acquired = c->nq > 0;
     ReleaseSRWLockExclusive(&g_sdQLock);
-    return before;
+    return clean;
 }
 
 // [SUBDRAWN] 5 s tallies (cumulative; the wait max is per window). Behind diag_periodic_logs since 2026-10-07 (they rode
@@ -8972,6 +8995,8 @@ OVR_PUBLIC_FUNCTION(ovrResult) ovr_Create(ovrSession* pSession, ovrGraphicsLuid*
             // [LOADBEARING: FOV-META-OWN-FOV] the runtime's name decides whether each view is cut to its own window; logged either way.
             g_runtimeStretchesFov = dlvr::eyefov::RuntimeStretchesToOwnFov(ip.runtimeName);
             g_runtimeIsSteamVr = dlvr::menuchord::RuntimeIsSteamVr(ip.runtimeName);
+            g_runtimeIsVdxr = strcmp(ip.runtimeName, "VirtualDesktopXR") == 0;
+            LOG("[DLVR-LOCAL] V2.1 direct runtime, post-end wait, VDXR=%d, desktop cap=%d", g_runtimeIsVdxr ? 1 : 0, g_mirrorFps);
             LOG("symmetric_fov: file value %d -> using %d (runtime \"%s\" %s)", g_symmetricFov, SymmetricFovMode(),
                 ip.runtimeName,
                 g_runtimeStretchesFov
@@ -10689,6 +10714,7 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
     static ThreadSet seen;
     Guard lock;
     NoteThread("ovr_SubmitFrame", seen);
+    SwapChain* waitAfterEnd[2] = {};
     s->submitEnteredAt = NowSeconds();
     ::dlvr::loadscreen::Tick();   // the engine's background-render flag for this submit (loadscreen.h)
     // [GPUFRAME] (bootstrap, dlvr\gpu_frame.txt, INV-583): ONE GPU-timing frame boundary per submitted frame. This runs on the
@@ -11198,12 +11224,13 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
             // never ran: the eye images are TYPELESS (27) and the mirror sRGB (29), so it refused on every submit.
             constexpr unsigned kBackdropEveryNFrames = 8;
             static unsigned backdropTick = 0;
-            if (e == 0 && (g_mirror || OverlayVisible()) && !s->mirrors.empty() && s->mirrors[0]->tex) {
-                const bool backdropDue = OverlayVisible() && (backdropTick % kBackdropEveryNFrames) == 0;
-                if (OverlayVisible() && !g_mirror) {
+            const bool menuVisible = e == 0 && OverlayVisible();
+            if (e == 0 && (g_mirror || menuVisible) && !s->mirrors.empty() && s->mirrors[0]->tex) {
+                const bool backdropDue = menuVisible && (backdropTick % kBackdropEveryNFrames) == 0;
+                if (menuVisible && !g_mirror) {
                     ++backdropTick;
                 }
-                const int why = ::dlvr::deskmirror::Due(g_mirror, backdropDue);
+                const int why = ::dlvr::deskmirror::Due(g_mirror, backdropDue, menuVisible ? 60 : g_mirrorFps);
                 if (why != 0) {
                     // The view the window shows (deskmirror::kMirrorView = 1, the RIGHT eye; Jay 2026-11-16; trace
                     // 20261116_1925_desktop_mirror_right_eye): drawn HERE, in view 0's pass, because a shared chain is released
@@ -11236,7 +11263,16 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
                 c->relSubmit = s_sdSubmit;
                 if (!SubmitDrawnImage || c->sdFault) {   // switched OFF, or a runtime call failed: release everything held
                     const bool fault = c->sdFault;
-                    SdRelease(c, true);
+                    const bool clean = SdRelease(c, true);
+                    // Retry once after a clean drain and 120 legacy submits. Never loop on a persistent error.
+                    const bool retry = fault && SubmitDrawnImage && clean && c->sdWaitOrderFault && !c->sdRetryUsed;
+                    c->sdWaitOrderFault = false;
+                    c->sdCheckAt = 0;
+                    if (retry) {
+                        c->sdRetryUsed = true;
+                        c->sdRetryAt = s_sdSubmit + 120;
+                        LOG("[DLVR-LOCAL] VDXR -37, queue drained, retry at submit %lld", c->sdRetryAt);
+                    }
                     AcquireSRWLockExclusive(&g_sdQLock);
                     c->sdMode = false;
                     c->sdFault = false;
@@ -11246,11 +11282,18 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
                     if (fault) { g_sdFaultLatched = true; }
                     LOG("[SUBDRAWN] submit_drawn_image %s at submit %lld - every held image released, the chain is back on "
                         "the old path (release at commit / submit)%s", fault ? "*** LEFT ON A RUNTIME ERROR ***" : "switched OFF",
-                        s_sdSubmit, fault ? ". The XrResult is logged just above. It stays on the old path until "
+                        s_sdSubmit, retry ? ". One recovery scheduled." : fault ? ". The XrResult is logged just above. It stays on the old path until "
                         "submit_drawn_image is unticked and ticked again." : "");
                 } else {
                     const int held = SdReleaseDrawn(c);
-                    InterlockedIncrement(held >= 2 ? &g_sdRelHeld2 : (held == 1 ? &g_sdRelHeld1 : &g_sdRelNone));
+                    if (c->sdPendingWait) { waitAfterEnd[e] = c; }
+                    if (c->sdCheckAt && s_sdSubmit >= c->sdCheckAt && !c->sdFault) {
+                        LOG("[DLVR-LOCAL] pairing still active at submit %lld after retry", s_sdSubmit);
+                        c->sdCheckAt = 0;
+                    }
+                    if (::dlvr::DiagPeriodicLogs) {
+                        InterlockedIncrement(held >= 2 ? &g_sdRelHeld2 : (held == 1 ? &g_sdRelHeld1 : &g_sdRelNone));
+                    }
                 }
             } else if (!c->sdMode) {
                 // Release before xrEndFrame. With a shared texture both eyes map to
@@ -11259,8 +11302,19 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
                     XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
                     ::dlvr::loadscreen::CaptureBeforeRelease(c->handle,
                                                              c->index < c->images.size() ? c->images[c->index].texture : nullptr);
-                    xrReleaseSwapchainImage_(c->handle, &ri);
+                    const XrResult released = xrReleaseSwapchainImage_(c->handle, &ri);
+                    if (c->sdRetryAt && XR_FAILED(released)) {
+                        c->sdRetryAt = 0;
+                        LOG("[DLVR-LOCAL] retry cancelled, legacy release failed %d", static_cast<int>(released));
+                    }
                     c->acquired = false;
+                }
+                if (!SubmitDrawnImage) { c->sdRetryAt = 0; }
+                if (c->sdRetryAt && s_sdSubmit >= c->sdRetryAt) {
+                    c->sdRetryAt = 0;
+                    g_sdFaultLatched = false;
+                    c->sdCheckAt = s_sdSubmit + 300;
+                    LOG("[DLVR-LOCAL] rearming image pairing at submit %lld", s_sdSubmit);
                 }
                 if (!SubmitDrawnImage) { g_sdFaultLatched = false; }   // unticked: a later tick may try again
                 if (SubmitDrawnImage && !g_sdFaultLatched) {   // switched ON (or first submit with it on): nothing held; start
@@ -11363,8 +11417,6 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
                              "half-extent (%.4f, %.4f)", e, cx, cy, hx, hy);
             }
             projViews[e].fov = useFov;
-            // WRIST HUD fix round 2 (trace docs/traces/20261113_1330_wrist_ingame_A2.md): the declared pose + FOV the compositor will show
-            // eye e with - the wrist placement maps a dropped piece through it. Off: wristquad's g_on test.
             ::dlvr::wristquad::NoteDeclared(e, projViews[e].pose, projViews[e].fov);
             // F2 LENS MASK (dlvr_LensMask): what the runtime can display of the image the GAME's eye `src` drew - this view's
             // runtime FOV, in the frame of the pose and FOV declared for that image (declared = eye * Rx(pitch), PitchPose).
@@ -12023,6 +12075,16 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
     s->frameActive = false;
     if (XR_FAILED(r)) {
         XrOk(r, "xrEndFrame");  // keep the game running; a dropped frame is not fatal
+    }
+    if (waitAfterEnd[0] || waitAfterEnd[1]) {
+        AcquireSRWLockExclusive(&g_sdQLock);
+        for (SwapChain* chain : waitAfterEnd) {
+            if (chain && chain->sdPendingWait) {
+                chain->sdPendingWait = false;
+                SdWaitNext(chain, true);
+            }
+        }
+        ReleaseSRWLockExclusive(&g_sdQLock);
     }
 
     // Wait for and begin the next frame here, while we are still on the render
