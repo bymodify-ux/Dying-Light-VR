@@ -1,0 +1,32 @@
+// Version info of DyingLightVR_Launcher.exe. CMakeLists.txt fills in the version values (DLVR_LAUNCHER_VERSION) and compiles the
+// result from the build folder. The product name and version are what the code signing service checks before it signs.
+#include <winver.h>
+
+1 VERSIONINFO
+FILEVERSION     @DLVR_LV_MAJOR@,@DLVR_LV_MINOR@,@DLVR_LV_PATCH@,0
+PRODUCTVERSION  @DLVR_LV_MAJOR@,@DLVR_LV_MINOR@,@DLVR_LV_PATCH@,0
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "Dying Light VR"
+            VALUE "FileDescription",  "Dying Light VR Launcher"
+            VALUE "FileVersion",      "@DLVR_LAUNCHER_VERSION@"
+            VALUE "InternalName",     "DyingLightVR_Launcher"
+            VALUE "LegalCopyright",   "GNU General Public License v3.0"
+            VALUE "OriginalFilename", "DyingLightVR_Launcher.exe"
+            VALUE "ProductName",      "Dying Light VR"
+            VALUE "ProductVersion",   "@DLVR_LAUNCHER_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

@@ -1,0 +1,81 @@
+# Builds DyingLightVR_Launcher.exe from this repository on a GitHub-hosted runner.
+#   - every pull request that touches the launcher: a check that it still builds (version 0.0.0)
+#   - by hand (Actions > Launcher > Run workflow): a release build with the version you type
+# The exe is kept as a workflow artifact. Nothing here publishes a release.
+name: Launcher
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release name, for example 1.2.2 (no v)"
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/launcher.yml"
+      - "CMakeLists.txt"
+      - "vcpkg.json"
+      - "launcher_art/**"
+      - "src/launcher/**"
+      - "src/setup/**"
+      - "src/bootstrap/fixed_data3_md5.h"
+      - "src/third_party/**"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      LAUNCHER_VERSION: ${{ inputs.version || '0.0.0' }}
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Configuring the project needs the mod's vcpkg packages (OpenXR, Dear ImGui), even though the launcher uses neither.
+      # The vcpkg version is the builtin-baseline in vcpkg.json.
+      - name: Get vcpkg
+        run: |
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg "$env:RUNNER_TEMP/vcpkg"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C "$env:RUNNER_TEMP/vcpkg" checkout --detach $baseline
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+          exit $LASTEXITCODE
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake" `
+            "-DDLVR_LAUNCHER_VERSION=$env:LAUNCHER_VERSION"
+          exit $LASTEXITCODE
+
+      - name: Build the launcher
+        run: |
+          cmake --build build --config Release --target DyingLightVR_Launcher
+          exit $LASTEXITCODE
+
+      - name: Check the version info
+        run: |
+          $exe = Get-Item build/Release/DyingLightVR_Launcher.exe
+          $v = $exe.VersionInfo
+          "$($exe.Name)  $($exe.Length) bytes  product '$($v.ProductName)'  version '$($v.ProductVersion)'"
+          "SHA256 $((Get-FileHash $exe -Algorithm SHA256).Hash)"
+          if ($v.ProductName -ne 'Dying Light VR') { throw "wrong product name" }
+          if ($v.ProductVersion -ne $env:LAUNCHER_VERSION) { throw "wrong product version" }
+
+      - name: Keep the exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launcher-unsigned
+          path: build/Release/DyingLightVR_Launcher.exe
+          if-no-files-found: error
