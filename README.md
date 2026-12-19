@@ -182,6 +182,26 @@ Requirements: Windows, Visual Studio 2022 Build Tools (C++), CMake, and vcpkg (f
 
 The two mod DLLs (`LibOVRRT64_1.dll`, `xinput1_3.dll`) and the launcher land in `build/Release/`.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Only `DyingLightVR_Launcher.exe` is signed through this program. It is built from this repository by GitHub Actions, and every
+release is approved by hand before it is signed. Releases up to and including 1.2.1 are not signed.
+
+- Committer and reviewer: [bymodify-ux](https://github.com/bymodify-ux)
+- Approver: [bymodify-ux](https://github.com/bymodify-ux)
+
+## Privacy
+
+Dying Light VR has no analytics or telemetry of its own, and nothing is sent to the mod's author.
+
+- **Updates:** the launcher contacts GitHub only when you press **Check for updates**. GitHub sees your IP address, as with any download ([GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)).
+- **Co-op:** while you play co-op, the mod sends your head, hand and finger positions to the other players in your session over the game's own online connection, so they can see your movements. Turn this off with **Show my arms to co-op players**.
+- **Logs:** log files stay on your PC. The launcher can collect them into a zip, but it is only shared if you send it to someone.
+
+The game, your VR software and the NVIDIA / AMD components have their own privacy policies.
+
 ## Legal
 
 Dying Light VR is an unofficial, free fan modification. It is not made, endorsed or supported by Techland. Dying Light is a
