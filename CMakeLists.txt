@@ -416,8 +416,24 @@ target_compile_definitions(DyingLightVR_Launcher PRIVATE UNICODE _UNICODE NOMINM
 target_link_libraries(DyingLightVR_Launcher PRIVATE d3d11 dxgi windowscodecs shcore shell32 ole32 winhttp bcrypt advapi32
                       version shlwapi comctl32)
 set_target_properties(DyingLightVR_Launcher PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
-# Jay's art, built INTO the exe (Jay 2026-11-15: "In the EXE"). It lives OUTSIDE src/ (src_beta/launcher_art/), so the public
-# repo never carries it; a checkout without the folder builds a launcher with the code-drawn look (logged at start).
+# Version info in the exe (file properties; the code signing service checks the product name and version). Release builds pass
+# -DDLVR_LAUNCHER_VERSION=<release name>; 0.0.0 marks a build that is not a release.
+set(DLVR_LAUNCHER_VERSION "0.0.0" CACHE STRING "Launcher version, N.N or N.N.N (the release name)")
+if(NOT DLVR_LAUNCHER_VERSION MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*))?$")
+    message(FATAL_ERROR "DLVR_LAUNCHER_VERSION '${DLVR_LAUNCHER_VERSION}' is not N.N or N.N.N (no leading zeros, no v)")
+endif()
+set(DLVR_LV_MAJOR "${CMAKE_MATCH_1}")
+set(DLVR_LV_MINOR "${CMAKE_MATCH_2}")
+if("${CMAKE_MATCH_4}" STREQUAL "")
+    set(DLVR_LV_PATCH 0)
+else()
+    set(DLVR_LV_PATCH "${CMAKE_MATCH_4}")
+endif()
+configure_file(${SRC_ROOT}/launcher/launcher_version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/launcher_version.rc" @ONLY)
+target_sources(DyingLightVR_Launcher PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/launcher_version.rc")
+message(STATUS "DyingLightVR_Launcher: version ${DLVR_LAUNCHER_VERSION}")
+# Jay's art, built INTO the exe (Jay 2026-11-15: "In the EXE"). It lives outside src/, in launcher_art/, and is in the public
+# repo since 2026-12-19; a checkout without the folder builds a launcher with the code-drawn look (logged at start).
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher_art/launcher_art.rc")
     target_sources(DyingLightVR_Launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/launcher_art/launcher_art.rc")
     message(STATUS "DyingLightVR_Launcher: launcher_art/launcher_art.rc found - the art is embedded")
