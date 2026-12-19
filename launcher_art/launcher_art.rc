@@ -1,0 +1,5 @@
+// Jay's launcher art, built INTO DyingLightVR_Launcher.exe (Jay 2026-11-15: "In the EXE"). Kept OUTSIDE src_beta/src so it
+// never reaches the public repo; src_beta/CMakeLists.txt adds this script only when it exists. Ids: launcher_ui.cpp kResArt*.
+1 ICON "launcher.ico"
+201 RCDATA "background.png"
+202 RCDATA "controls.png"
