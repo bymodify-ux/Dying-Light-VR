@@ -234,6 +234,111 @@ static void watchdog_restores_projection()
     CHECK(!WatchdogTrips(f, kWatchdogMs + 1000));
 }
 
+// ===== THE CUTSCENE SCREEN (docs/superpowers/specs/2026-12-21-cutscene-screen-design.md) =====
+
+// A cutscene alone starts the void as the cinema: mono, head held.
+static void cutscene_starts_cinema()
+{
+    State s;
+    CHECK(VoidInput(s, false, true, 0, 0, 0));
+    CHECK(Step(s, true) == Edge::Start);
+    CHECK(s.cinema);
+    CHECK(Decide(s, false).mono);
+    CHECK(HoldHead(s));
+}
+
+// The cutscene's end ends the void on that submit - the loading module's hold never applies to a cutscene.
+static void cutscene_end_ends_void()
+{
+    State s;
+    Step(s, VoidInput(s, false, true, 0, 0, 0));
+    const bool up = VoidInput(s, false, false, 1, 0, 0);
+    CHECK(!up);
+    CHECK(Step(s, up) == Edge::End);
+    CHECK(!HoldHead(s));
+}
+
+// A load during the cinema takes over: loading placement and per-eye pictures, re-latched, the void stays up, head live.
+static void load_takes_over_from_cinema()
+{
+    State s;
+    Step(s, VoidInput(s, false, true, 0, 0, 0));
+    s.latched = true;
+    s.havePic[0] = s.havePic[1] = true;
+    const bool up = VoidInput(s, true, true, 0, 0, 0);
+    CHECK(up);
+    CHECK(!s.cinema);
+    CHECK(!s.latched);
+    CHECK(!s.havePic[0] && !s.havePic[1]);
+    CHECK(Step(s, up) == Edge::None);
+    CHECK(!Decide(s, false).mono);
+    CHECK(!HoldHead(s));
+}
+
+// The void giving up or faulting lifts the head hold at once.
+static void hold_lifts_on_fault_and_giveup()
+{
+    State s;
+    Step(s, VoidInput(s, false, true, 0, 0, 0));
+    CHECK(HoldHead(s));
+    s.gaveUp = true;
+    CHECK(!HoldHead(s));
+    State f;
+    Step(f, VoidInput(f, false, true, 0, 0, 0));
+    f.fault = true;
+    CHECK(!HoldHead(f));
+}
+
+// The setting switched off mid-cutscene = the cutscene input drops = the void ends.
+static void setting_off_mid_cutscene()
+{
+    State s;
+    Step(s, VoidInput(s, false, true, 0, 0, 0));
+    CHECK(Step(s, VoidInput(s, false, false, 0, 0, 0)) == Edge::End);
+    CHECK(!s.cinema);
+}
+
+// The cinema plans ONE quad (eye 0's picture, both eyes).
+static void mono_plan_one_quad()
+{
+    State s;
+    Step(s, VoidInput(s, false, true, 0, 0, 0));
+    s.latched = true;
+    s.havePic[0] = s.havePic[1] = true;
+    const Plan p = Decide(s, false);
+    CHECK(p.mono && p.quad[0] && !p.quad[1]);
+    s.havePic[0] = false;   // eye 0's picture is the one shown
+    CHECK(!Decide(s, false).quad[0]);
+}
+
+static void cinema_size()
+{
+    float w = -1.0f, h = -1.0f;
+    CinemaSize(1920, 1080, &w, &h);
+    CHECK(w == 4.6f);
+    CHECK(h > 2.5875f - 1e-4f && h < 2.5875f + 1e-4f);
+    CinemaSize(0, 1080, &w, &h);
+    CHECK(w == 0.0f && h == 0.0f);
+}
+
+// The engine's flag through VoidInput behaves exactly as SequenceActive did, and never as the cinema.
+static void engine_load_unchanged()
+{
+    State s;
+    CHECK(VoidInput(s, true, false, 0, 0, 0));
+    CHECK(!s.cinema);
+    CHECK(VoidInput(s, false, false, 1, 0, 0));    // the module's screen holds it
+    CHECK(!VoidInput(s, false, false, 1, 1, 0));   // the HUD ends it
+    CHECK(!s.cinema);
+    Step(s, true);
+    CHECK(!Decide(s, false).mono);
+    CHECK(!HoldHead(s));
+}
+
+static_assert(kCinemaDistanceM == 5.0f, "cinema distance");
+static_assert(kCinemaHeightM == 0.0f, "cinema height");
+static_assert(kCinemaWidthM == 4.6f, "cinema width");
+
 // The spec's fixed placement (§4.2) - a changed constant fails the compile.
 static_assert(kDistanceM == 1.8f, "panel distance");
 static_assert(kHeightM == -0.25f, "panel height");
@@ -262,6 +367,14 @@ int main()
     latch_needs_valid_pose();
     fault_stops_reading();
     watchdog_restores_projection();
+    cutscene_starts_cinema();
+    cutscene_end_ends_void();
+    load_takes_over_from_cinema();
+    hold_lifts_on_fault_and_giveup();
+    setting_off_mid_cutscene();
+    mono_plan_one_quad();
+    cinema_size();
+    engine_load_unchanged();
     std::printf("%s (%d failure(s))\n", g_fail ? "FAILED" : "ALL PASS", g_fail);
     return g_fail;
 }

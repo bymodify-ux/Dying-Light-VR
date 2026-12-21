@@ -204,6 +204,13 @@ double NowMs()
 }
 
 swing::Detector g_det;
+// The left-hand fist punch (trace 20261221_1150; Jay 2026-12-21: "the LEFT HAND doesn't do anything with fists out"): while the game's fists
+// are out (hand 0, type 10, not a left wield) g_detL runs on the LEFT controller beside g_det. The pipeline (world grip, ring, gates, B1)
+// follows ONE owner: g_swingLeft. The left takes it only while g_det is Idle and g_detL opens a Candidate; it hands it back while g_detL is
+// Idle and g_det opens one. Without the fists g_swingLeft is never true - the swing is today's. Game thread only (DriverFrame / GatedFrame).
+swing::Detector g_detL;
+bool g_swingLeft = false;
+swing::Detector& OwnerDet() { return g_swingLeft ? g_detL : g_det; }
 
 struct GripFrame {
     bool        ok = false;     // pos/blade valid (a fresh rig snapshot)
@@ -436,6 +443,7 @@ DWORD g_lastFaultCode = 0;
 // r * kExitScale) instead of re-evaluated fresh every sample - a hand resting on the enter radius must
 // not chatter in and out.
 bool g_inHolster = false;
+bool g_inHolsterL = false;   // the left fist's sample: the same zone MIRRORED to the left shoulder (trace 20261221_1150)
 
 constexpr uintptr_t kQuadInitRva = 0xC46780;   // (entry) -> entry, 52-byte quad init (melee17:1305)
 constexpr uintptr_t kPhysRva     = 0xDB51F0;   // (this, record, swingDelta) props/physics -> GiveDamage (INV-129)
@@ -2208,12 +2216,14 @@ void B1Frame(void* self, const swing::Step& st, int state);   // Task 4 fills th
 
 // This frame's grip, in both spaces the feature needs: app space for the detector (stick locomotion and turning do
 // not move it), game world for the sweep (the rig's publish - the numbers the drawn arm was solved to, F16).
-swing::Sample SampleGrip(XrPosef& gripOut, XrPosef& headOut, bool& gripOk, bool& headOk)
+swing::Sample SampleGrip(XrPosef& gripOut, XrPosef& headOut, bool& gripOk, bool& headOk, bool fistLeft = false)
 {
     swing::Sample s{};
     s.tMs = NowMs();
     // step 2 W4 (trace 20261211_1530): the WEAPON hand's controller - the left while hand 0's weapon is drawn in the left. One load.
-    const Hand weaponHand = WeaponHandLeft() ? kLeftHand : kRightHand;
+    // fistLeft (trace 20261221_1150): the LEFT controller for g_detL while the fists are out, its shoulder zone mirrored, its own latch.
+    const Hand weaponHand = fistLeft ? kLeftHand : (WeaponHandLeft() ? kLeftHand : kRightHand);
+    bool& inZone = fistLeft ? g_inHolsterL : g_inHolster;
     gripOk = GetControllerGripPose(weaponHand, gripOut);
     headOk = GetHeadPose(headOut);
     s.poseOk = gripOk && headOk;
@@ -2232,22 +2242,22 @@ swing::Sample SampleGrip(XrPosef& gripOut, XrPosef& headOut, bool& gripOk, bool&
         const float hq[4] = { headOut.orientation.x, headOut.orientation.y, headOut.orientation.z, headOut.orientation.w };
         const float gp[3] = { gripOut.position.x, gripOut.position.y, gripOut.position.z };
         float lv[3];
-        HolsterZoneLocal(kHolsterShoulder, kHolsterCallerSwing, hp, hq, gp, lv);
-        const float dx = lv[0] - HolsterCenterX;
+        HolsterZoneLocal(kHolsterShoulder, kHolsterCallerSwing, hp, hq, gp, lv, fistLeft);   // mirrorX for the left fist (as lidhand.cpp InShoulder)
+        const float dx = lv[0] - (fistLeft ? -HolsterCenterX : HolsterCenterX);
         const float dy = lv[1] - HolsterCenterY;
         const float dz = lv[2] - HolsterCenterZ;
         const float d2 = dx * dx + dy * dy + dz * dz;
         // M6: hysteresis, same shape as holster::Machine - enter inside r, leave only past r * kExitScale.
-        if (g_inHolster) {
+        if (inZone) {
             if (d2 > (HolsterRadius * holster::kExitScale) * (HolsterRadius * holster::kExitScale)) {
-                g_inHolster = false;
+                inZone = false;
             }
         } else if (d2 < HolsterRadius * HolsterRadius) {
-            g_inHolster = true;
+            inZone = true;
         }
-        s.inHolster = g_inHolster;
+        s.inHolster = inZone;
     } else {
-        g_inHolster = false;   // no pose - clear the latch rather than hold a stale zone state
+        inZone = false;   // no pose - clear the latch rather than hold a stale zone state
     }
     return s;
 }
@@ -2380,7 +2390,9 @@ long long ReadWorldGripInner()
     g_cur = GripFrame{};
     float cWorld[9];
     long long qpc = 0;
-    if (!SwingGripRead(g_cur.pos, cWorld, &qpc)) {
+    // The left fist owns the swing (trace 20261221_1150): the rig's LEFT grip (side 1); else the weapon hand's, as before.
+    const bool got = g_swingLeft ? RigGripWorldRead(1, g_cur.pos, cWorld, &qpc) : SwingGripRead(g_cur.pos, cWorld, &qpc);
+    if (!got) {
         ++g_refNoGrip;
         return 0;
     }
@@ -2556,7 +2568,8 @@ namespace {
 // (OUR gamedll +DC65F0 :66-69: +DC3580, then +DBD5C0(this, 16, 0)). The readiness is the game's own +DCC270 (not zombie mode, +DC64F0 in
 // the air >= 0.2 s with the Drop Attack skill, +DC4900, an aim point, +DC6B30 the target >= 1.8 m below and alive), after the game's own
 // target finder +DC9B70. +DC4900 needs the R2 charge state +808 (an R2 press sets it, +DC6D00:82) - R2 is withheld with a melee weapon
-// (MeleeR2Filter), so it is set to 1 for these two calls and restored. Steam gamedll only: these rvas are NOT in the EGL table.
+// (MeleeR2Filter), so it is set to 1 for these two calls and restored. Steam AND Epic (trace 20261221_1053): the five rvas have EGL rows and
+// are called through buildrva::Gd; an unknown gamedll build refuses by name.
 // [LOADBEARING: melee_swing_mode drop attack] the one start of the jump attack from a swing. COST: a FIRE only - none per frame.
 // The cone around straight down. RUN FA1 (trace 20261206_2123): Jay's 9 in-air swings measured 55-98 deg from down at FIRE (the hand
 // still moving mostly forward), all refused at 45 -> Jay "Go ahead" on 85 (any swing heading at least 5 deg below level; the level /
@@ -2587,13 +2600,13 @@ void DropCalls(void* self, uintptr_t gd, DropOut* o)
     char* const c = static_cast<char*>(self);
     bool wrote = false;
     __try {
-        o->air = reinterpret_cast<DropBoolFn>(gd + kDropAirRva)(self);
+        o->air = reinterpret_cast<DropBoolFn>(gd + ::dlvr::buildrva::Gd(kDropAirRva))(self);
         if (!o->air) { return; }   // on the ground / no skill: nothing written, nothing called
         o->saved808 = *reinterpret_cast<int*>(c + 808);
         *reinterpret_cast<int*>(c + 808) = 1;
         wrote = true;
-        reinterpret_cast<DropVoidFn>(gd + kDropTargetRva)(self);
-        o->ready = reinterpret_cast<DropBoolFn>(gd + kDropReadyRva)(self);
+        reinterpret_cast<DropVoidFn>(gd + ::dlvr::buildrva::Gd(kDropTargetRva))(self);
+        o->ready = reinterpret_cast<DropBoolFn>(gd + ::dlvr::buildrva::Gd(kDropReadyRva))(self);
         *reinterpret_cast<int*>(c + 808) = o->saved808;
         wrote = false;
         o->target = *reinterpret_cast<unsigned long long*>(c + 160) ? *reinterpret_cast<unsigned long long*>(c + 168) : 0;
@@ -2601,8 +2614,8 @@ void DropCalls(void* self, uintptr_t gd, DropOut* o)
         o->aim[1] = *reinterpret_cast<float*>(c + 328);
         o->aim[2] = *reinterpret_cast<float*>(c + 332);
         if (o->ready) {
-            reinterpret_cast<DropVoidFn>(gd + kDropPrepRva)(self);
-            reinterpret_cast<DropStartFn>(gd + kDropStartRva)(self, 16, 0);
+            reinterpret_cast<DropVoidFn>(gd + ::dlvr::buildrva::Gd(kDropPrepRva))(self);
+            reinterpret_cast<DropStartFn>(gd + ::dlvr::buildrva::Gd(kDropStartRva))(self, 16, 0);
             o->started = true;
             o->stateAfter = *reinterpret_cast<int*>(c + 0x110);
         }
@@ -2619,7 +2632,7 @@ void DropCalls(void* self, uintptr_t gd, DropOut* o)
 // +DC64F0 alone (a pure read: falling, > 0.2 s off the ground, the skill bit). SEH only. false = faulted.
 bool DropAirRead(void* self, uintptr_t gd, bool* air)
 {
-    __try { *air = reinterpret_cast<DropBoolFn>(gd + kDropAirRva)(self); return true; }
+    __try { *air = reinterpret_cast<DropBoolFn>(gd + ::dlvr::buildrva::Gd(kDropAirRva))(self); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
@@ -2633,8 +2646,9 @@ bool DropAttackOnFire(void* self, const swing::Step& st, int state)
     if (downDeg > kDropDownMaxDeg) {   // not a downward swing - the normal hit
         // RUN FA1 (trace 20261206_2123): this refusal was silent and hid every in-air swing. In the air (the game's own +DC64F0, a pure
         // read) it is named; on the ground nothing is logged or called.
+        const ::dlvr::buildrva::Build gb = ::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll);
         if (!g_dropFaulted && self == g_primarySelf && state == -1 && g_gd &&
-            ::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll) == ::dlvr::buildrva::kSteam) {
+            (gb == ::dlvr::buildrva::kSteam || gb == ::dlvr::buildrva::kEgl)) {
             bool air = false;
             if (!DropAirRead(self, g_gd, &air)) {
                 g_dropFaulted = true;
@@ -2660,8 +2674,9 @@ bool DropAttackOnFire(void* self, const swing::Step& st, int state)
         refused = "not the primary WeaponMeleeController";
     } else if (state != -1) {
         refused = "the melee controller is not idle (this+0x110 != -1)";
-    } else if (::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll) != ::dlvr::buildrva::kSteam) {
-        refused = "not the Steam gamedll 97046bba - these rvas are not in the Epic table";
+    } else if (::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll) != ::dlvr::buildrva::kSteam &&
+               ::dlvr::buildrva::ModuleBuild(::dlvr::buildrva::kGamedll) != ::dlvr::buildrva::kEgl) {
+        refused = "not a known gamedll build (Steam 97046bba or Epic) - these rvas are only known for those two";
     } else if (!g_gd) {
         refused = "the gamedll base is not resolved";
     }
@@ -2696,12 +2711,71 @@ void DriverFrame(void* self)
     g_primaryState = state;
     if (state == -1) { ++g_idle; } else { ++g_notIdleFrames; }
 
-    XrPosef grip{};
-    XrPosef head{};
-    bool gripOk = false;
-    bool headOk = false;
-    const swing::Sample s = SampleGrip(grip, head, gripOk, headOk);
-    ReadWorldGrip(self, s.tMs);
+    const swing::Params p{ MeleeSwingArmSpeed, MeleeSwingFireSpeed, MeleeSwingEndSpeed, MeleeSwingWindowMs,
+                           MeleeSwingMaxMs, MeleeSwingMinTravelM, MeleeSwingReturnMs,
+                           std::cos(MeleeSwingReturnDeg * 0.017453292519943f), MeleeSwingRefuseTowardBody,
+                           MeleeSwingReturnFastMps, std::cos(MeleeSwingReversalDeg * 0.017453292519943f),
+                           MeleeSwingReversalMs };
+    // The weapon hand's sample and detector, exactly as before (the right, or the left while left-WIELDED).
+    XrPosef gripR{};
+    XrPosef headR{};
+    bool gripOkR = false;
+    bool headOkR = false;
+    const swing::Sample sR = SampleGrip(gripR, headR, gripOkR, headOkR);
+    const swing::Step stR = g_det.Update(sR, p);
+    // The left-hand fist punch (trace 20261221_1150): with the game's fists out (hand 0, type 10, not a left wield) the LEFT controller
+    // feeds g_detL too, and the pipeline below follows ONE owner (g_swingLeft). The left takes it only when the right is not in a
+    // Candidate / Active swing and the left opens a Candidate (never mid-Active: its FIRE arms B1's per-swing state); it hands it back
+    // when it is not in one and the right opens a Candidate. COST off the fists: one interlocked load + one load; with them: one more
+    // SampleGrip + one Detector::Update.
+    const bool fistsBoth = MeleeSwingMode != 0 && RigHeldFists(0) && !WeaponHandLeft();
+    XrPosef gripL{};
+    XrPosef headL{};
+    bool gripOkL = false;
+    bool headOkL = false;
+    swing::Sample sL{};
+    swing::Step stL{};
+    if (fistsBoth) {
+        sL = SampleGrip(gripL, headL, gripOkL, headOkL, true);
+        stL = g_detL.Update(sL, p);
+    }
+    auto inSwing = [](swing::State x) { return x == swing::State::Candidate || x == swing::State::Active; };
+    bool switched = false;
+    if (!fistsBoth && g_swingLeft) {
+        // The fists went away while the left owned the swing: end it (no hit after this frame), back to the weapon hand.
+        if (g_detL.state() == swing::State::Active) {
+            ++g_ends;   // (its END "fists put away" line cut for 1.2.5, trace 20261221_1640)
+        } else if (g_detL.state() == swing::State::Candidate) {
+            const swing::Step ab = g_detL.Abandon(NowMs());
+            if (ab.dropped) { LogDrop(ab); }
+        }
+        g_detL = swing::Detector{};
+        g_swingLeft = false;
+        switched = true;   // the fists went away
+    } else if (!fistsBoth) {
+        if (g_detL.state() != swing::State::Idle) { g_detL = swing::Detector{}; }   // not owning: reset silently
+    } else if (!g_swingLeft && !inSwing(stR.state) && !stR.ended && !stR.fired && stL.state == swing::State::Candidate) {
+        g_swingLeft = true;
+        switched = true;   // the LEFT fist opened a swing
+    } else if (g_swingLeft && !inSwing(stL.state) && !stL.ended && !stL.fired && stR.state == swing::State::Candidate) {
+        g_swingLeft = false;
+        switched = true;   // the RIGHT fist opened a swing
+    }
+    // (the FISTS OUT / AWAY line cut for 1.2.5, trace 20261221_1640)
+    if (switched) {
+        // No frame of the other hand may be pathed or swept: motion history, the candidate's path, the world ring and the last grip.
+        g_lastPOk = false;
+        g_candStartOk = false;
+        g_pathOpen = false;
+        g_wrN = 0;
+        g_cur.ok = false;
+        // (the SWING HAND -> line and its switch count cut for 1.2.5, trace 20261221_1640)
+    }
+    const swing::Sample& s = g_swingLeft ? sL : sR;
+    const swing::Step& st = g_swingLeft ? stL : stR;
+    const XrPosef& grip = g_swingLeft ? gripL : gripR;
+    const XrPosef& head = g_swingLeft ? headL : headR;
+    ReadWorldGrip(self, s.tMs);   // after the owner decision (trace 20261221_1150): the owner's world grip
     ShadowReadFrame(self, s.tMs);   // diag_swing_shadow - the drawn weapon into the ring beside g_wr (cost at its definition)
     ShadowTick();
 
@@ -2717,15 +2791,9 @@ void DriverFrame(void* self)
                                             head.orientation.w, bladeXrApp);
     }
 
-    const swing::Params p{ MeleeSwingArmSpeed, MeleeSwingFireSpeed, MeleeSwingEndSpeed, MeleeSwingWindowMs,
-                           MeleeSwingMaxMs, MeleeSwingMinTravelM, MeleeSwingReturnMs,
-                           std::cos(MeleeSwingReturnDeg * 0.017453292519943f), MeleeSwingRefuseTowardBody,
-                           MeleeSwingReturnFastMps, std::cos(MeleeSwingReversalDeg * 0.017453292519943f),
-                           MeleeSwingReversalMs };
     const swing::Vec3 prevP = g_lastP;   // redo 3: the detector's prevP_ BEFORE this sample - a candidate's path start
-    const bool prevPOk = g_lastPOk;
+    const bool prevPOk = g_lastPOk;      // (false after an owner switch - trace 20261221_1150)
     const double prevT = g_lastT;
-    const swing::Step st = g_det.Update(s, p);
     g_shSpeed = st.speed;   // diag_swing_shadow's F rows (review I6) - two stores per frame, read only by the probe
     g_shTMs = s.tMs;
     if (st.repeat) { ++g_repeats; } else { ++g_samples; }
@@ -2763,7 +2831,8 @@ void DriverFrame(void* self)
     // Redo 4 raise instrument. The flags are read once per non-repeat pose-valid sample (a 32-bit load) for the STATS
     // tally; the path records only while a candidate is open - its first segment is the detector's (prevP_ -> here).
     if (s.poseOk && !st.nonFinite && !st.repeat) {
-        const long gflags = ControllerGripFlags(WeaponHandLeft() ? kLeftHand : kRightHand);   // step 2 W4: the weapon hand
+        // step 2 W4: the weapon hand; trace 20261221_1150: the LEFT while the left fist owns the swing
+        const long gflags = ControllerGripFlags((g_swingLeft || WeaponHandLeft()) ? kLeftHand : kRightHand);
         if (gflags < 0) {
             ++g_flagsUnknown;
         } else if (!(gflags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT)) {
@@ -2850,11 +2919,12 @@ void DriverFrame(void* self)
 
     // Melee throw (spec 2026-09-30-melee-throw-design §3a): after the detector (it reads this frame's velocity), before
     // B1 - a READYING / READY / just-thrown frame never calls the hit. throw_enable=0 -> false at its first line.
-    const float throwGrip[3] = { grip.position.x, grip.position.y, grip.position.z };
-    const float throwHeadP[3] = { head.position.x, head.position.y, head.position.z };
-    const float throwHeadQ[4] = { head.orientation.x, head.orientation.y, head.orientation.z, head.orientation.w };
-    const bool throwMute = ThrowFrame(self, throwGrip, throwHeadP, throwHeadQ, s.poseOk, st.speedValid, st.vel.x,
-                                      st.vel.y, st.vel.z, s.tMs);
+    // trace 20261221_1150: ALWAYS the weapon hand's sample and detector (gripR / stR) - the throw is unchanged whichever fist owns the swing.
+    const float throwGrip[3] = { gripR.position.x, gripR.position.y, gripR.position.z };
+    const float throwHeadP[3] = { headR.position.x, headR.position.y, headR.position.z };
+    const float throwHeadQ[4] = { headR.orientation.x, headR.orientation.y, headR.orientation.z, headR.orientation.w };
+    const bool throwMute = ThrowFrame(self, throwGrip, throwHeadP, throwHeadQ, sR.poseOk, stR.speedValid, stR.vel.x,
+                                      stR.vel.y, stR.vel.z, sR.tMs);
     // Ruling R24: while a throwable is readied / in flight / being cancelled the VR swing's hit is not called - one gesture
     // must not throw a grenade AND land a melee hit. COST: one volatile load.
     const bool throwableBusy = MeleeSwingMode == 2 && ThrowableBusy();
@@ -2882,7 +2952,8 @@ void DriverFrame(void* self)
     // A lid item in the RIGHT hand (the swing's hand) - Jay 2026-11-20: "a swing can't fire in the hand it's being held till it's
     // either dropped or put away" (HP1: two swings fired carrying an item to the shoulder). Same latch as the grabs: a swing that
     // overlapped the carry stays off to its END, after the stow too (trace 20261120_1815). COST: one bool test + one volatile load.
-    const bool carrying = LidHandCarrying(0);
+    // trace 20261221_1150: the OWNER hand's carry (lidhand's numbering: 0 right, 1 left - as meleethrow.cpp uses it).
+    const bool carrying = LidHandCarrying(g_swingLeft ? 1 : 0);
     {
         static bool s_carrySaid = false;   // one line per swing refused while the item is in the hand
         static long s_nCarry = 0;
@@ -2890,8 +2961,9 @@ void DriverFrame(void* self)
             s_carrySaid = true;
             ++s_nCarry;
             // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=no
-            LOG("swing: [SWING] SUPPRESSED #%ld - the right hand carries a lid item (LidHandCarrying): %s - the hit (B1) is not "
-                "called until it is stowed or put back", s_nCarry, st.fired ? "this FIRE" : "the swing already in progress");
+            LOG("swing: [SWING] SUPPRESSED #%ld - the %s hand carries a lid item (LidHandCarrying): %s - the hit (B1) is not "
+                "called until it is stowed or put back", s_nCarry, g_swingLeft ? "left" : "right",
+                st.fired ? "this FIRE" : "the swing already in progress");
         }
         if (st.ended || st.fired) {
             if (!(carrying && st.fired)) { s_carrySaid = false; }   // re-arm per swing
@@ -2915,7 +2987,8 @@ void DriverFrame(void* self)
             if (!(climbing && st.fired)) { s_climbSaid = false; }   // re-arm per swing
         }
     }
-    const bool grabbing = BodyGrabHandActive(1) || BreakoutMeleeGateClosed() || carrying || climbing;
+    // trace 20261221_1150: the OWNER hand's body grab (bodygrab's numbering: 1 right, 0 left - as meleethrow.cpp uses it).
+    const bool grabbing = BodyGrabHandActive(g_swingLeft ? 0 : 1) || BreakoutMeleeGateClosed() || carrying || climbing;
     // A swing under way while either grab was on keeps its hit off to its END (swing_logic.h HoldLatch; Jay 2026-10-27: a thrown
     // body dismembered on release, "gate the grab too") - the throw / shove still moving after the release is not a new swing.
     // COST: a few compares.
@@ -3080,13 +3153,15 @@ void DriverFrame(void* self)
 // reason as ResetSwingState (no Step temporary in SwingUpdateThunk's __try body).
 void AbandonCandidate()
 {
-    const swing::Step ab = g_det.Abandon(NowMs());
+    const swing::Step ab = OwnerDet().Abandon(NowMs());   // the owner's (trace 20261221_1150)
     if (ab.dropped) { LogDrop(ab); }
 }
 
 void ResetSwingState()
 {
     g_det = swing::Detector{};
+    g_detL = swing::Detector{};   // trace 20261221_1150: both detectors, back to the weapon hand
+    g_swingLeft = false;
     g_swingReady = false;
     g_lastPOk = false;       // redo 3: the fresh detector has no prevP_ either
     g_candStartOk = false;
@@ -3159,7 +3234,7 @@ void B1Frame(void* self, const swing::Step& st, int state)
     ++g_b1Calls;
     ++g_swB1Calls;
     if (*B(self, 772)) {                                     // one wall strike ends this swing (F1 clears the game's flag)
-        g_det.Block();
+        OwnerDet().Block();   // the swing's owner (trace 20261221_1150)
         g_swBlocked = 1;
     }
 }
@@ -3198,13 +3273,13 @@ void GatedFrame(void* self)
     if (g_primarySelf == nullptr || (self != g_primarySelf && PrimaryQuiet(nowTick, g_primaryLastTick))) {
         void* prev = g_primarySelf;
         g_primarySelf = self;
-        if (g_det.state() == swing::State::Active) {
+        if (OwnerDet().state() == swing::State::Active) {   // the swing's owner (trace 20261221_1150)
             ++g_ends;
             // m5: the swing is dropped by the reset below - say so, or its FIRE has no END.
             // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=yes
             LOG("swing: [SWING] END #%ld reason=relatch (primary WeaponMeleeController changed) | mode %d",
                 g_totFires, MeleeSwingMode);
-        } else if (g_det.state() == swing::State::Candidate) {
+        } else if (OwnerDet().state() == swing::State::Candidate) {
             // A pending candidate is dropped by the reset below - nothing fired, so no END line; the drop line
             // instead (reason relatch). Relatch only - NowMs is one QPC read.
             AbandonCandidate();

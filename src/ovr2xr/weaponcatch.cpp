@@ -1,11 +1,13 @@
 // weaponcatch.cpp - the hand-off of a grip-thrown melee weapon from the flight detour (physics thread) to the catch (lidhand.cpp, game
 // thread). Plan docs/superpowers/plans/2026-12-11-weapon-throw-catch.md Task 7, trace docs/traces/20261211_1500_weapon_catch.md.
 // The hand-off reads / writes no game memory; the catch's lines are lidhand.cpp's [GRIPTHROW] lines. The one exception is the F1c
-// PROBE below (trace docs/traces/20261211_1420_throw_catch_build1.md): a detour on the contact landing, log-only, reading the item's two
-// fields the original tests first and, for a landing of THE tracked item, the contact object's RTTI class.
+// PROBE below (trace docs/traces/20261211_1420_throw_catch_build1.md): a detour on the contact landing, reading the item's two fields the
+// original tests first - and, since trace docs/traces/20261221_1000_landing_take.md, NOT log-only: after a landing of a weapon the local
+// player threw it clears the game's 3 s take refusal (+1440), so the hand can take the weapon as soon as it lands.
 #include "weaponcatch.h"
 
 #include "boneblend.h"   // InstallSingleGameDetour
+#include "lidhand.h"     // LidByHand - the landing take rides lid_by_hand (trace 20261221_1000)
 
 #include <windows.h>
 #include <intrin.h>      // _ReturnAddress
@@ -45,6 +47,9 @@ using LandFn = void(__fastcall*)(void* item, void* contact);
 
 LandFn        g_origLand = nullptr;
 uintptr_t     g_gd = 0;
+// The loaded build's rvas (buildrva table, trace 20261221_1000: Steam = the constants above; EGL = +6E49D0 / +6E4AC0 / +6E50B0, every
+// DroppedItem function this file relies on pairs with an identical masked fingerprint). Set once at the install, before the detour is live.
+uintptr_t     g_landRvaNow = kLandRva, g_rayRvaNow = kRaytraceRva, g_contactRvaNow = kContactRva;
 volatile LONG g_landLive = 0, g_landFirst = 0;
 bool          g_landRefused = false;   // game thread only
 int           g_landTries = 0;
@@ -53,8 +58,8 @@ ULONGLONG     g_landLastTry = 0;
 const char* CallerName(uintptr_t ret)
 {
     const uintptr_t r = ret >= g_gd ? ret - g_gd : 0;
-    if (r >= kRaytraceRva && r < kRaytraceRva + kRaytraceSize) { return "the raytrace lander +6E4B50"; }
-    if (r >= kContactRva && r < kContactRva + kContactSize) { return "the physics CONTACT callback +6E5140"; }
+    if (r >= g_rayRvaNow && r < g_rayRvaNow + kRaytraceSize) { return "the raytrace lander (Steam +6E4B50)"; }
+    if (r >= g_contactRvaNow && r < g_contactRvaNow + kContactSize) { return "the physics CONTACT callback (Steam +6E5140)"; }
     return "*** another caller ***";
 }
 
@@ -71,18 +76,88 @@ int LandsNow(void* item)
 
 // (ContactClass - the contact object's RTTI class for the LANDED ON line - cut with that line for 1.2, trace 20261213_2130)
 
-// Every call of +6E4A60 passes here once live. COST per call: two guarded loads (the first call's line only, 1.2).
+// ---- THE THROWN WEAPON's LANDING TAKE (trace docs/traces/20261221_1000_landing_take.md; Jay 2026-12-21: dropped weapons "have a
+// noticable delay" -> "Landing & Grab" -> "Weapons thrown only"). The landing writes +1440 = 3.0f; CanExecute +6E2430:15 refuses while
+// +1440 > 0, and the gather lists only what CanExecute passes (D-376 (c)) - so lidhand's hand had nothing to take for 3 s after a landing
+// (ENGINE_ARCHITECTURE R15). +1556 = the game's own "the LOCAL PLAYER threw it" (DropByActor +6E2860:85 sets it only for the game's local
+// player). -1.0f = the reset's own idle value (+6E1360:75).
+constexpr size_t kLandTimerOff = 1440, kLocalThrowOff = 1556, kDropInfoOff = 1128, kDropTypeVfunc = 448;
+constexpr float  kLandTimerSet = 3.0f, kLandTimerIdle = -1.0f;
+
+// A weapon by its ItemType (ghidra-project/ida/rs8_gamedll_out.txt:136-163): 12 Knife, 13 Stick, 15-17 two-handed (INV-644), or the
+// game's firearm mask (18-24, 32, 34, 37). Not 36 Arrow, 38 Bolt or any throwable - they keep the game's timer (Jay: "Weapons thrown only").
+bool IsThrownWeaponType(int t) { return t == 12 || t == 13 || (t >= 15 && t <= 17) || wield::IsFirearm(t); }
+
+// Called only when this landing call landed the item, after the original. 1 = +1440 cleared; 0 = left alone (*why says which test);
+// -1 = a fault. *mine = +1556 (-1 unread), *type = the ItemType (-1 unread), *before = +1440 as read (-99 unread).
+int ClearLandTimer(void* item, int* mine, int* type, float* before, const char** why)
+{
+    *mine = -1; *type = -1; *before = -99.0f; *why = "a fault";
+    __try {
+        char* const p = static_cast<char*>(item);
+        *mine = *reinterpret_cast<const volatile unsigned char*>(p + kLocalThrowOff);
+        *before = *reinterpret_cast<const volatile float*>(p + kLandTimerOff);
+        if (!*mine) { *why = "not thrown by the local player (+1556 clear)"; return 0; }
+        if (*before != kLandTimerSet) { *why = "+1440 is not the landing's 3.0 (the hit wrote it) - left alone"; return 0; }
+        const uintptr_t info = reinterpret_cast<uintptr_t>(p) + kDropInfoOff;
+        const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(info);
+        using TypeFn = int(__fastcall*)(uintptr_t);
+        *type = (*reinterpret_cast<const TypeFn*>(vt + kDropTypeVfunc))(info);   // the call +6E6D70 :95 makes
+        if (!IsThrownWeaponType(*type)) { *why = "not a weapon type (arrows / bolts / throwables keep the game's timer)"; return 0; }
+        *reinterpret_cast<volatile float*>(p + kLandTimerOff) = kLandTimerIdle;
+        *why = "cleared";
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+volatile LONG g_ltFirst = 0, g_ltSaidOther = 0, g_ltSaidHit = 0, g_ltSaidFault = 0;
+
+// Every call of +6E4A60 passes here once live. COST per call: two guarded loads (the first call's line only, 1.2); a call that lands an
+// item adds one bool test, and with lid_by_hand on two guarded loads, for a local-player item still at 3.0 one ItemType vcall + a store.
 void __fastcall LandHook(void* item, void* contact)
 {
     const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const int lands = LandsNow(item);
     if (InterlockedExchange(&g_landFirst, 1) == 0) {
-        // [PROBE: GRIPTHROW] gate=weapon_throw_grip  site=FLAT  log-only=yes
+        // the install's gate is lid_by_hand since trace 20261221_1000 (was weapon_throw_grip)
+        // [PROBE: GRIPTHROW] gate=lid_by_hand  site=FLAT  log-only=yes
         LOG("weaponcatch: [GRIPTHROW] LANDING PROBE first call (logged unconditionally) - item %p from %s (ret gamedll+0x%zX) | this "
             "call lands it: %d (1 yes / 0 no / -1 fault)", item, CallerName(ret), static_cast<size_t>(ret >= g_gd ? ret - g_gd : 0), lands);
     }
     // (the tracked weapon's LANDED ON line and its tally cut for 1.2, trace 20261213_2130)
     g_origLand(item, contact);
+    // [LOADBEARING: thrown weapon landing take] (lid_by_hand) without it a weapon the player threw cannot be taken by hand (or by X) for
+    //      3 s after it lands - CanExecute +6E2430:15 refuses while +1440 > 0 and the gather lists only what passes (trace 20261221_1000).
+    if (lands != 1 || !LidByHand) { return; }
+    int mine = -1, type = -1;
+    float before = -99.0f;
+    const char* why = "";
+    const int rc = ClearLandTimer(item, &mine, &type, &before, &why);
+    if (InterlockedExchange(&g_ltFirst, 1) == 0) {
+        // [PROBE: LIDHAND] gate=lid_by_hand  site=FLAT  log-only=no
+        LOG("weaponcatch: [LIDHAND] LANDING TAKE first landing seen (logged unconditionally) - item %p | thrown by the local player %d | "
+            "+1440 read %.2f | ItemType %d (-1 = not read) | %s | thread %lu", item, mine, before, type, rc < 0 ? "*** FAULT ***" : why,
+            GetCurrentThreadId());
+    }
+    if (rc == 1) {
+        // cleared: its per-landing LANDING TAKE #n line was cut for 1.2.5 (trace 20261221_1640). This branch stays so a clear never reaches
+        // the NOT APPLIED branch below.
+    } else if (rc < 0) {
+        if (InterlockedIncrement(&g_ltSaidFault) <= 4) {
+            // [PROBE: LIDHAND] gate=lid_by_hand  site=FLAT  log-only=no
+            LOG("weaponcatch: [LIDHAND] LANDING TAKE *** FAULT *** reading item %p (+1556 %d, +1440 %.2f, ItemType %d) - nothing written",
+                item, mine, before, type);
+        }
+    } else if (mine > 0) {
+        // a local-player item left alone: once per reason (another actor's landing says nothing)
+        volatile LONG* const said = (before != kLandTimerSet) ? &g_ltSaidHit : &g_ltSaidOther;
+        if (InterlockedExchange(said, 1) == 0) {
+            // [PROBE: LIDHAND] gate=lid_by_hand  site=FLAT  log-only=no
+            LOG("weaponcatch: [LIDHAND] LANDING TAKE NOT APPLIED (first for this reason) - item %p ItemType %d +1440 %.2f: %s", item, type,
+                before, why);
+        }
+    }
 }
 
 }  // namespace
@@ -96,27 +171,34 @@ void WeaponCatchLandProbeTick()
     const HMODULE gd = GetModuleHandleA("gamedll_x64_rwdi.dll");
     if (!gd) { return; }   // lidhand's tick runs only with the gamedll mapped (its Ready() resolves from it)
     const buildrva::Build b = buildrva::ModuleBuild(buildrva::kGamedll);
-    if (b != buildrva::kSteam) {
+    if (b != buildrva::kSteam && b != buildrva::kEgl) {
         g_landRefused = true;
-        // [PROBE: GRIPTHROW] gate=weapon_throw_grip  site=FLAT  log-only=yes
-        LOG("weaponcatch: [GRIPTHROW] LANDING PROBE NOT LIVE - the gamedll is the %s build (the probe's address is Steam's only): what "
-            "a missed weapon landed on is not logged", buildrva::BuildName(b));
+        // [PROBE: GRIPTHROW] gate=lid_by_hand  site=FLAT  log-only=yes
+        LOG("weaponcatch: [GRIPTHROW] LANDING PROBE NOT LIVE - the gamedll is the %s build (addresses known for STEAM and EGL only): "
+            "what a missed weapon landed on is not logged, and a thrown weapon keeps the game's 3 s take refusal after it lands (no "
+            "landing take)", buildrva::BuildName(b));
         return;
     }
     g_gd = reinterpret_cast<uintptr_t>(gd);
+    // the loaded build's addresses (trace 20261221_1000, Jay: "BOTH VERSIONS ARE THE SAME") - Steam keeps its constants, EGL its table rows
+    g_landRvaNow = buildrva::Gd(kLandRva);
+    g_rayRvaNow = buildrva::Gd(kRaytraceRva);
+    g_contactRvaNow = buildrva::Gd(kContactRva);
     ++g_landTries;
     int attempts = 0;
-    const bool ok = InstallSingleGameDetour(g_gd + kLandRva, kLandBytes, sizeof(kLandBytes), reinterpret_cast<void*>(&LandHook),
+    const bool ok = InstallSingleGameDetour(g_gd + g_landRvaNow, kLandBytes, sizeof(kLandBytes), reinterpret_cast<void*>(&LandHook),
                                             reinterpret_cast<void**>(&g_origLand), "weapon catch landing probe", &attempts);
     if (ok) {
         InterlockedExchange(&g_landLive, 1);
-        // [PROBE: GRIPTHROW] gate=weapon_throw_grip  site=FLAT  log-only=yes
-        LOG("weaponcatch: [GRIPTHROW] LANDING PROBE LIVE (logged unconditionally) - +6E4A60 detoured (%zu bytes, %d commit attempt(s), "
-            "try %d): a landing of the tracked weapon names the object it landed on", sizeof(kLandBytes), attempts, g_landTries);
+        // [PROBE: GRIPTHROW] gate=lid_by_hand  site=FLAT  log-only=yes
+        LOG("weaponcatch: [GRIPTHROW] LANDING PROBE LIVE (logged unconditionally) - %s gamedll, the landing +%zX detoured (Steam +6E4A60; "
+            "%zu bytes, %d commit attempt(s), try %d) | callers +%zX / +%zX: the thrown weapon's landing take is on",
+            buildrva::BuildName(b), static_cast<size_t>(g_landRvaNow), sizeof(kLandBytes), attempts, g_landTries,
+            static_cast<size_t>(g_rayRvaNow), static_cast<size_t>(g_contactRvaNow));
         return;
     }
     if (attempts == 0 || g_landTries >= kLandMaxTries) { g_landRefused = true; }
-    // [PROBE: GRIPTHROW] gate=weapon_throw_grip  site=FLAT  log-only=yes
+    // [PROBE: GRIPTHROW] gate=lid_by_hand  site=FLAT  log-only=yes
     LOG("weaponcatch: [GRIPTHROW] LANDING PROBE NOT LIVE (try %d of %d, %d commit attempt(s)) - %s", g_landTries, kLandMaxTries, attempts,
         attempts == 0 ? "InstallDetour refused (a prologue mismatch is logged just above by boneblend if that was the cause) - REFUSED "
                         "for the session"

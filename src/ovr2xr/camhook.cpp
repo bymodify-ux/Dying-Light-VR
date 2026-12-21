@@ -115,11 +115,6 @@ char g_reject[128] = "";
 }  // namespace
 
 bool CamHookWriteView = false;
-// [DEP: comfort_cutscene_pitch] required-for=INV-620 (c) ADDENDUM 2 - in a cutscene every levelled camera keeps the cutscene camera's own
-//      pitch under the head's (the bunk shot looks up at the bunk). Menu "Flatscreen Cutscene Animations" (VR Comfort; Jay 2026-10-25:
-//      "We'll do it as 1, with a toggle in VR Comfort for it"). (CutscenePitch) tree=LOADBEARING when on. LIVE (read per copy).
-//      DEFAULT ON: Jay's option 1 after the run ("That worked") - OFF = the level-pitch cutscene of the earlier build (head pitch only).
-bool CutscenePitch = true;
 bool CamHookKeepHead = true;
 int CamHookHeadPitchAxis = 0;
 int CamHookHeadRollAxis = 2;
@@ -500,7 +495,7 @@ static bool CinRootYaw(float* yawRad, XrQuaternionf* sy)
 // yaw from a proper split (cinyaw::SplitYawPitchRoll, exact near +-90 deg where YawOnly is not). Roll is NOT kept (horizon level).
 float         g_cinAnimPitch = 0.0f;      // radians, about CamHookHeadPitchAxis
 volatile LONG g_cinAnimPitchOk = 0;       // 1 once a root copy latched it this cutscene
-volatile LONG g_cinPitchCopies = 0, g_cinSplitRefused = 0;
+volatile LONG g_cinSplitRefused = 0;   // (g_cinPitchCopies retired 2026-12-21 with comfort_cutscene_pitch - the pitch is latched, not applied)
 inline bool CinPitchOn() { return g_cinActive != 0 && TurnRootIsCutscene(TurnRoot()); }
 // The arriving camera's yaw and pitch in camhook's own axes (up, CamHookHeadPitchAxis, CamHookHeadRollAxis). False = the axes are not
 // distinct (a settings mistake) - counted, and the copy keeps YawOnly. COST: one 3x3 build, one asin, two atan2.
@@ -9124,6 +9119,81 @@ void Stage4Pose(uintptr_t obj)
     InterlockedExchange(&g_s4HaveWritten, 1);
 }
 
+// ---- THE DIRECT CAPTURE (trace 20261220_1835) ----
+// itempos::HookCorrectItem is a live detour on the very function the watch below samples, so it can hand the body over on its first
+// update instead of the watch catching it in 1.5 s out of every 5.5 s. Written by BoneProbeOfferVis, read by the probe thread.
+volatile LONG64 g_offerVis     = 0;   // the local player's current vis, 0 = none offered since the last drop
+volatile LONG64 g_offerSinceMs = 0;   // this vis has been updating without a break since then
+volatile LONG64 g_offerMs      = 0;   // its latest update
+volatile LONG   g_everCaptured = 0;   // 1 after the first capture of the launch
+constexpr LONG64 kOfferFreshMs = 500; // no update for this long = not being updated (dead, a cutscene, a load)
+
+bool CaptureWanted()
+{
+    return DiagBoneDump || DiagRigStage1 || DiagRigStage2 || DiagRigStage3 || DiagRigStage4;
+}
+
+// Probe thread only. Takes the offered body once it has been updating for the settle time. The settle after a drop (death, outfit)
+// is the shortest re-capture the watch ever made (its own 1.5 s window); a first capture could always come any time after the first
+// update. Refuses by name, at most one line per 5 s and one full check per second.
+bool TakeOffer()
+{
+    if (g_done || !RigPlayerLiveGuard || !CaptureWanted()) { return false; }
+    const uintptr_t vis = static_cast<uintptr_t>(g_offerVis);
+    if (!vis) { return false; }
+    const LONG64 now    = static_cast<LONG64>(GetTickCount64());
+    const LONG64 settle = g_everCaptured ? 1500 : 500;
+    if (now - g_offerMs > kOfferFreshMs || now - g_offerSinceMs < settle) { return false; }
+    static LONG64 s_nextTryMs = 0;
+    static LONG64 s_nextSayMs = 0;
+    if (now < s_nextTryMs) { return false; }
+    s_nextTryMs = now + 1000;
+
+    const char* refuse = nullptr;
+    int why = -1;
+    const uintptr_t player = RigGamePlayerObject(&why);
+    unsigned int count = 0;
+    char first[96] = {};
+    char cls[128]  = {};
+    if (why != 0 || !player) { refuse = "the game's player object does not read"; }
+    else if (ProbeReadPtr(vis + 0x50) != player || ProbeReadPtr(player + 0x338) != vis) {
+        refuse = "it is no longer the player's current body";
+    }
+    else if (!dlvr::RttiClassNameOf(vis, cls, sizeof(cls)) || !strstr(cls, "PlayerFppVis")) {
+        refuse = "its class is not PlayerFppVis";
+    }
+    else if (!ValidateSkeleton(reinterpret_cast<void*>(player), count, first, sizeof(first))) {
+        refuse = "the player's skeleton does not validate yet";
+    }
+    else if (!DumpSkeleton(reinterpret_cast<void*>(player), "the game's player, taken from its own update")) {
+        refuse = "the player's skeleton could not be read";
+    }
+    if (refuse) {
+        if (now >= s_nextSayMs) {
+            s_nextSayMs = now + 5000;
+            // [PROBE: BONEPROBE] gate=rig_player_live_guard  site=FLAT  log-only=no
+            LOG("boneprobe: DIRECT capture REFUSED - %s (entity %p class %s, the game's player %p chain %d, elements %u). "
+                "Trying again every second; the breakpoint window runs as well.",
+                refuse, reinterpret_cast<void*>(vis), cls[0] ? cls : "<unresolved>", reinterpret_cast<void*>(player), why, count);
+        }
+        return false;
+    }
+    g_model  = reinterpret_cast<void*>(player);
+    g_entity = vis;
+    InterlockedExchange(&g_done, 1);
+    // [PROBE: BONEPROBE] gate=rig_player_live_guard  site=FLAT  log-only=no
+    LOG("boneprobe: DIRECT capture TAKEN - entity %p class %s, the game's player %p, %u elements, %lld ms after this body's first "
+        "update (settle %lld ms)", reinterpret_cast<void*>(vis), cls, reinterpret_cast<void*>(player), count,
+        static_cast<long long>(now - g_offerSinceMs), static_cast<long long>(settle));
+    return true;
+}
+
+// The probe thread's sleep: ends early once the body is taken.
+void Wait(DWORD ms)
+{
+    for (DWORD t = 0; t < ms && !g_done && !TakeOffer(); t += 50) { Sleep(50); }
+}
+
 DWORD WINAPI Thread(LPVOID)
 {
     // Clears g_threadAlive on every exit path, including the three early
@@ -9216,11 +9286,12 @@ DWORD WINAPI Thread(LPVOID)
                              "by name if that holds it (see watchwrites: REFUSING)."
                            : "Is another diag_* exec watch enabled? Only one may "
                              "hold client 0.");
-            Sleep(4000);
+            Wait(4000);
             continue;
         }
-        Sleep(1500);
+        Wait(1500);
         if (useClient2) { dlvr::WatchExec2Stop(); } else { dlvr::WatchExecStop(); }
+        if (g_done) { break; }   // the direct capture took the body during the window
 
         dlvr::ExecHit hits[32] = {};
         const int n = useClient2 ? dlvr::WatchExec2Get(hits, 32)
@@ -9228,9 +9299,9 @@ DWORD WINAPI Thread(LPVOID)
         LOG("boneprobe: attempt %d/%d - CorrectItemPosition hits: %d distinct (entity,hand) pair(s)",
             attempt, maxAttempts, n);
         if (n == 0) {
-            LOG("boneprobe:   no hits - is a weapon actually equipped? CorrectItemPosition "
-                "only runs for a held item.");
-            Sleep(4000);
+            // INV-409: the call runs for both hands on every update of the player's body, item or not.
+            LOG("boneprobe:   no hits - the player's body is not being updated (a load, a cutscene, dead, or no level).");
+            Wait(4000);
             continue;
         }
 
@@ -9342,17 +9413,28 @@ DWORD WINAPI Thread(LPVOID)
                     "NO capture this attempt, retrying",
                     attempt, maxAttempts, skippedRemote);
             }
-            Sleep(4000);
+            Wait(4000);
+        }
+    }
+
+    // The breakpoint windows are used up (a long wait at the main menu, a long load): keep waiting for the body itself. No breakpoint.
+    if (!g_done && RigPlayerLiveGuard) {
+        // [PROBE: BONEPROBE] gate=rig_player_live_guard  site=FLAT  log-only=no
+        LOG("boneprobe: %d breakpoint windows used without a capture - no more are armed; waiting for the player's own update "
+            "for as long as it takes (a body offered so far: %s).", maxAttempts, g_offerMs ? "yes" : "NO");
+        while (!g_done && RigPlayerLiveGuard) {
+            if (CaptureWanted()) { Wait(1000); } else { Sleep(1000); }
         }
     }
 
     if (g_done) {
+        InterlockedExchange(&g_everCaptured, 1);
         LOG("boneprobe: DONE - skeleton dumped, probe disarmed. Set diag_bone_dump=0.");
     } else {
         LOG("boneprobe: gave up after %d attempts (~%d s from process start) without a "
             "usable skeleton. >>> THIS IS A WINDOW THAT CLOSED, NOT A VERDICT ON THE "
-            "RIG. <<< The probe needs a HELD ITEM - CorrectItemPosition only runs for "
-            "one - and the window is measured from PROCESS START, not from gameplay. "
+            "RIG. <<< The probe needs the player's body to be UPDATING (a level, alive, no "
+            "cutscene) and the window is measured from PROCESS START, not from gameplay. "
             "If the level load outlasts it, nothing downstream can ever arm: no model, "
             "no [SHOULDER] latch, no rig. Raise bone_dump_attempts.",
             maxAttempts, maxAttempts * 6);
@@ -11826,14 +11908,13 @@ void CamHookCutsceneTick()
         const LONG noTag = InterlockedExchange(&g_cinDeclNoTag, 0);
         const LONG noYaw = InterlockedExchange(&g_cinDeclNoYaw, 0);
         const LONG rel = InterlockedExchange(&g_cinRelFix, 0);
-        const LONG pc = InterlockedExchange(&g_cinPitchCopies, 0);
         const LONG sr = InterlockedExchange(&g_cinSplitRefused, 0);
         // [PROBE: CINYAW] gate=none (always on)  site=HEADSET  log-only=yes
         LOG("camhook: [CINYAW] 1 s #%ld | root %p | root copies given the head turn %ld (last %+.2f deg) | submits declared with the head "
             "yaw %ld, no tagged capture %ld, tagged capture without the turn %ld | mapping fixed on the root anchor %ld | no root %ld | "
-            "cutscene pitch %+.2f deg (%s) kept on %ld copies, split refused (axes) %ld",
+            "cutscene pitch %+.2f deg (%s; not applied - comfort_cutscene_pitch retired), split refused (axes) %ld",
             s_secs, reinterpret_cast<void*>(root), adds, g_cinAddedDeg, ok, noTag, noYaw, rel, s_noRoot,
-            g_cinAnimPitch * 57.2957795f, g_cinAnimPitchOk ? "latched" : "NOT latched", pc, sr);
+            g_cinAnimPitch * 57.2957795f, g_cinAnimPitchOk ? "latched" : "NOT latched", sr);
         s_noRoot = 0;
     }
 }
@@ -12040,6 +12121,28 @@ void BoneProbeDropModel()
 {
     boneprobe::g_model  = nullptr;
     boneprobe::g_entity = 0;
+    boneprobe::g_offerVis = 0;   // a new vis at a reused address starts its settle again
+}
+
+// [LOADBEARING: rig_player_live_guard] the direct capture's source (camhook.h). Player-update threads, only while nothing is captured.
+// Identity is the game's own: the local player's object and ITS current vis (+0x338, INV-408) - a co-op partner's body fails both.
+// Store order: first-seen, then the vis, then last-seen, so a reader never pairs a new vis with an older first-seen.
+void BoneProbeOfferVis(uintptr_t vis)
+{
+    if (!vis || !RigPlayerLiveGuard) { return; }
+    int why = -1;
+    const uintptr_t player = RigGamePlayerObject(&why);
+    if (why != 0 || !player || boneprobe::ProbeReadPtr(vis + 0x50) != player ||
+        boneprobe::ProbeReadPtr(player + 0x338) != vis) {
+        return;
+    }
+    const LONG64 now = static_cast<LONG64>(GetTickCount64());
+    const LONG64 v   = static_cast<LONG64>(vis);
+    if (boneprobe::g_offerVis != v || now - boneprobe::g_offerMs > boneprobe::kOfferFreshMs) {
+        InterlockedExchange64(&boneprobe::g_offerSinceMs, now);
+        InterlockedExchange64(&boneprobe::g_offerVis, v);
+    }
+    InterlockedExchange64(&boneprobe::g_offerMs, now);
 }
 
 // ---- Texture-streaming budget (2026-09-05; rewritten 2026-10-16 for F1, INV-580) ----
@@ -13824,15 +13927,9 @@ void LevelCamera(uintptr_t obj)
                     want[0] = withYaw[0]; want[1] = withYaw[1]; want[2] = withYaw[2]; want[3] = withYaw[3];
                 }
             }
-            // ADDENDUM 2: the cutscene camera's own pitch (latched at the root), after the yaw (and the root's head turn) and before
-            // the head's pitch / roll - so downstream copies get the same pitch REPLACED, never the head's pitch stacked on it.
-            if (cinPitch && g_cinAnimPitchOk && CutscenePitch) {   // comfort_cutscene_pitch: OFF = level (head pitch only)
-                float pa[4], t2[4];
-                AxisQuat(CamHookHeadPitchAxis, g_cinAnimPitch, pa);
-                QuatMul(want, pa, t2);
-                want[0] = t2[0]; want[1] = t2[1]; want[2] = t2[2]; want[3] = t2[3];
-                InterlockedIncrement(&g_cinPitchCopies);
-            }
+            // ADDENDUM 2's cutscene camera PITCH was applied here under comfort_cutscene_pitch - RETIRED 2026-12-21 (Jay: replaced by
+            // cutscene_screen; trace docs/traces/20261221_1521_cutscene_screen.md). Cutscenes in VR are level (head pitch only), which is
+            // exactly what the toggle's OFF gave. The split (cinPitch above) still supplies the cutscene's YAW.
             QuatMul(want, rp, tmp);
             QuatMul(tmp, rr, out);
             want[0] = out[0]; want[1] = out[1];

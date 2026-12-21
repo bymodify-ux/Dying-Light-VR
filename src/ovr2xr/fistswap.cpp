@@ -16,6 +16,7 @@
 #include "climbing.h"    // ClimbNativeBuildSupported - climbing's SHA-256 + export guard (independent of climbing_enable)
 #include "coopnet.h"     // CoopNetPeers
 #include "roomscale.h"   // RoomscaleResolvePlayerWalk, RoomscaleOnFoot
+#include "../common/buildrva.h"   // the three game calls' EGL rvas on the Epic build (trace 20261221_1053)
 #include "../common/log.h"
 
 #include <windows.h>
@@ -35,7 +36,8 @@ constexpr uintptr_t kSelectedOff    = 5808;       // the hand-0 selected referen
 constexpr int       kFistsType      = 10;         // item+88 vfunc +448 (INV-563's control "Fists 10")
 constexpr ULONGLONG kRequestMaxAgeMs = 1500;
 constexpr long      kMaxLines = 300;              // INV-9 cap; one line per human action
-// +BB2090's first 14 bytes in Jay's installed gamedll (read 2026-12-02): a patched or different entry refuses the call.
+// +BB2090's first 14 bytes in Jay's installed gamedll (read 2026-12-02): a patched or different entry refuses the call. The three entries
+// are equal on the Epic gamedll at their EGL rvas (+BB1530 / +BB6E90 / +B9DFB0, read 2026-12-21; trace 20261221_1053).
 constexpr unsigned char kSetSelectedEntry[14] = { 0x48, 0x89, 0x5C, 0x24, 0x20, 0x56, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20 };
 // THE DROP (trace 20261202_1640): the game's _ACTION_DROP_ITEM (id 62) handler, OUR +B980C0 case 62 (ida/stw10_out.txt:482-493), with
 // player = its a1 - 2288: value != 0 && !byte[player+9896]; ctrl = [player+3088] (WeaponMeleeController): !byte[ctrl+788] (Mac
@@ -123,7 +125,7 @@ const char* WhyName(int why)
 {
     switch (why) {
     case 0: return "available";
-    case 1: return "NOT the exact verified Steam build (climbing's SHA / export guard refused) - the badge is not shown";
+    case 1: return "NOT an exact verified Steam or Epic build (climbing's SHA / export guard refused) - the badge is not shown";
     case 2: return "a co-op peer is connected - single player only, the badge is not shown";
     case 3: return "the player's walk controller is not readable";
     case 4: return "not on foot (vehicle / ladder / zipline / swim) - the badge is not shown";
@@ -153,7 +155,7 @@ void Swap(uintptr_t player)
     }
     const HMODULE gd = GetModuleHandleA("gamedll_x64_rwdi.dll");
     if (!gd) { Line("REFUSED: gamedll_x64_rwdi.dll is not loaded"); return; }
-    const uintptr_t fn = reinterpret_cast<uintptr_t>(gd) + kSetSelectedRva;
+    const uintptr_t fn = reinterpret_cast<uintptr_t>(gd) + buildrva::Gd(kSetSelectedRva);
     bool entryOk = false;
     __try { entryOk = std::memcmp(reinterpret_cast<const void*>(fn), kSetSelectedEntry, sizeof(kSetSelectedEntry)) == 0; }
     __except (EXCEPTION_EXECUTE_HANDLER) { entryOk = false; }
@@ -207,7 +209,8 @@ void Drop(uintptr_t player)
     }
     const HMODULE gd = GetModuleHandleA("gamedll_x64_rwdi.dll");
     if (!gd) { Line("DROP REFUSED: gamedll_x64_rwdi.dll is not loaded"); return; }
-    const uintptr_t can = reinterpret_cast<uintptr_t>(gd) + kCanDropRva, pull = reinterpret_cast<uintptr_t>(gd) + kPullOutRva;
+    const uintptr_t can = reinterpret_cast<uintptr_t>(gd) + buildrva::Gd(kCanDropRva);
+    const uintptr_t pull = reinterpret_cast<uintptr_t>(gd) + buildrva::Gd(kPullOutRva);
     if (!EntryOk(can, kCanDropEntry, sizeof(kCanDropEntry)) || !EntryOk(pull, kPullOutEntry, sizeof(kPullOutEntry))) {
         Line("DROP REFUSED: gamedll+%llX (CanDropItem) / +%llX (PullOutWeapon) do not start with their bytes (patched or another build) "
              "- nothing changed", static_cast<unsigned long long>(kCanDropRva), static_cast<unsigned long long>(kPullOutRva));

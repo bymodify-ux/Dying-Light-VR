@@ -3700,6 +3700,53 @@ void PollToggleKey()
     g_f10Down = down;
 }
 
+// NO AA + THE WRIST ROUTER (trace docs/traces/20261218_1255_wrist_no_aa_latch.md; spec 2026-12-18-wrist-hud-no-aa-design.md; Jay "Yes").
+// NO AA forces g_visibleMode / g_vrMode off (MarkersRead), and the tonemap draw was found only by the visible path - so on NO AA the
+// wrist HUD's arm latch (preset A's pieces: "pieces sent 1800, drawn 0" for a whole tester session) and the in-world prompt's exposure
+// never ran. The same shape as trace 20261121_1216 (the composite event): key on "VR + NO AA + the router on", not on g_vrMode. Every
+// DLSS / FSR / TAA / recon branch is unchanged - with them g_visibleMode or g_vrRecon is true. COST: three loads.
+bool NoAaTonemapWanted()
+{
+    return g_aaNone && wristroute::g_on && g_eyeSwapCount > 0;
+}
+
+// The NO AA tonemap draw: the exposure copy and the wrist latch, exactly as the DLSS path does them (the CaptureExposure / wristarm::Latch
+// calls in the visible branch), and NOTHING of the DLSS path (no NGX, no history rails, no lens mask, no AFW depth copy). The eye is the
+// draw's index in the frame (reset at the composite). AFW is out of scope on NO AA (D-183) - if the layer ever stamps an alternating eye
+// here the latch REFUSES rather than label by order; a third draw in a frame is refused the same way (no guess).
+LONG g_noAaLatches = 0, g_noAaRefAfw = 0, g_noAaRefIdx = 0;
+void NoAaTonemapDraw(ID3D11DeviceContext* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView* const* ppSRVs)
+{
+    ReentryGuard guard;
+    if (!guard.engaged) { return; }
+    InterlockedExchange(&g_lastTonemapTick, static_cast<LONG>(GetTickCount()));   // MaybeRelatch's liveness (a level load re-latches)
+    wristroute::CaptureExposure(self, StartSlot, NumViews, ppSRVs);   // the prompt's exposure (t1) - it logs its own first capture / refusal
+    const LONG idx = InterlockedIncrement(&g_tInFrame) - 1;
+    const int afwEye = AfwRenderedEye();
+    if (afwEye >= 0) {
+        if (InterlockedIncrement(&g_noAaRefAfw) == 1) {
+            // [PROBE: WRISTARM] gate=ui_wrist_hud or inworld_prompts (ovr2xr.txt, read at launch) + NO AA, in VR  site=HEADSET  log-only=no
+            LOG("[WRISTARM] NO AA latch REFUSED (first, logged unconditionally): the layer stamps AFW eye %d - on NO AA the eye is the "
+                "draw's ORDER and AFW is out of scope (D-183), so no arm rows are latched while AFW alternates (NoAaTonemapDraw)", afwEye);
+        }
+        return;
+    }
+    if (idx >= kEyes) {
+        if (InterlockedIncrement(&g_noAaRefIdx) == 1) {
+            // [PROBE: WRISTARM] gate=ui_wrist_hud or inworld_prompts (ovr2xr.txt, read at launch) + NO AA, in VR  site=HEADSET  log-only=no
+            LOG("[WRISTARM] NO AA latch REFUSED (first, logged unconditionally): tonemap draw #%ld in one frame (more than %d before a "
+                "composite) - not latched rather than guess its eye (NoAaTonemapDraw)", idx + 1, kEyes);
+        }
+        return;
+    }
+    wristarm::Latch(self, static_cast<int>(idx));
+    if (InterlockedIncrement(&g_noAaLatches) == 1) {
+        // [PROBE: WRISTARM] gate=ui_wrist_hud or inworld_prompts (ovr2xr.txt, read at launch) + NO AA, in VR  site=HEADSET  log-only=no
+        LOG("[WRISTARM] NO AA: FIRST tonemap-draw latch (logged unconditionally) - eye %ld by the draw's order in the frame, the exposure "
+            "copy beside it; the DLSS path is not run (NoAaTonemapDraw)", idx);
+    }
+}
+
 void STDMETHODCALLTYPE HookedPSSetShaderResources(
     ID3D11DeviceContext* self, UINT StartSlot, UINT NumViews,
     ID3D11ShaderResourceView* const* ppSRVs)
@@ -3740,7 +3787,7 @@ void STDMETHODCALLTYPE HookedPSSetShaderResources(
     // ---- MILESTONE C.5 FAST PATH -----------------------------------------
     // Pointer compare only: no COM calls, no desc reads. Runs for the life of
     // the process, so it has to cost almost nothing.
-    if ((g_visibleMode || g_vrRecon) && g_hdrSrv && g_visibleReady >= 0 && !t_inVisiblePath) {
+    if ((g_visibleMode || g_vrRecon || NoAaTonemapWanted()) && g_hdrSrv && g_visibleReady >= 0 && !t_inVisiblePath) {
         int found = -1;
         const UINT n = NumViews > 16 ? 16 : NumViews;
         for (UINT i = 0; i < n; ++i) {
@@ -3789,6 +3836,11 @@ void STDMETHODCALLTYPE HookedPSSetShaderResources(
             InterlockedIncrement(&g_tonemapDraws);
             InterlockedExchange(&g_lastTonemapTick, static_cast<LONG>(GetTickCount()));
             NoteEvent('T');
+            return;
+        }
+        // NO AA (trace 20261218_1255): the exposure + wrist latch only, BEFORE anything of the DLSS path below.
+        if (found >= 0 && !g_visibleMode && !g_vrRecon && NoAaTonemapWanted()) {
+            NoAaTonemapDraw(self, StartSlot, NumViews, ppSRVs);
             return;
         }
         if (found >= 0) {
@@ -3952,7 +4004,10 @@ void STDMETHODCALLTYPE HookedPSSetShaderResources(
         // stale - the one assumption the fast path makes. Fall back to the full
         // inspection every 600 calls and re-latch, rather than silently
         // rendering without DLSS.
-        if (g_visibleMode && g_visibleReady >= 0) {
+        if (!g_visibleMode && !g_vrRecon && !g_hdrSrv && NoAaTonemapWanted()) {
+            // NO AA (trace 20261218_1255): MaybeRelatch cleared the pair after a level load - re-inspect to re-latch it (the lines
+            // below; no evaluation follows - RunMilestoneC is once-only and returns SKIPPED on NO AA).
+        } else if (g_visibleMode && g_visibleReady >= 0) {
             const LONG missed = InterlockedIncrement(&g_missedFrames);
             // Every 600 MISSES was thousands of lines in 100 ms on the first
             // live run - this path is hit ~100k/s while unlatched. Log the
@@ -4213,7 +4268,8 @@ DWORD WINAPI VerdictThread(LPVOID)
 // noted here rather than implemented.
 void MaybeRelatch()
 {
-    if ((!g_vrRecon && !g_vrMode) || !g_hdrSrv) { return; }
+    // NO AA (trace 20261218_1255): the wrist latch / prompt exposure ride the tonemap pair too - re-latch it after a level load.
+    if ((!g_vrRecon && !g_vrMode && !NoAaTonemapWanted()) || !g_hdrSrv) { return; }
     const DWORD now  = GetTickCount();
     const DWORD lastT = static_cast<DWORD>(g_lastTonemapTick);
     if (lastT == 0 || now - lastT < kDetectionGapMs) { return; }
@@ -4406,6 +4462,9 @@ void STDMETHODCALLTYPE HookedRSSetViewports(
 
     // [GPUFRAME]: a composite is a SEGMENT mark (eye split), never the frame boundary - that is the layer's submit.
     if (gpuframe::g_on) { gpuframe::OnComposite(self); }
+
+    // NO AA (trace 20261218_1255): the same frame boundary for NoAaTonemapDraw's eye index - the reset only, none of the DLSS rails.
+    if (!g_vrMode && NoAaTonemapWanted()) { InterlockedExchange(&g_tInFrame, 0); }
 
     // MILESTONE D: the frame boundary. The first composite after at least one
     // tonemap draw closes the frame and resets the history index.
@@ -9021,6 +9080,10 @@ long g_detailLines = 0, g_detailOver = 0;
 constexpr long kDetailMax = 40;
 // DRAW SITES (trace docs/traces/20261112_1900_wrist_drawsite_route.md), log-only counts per 5 s
 long c_siteDraws = 0, c_siteLost = 0;
+// FRAME UPLOADS (trace docs/traces/20261220_2010_text_upload_site.md), counted by ctxsite::SiteMap: the game's per-frame geometry maps
+// (HUD text among them), and those whose Map entry was not our hook - without the site the text positions were then read from an old map
+long c_upCalls = 0, c_upLost = 0;
+void NoteUpload(bool lost) { ++c_upCalls; if (lost) { ++c_upLost; } }
 ULONGLONG g_firstRoutedMs = 0;           // the first eye-0 pass with leaves: BLINK PASS lines start 5 s after it (WS1i spent 40 on the intro)
 // SPAWN HOLD + WIDER MATCH (trace docs/traces/20261112_1945_wrist_spawn_hold_wide_match.md; Jay: "Hold the HUD back", "Wider match
 // near the piece"). Hold: no fresh leaves while the HUD panel is shown (a HUD copy in the last 250 ms) -> the whole pass is held back,
@@ -9096,9 +9159,10 @@ void Window()
             g_detailLines, kDetailMax, g_detailOver);
         // [PROBE: WRISTROUTE] gate=ui_wrist_hud (ovr2xr.txt, read at launch)  site=HEADSET  log-only=yes
         LOG("[WRISTROUTE] 5 s DRAW SITES: HUD-pass draws that came through rd3d11's draw sites %ld, of them with the vtable draw hook NOT "
-            "armed at that moment %ld (routed now - a vtable-only router lost these) | sites %s", c_siteDraws, c_siteLost,
-            afwmask::SitesState());
-        c_siteDraws = c_siteLost = 0;
+            "armed at that moment %ld (routed now - a vtable-only router lost these) | sites %s | FRAME UPLOADS (the text's vertices) "
+            "through the upload site %ld, of them with the vtable Map hook NOT armed %ld (noted by the site)", c_siteDraws, c_siteLost,
+            afwmask::SitesState(), c_upCalls, c_upLost);
+        c_siteDraws = c_siteLost = c_upCalls = c_upLost = 0;
         if (g_promptOn) {
             // [PROBE: WRISTROUTE] gate=inworld_prompts (ovr2xr.txt, read at launch)  site=HEADSET  log-only=yes
             LOG("[WRISTROUTE] 5 s PROMPT (flicker counters, trace 20261123_1700): eye-0 passes with the prompt SHOWN - A not asked to route "
@@ -19024,12 +19088,12 @@ void ModuleOfAddress(const void* p, char* out, size_t cap);   // below, with the
 namespace ctxsite {
 bool  g_wantFromBind = false;
 int   g_tried = 0;
-bool  g_patched[7] = {};
-void* g_seen[4][4] = {};   // the foreign entries already named, per slot (4 at most each); render thread only (INV-152)
-int   g_seenN[4] = {};
-long  g_foreignCalls[4] = {};
-const char* const kSlotName[4] = { "OMSetRenderTargets (slot 33)", "PSSetShaderResources (slot 8)", "RSSetViewports (slot 44)",
-                                   "VSSetConstantBuffers (slot 7)" };
+bool  g_patched[8] = {};
+void* g_seen[5][4] = {};   // the foreign entries already named, per slot (4 at most each); render thread only (INV-152)
+int   g_seenN[5] = {};
+long  g_foreignCalls[5] = {};
+const char* const kSlotName[5] = { "OMSetRenderTargets (slot 33)", "PSSetShaderResources (slot 8)", "RSSetViewports (slot 44)",
+                                   "VSSetConstantBuffers (slot 7)", "Map (slot 14, the frame upload)" };
 
 void NoteForeign(int i, void* cur, void* orig)
 {
@@ -19104,6 +19168,28 @@ void STDMETHODCALLTYPE SiteVSSetConstantBuffers(ID3D11DeviceContext* ctx, UINT s
     t_ctxFwd[3] = nullptr;
 }
 
+// The frame upload's Map (+31947, trace docs/traces/20261220_2010_text_upload_site.md): each dynamic geometry buffer, HUD text included,
+// is mapped here ONCE per frame, before the replay - so before any OMSetRenderTargets, where RearmCbSnapHooks puts our Map entry back. A
+// table restored between two frames left this map unseen: the wrist router read every text position from an old map for the whole session
+// (RUN OF1). Not our hook -> the current entry, then the two listeners HookedMap has. Its view-projection capture is not repeated: a
+// constant buffer is never mapped at this site (the replay's opcode 3 does that). COST: a few calls per frame.
+HRESULT STDMETHODCALLTYPE SiteMap(ID3D11DeviceContext* ctx, ID3D11Resource* res, UINT sub, D3D11_MAP type, UINT flags,
+                                  D3D11_MAPPED_SUBRESOURCE* out)
+{
+    void* cur = (*reinterpret_cast<void* const* const*>(ctx))[kMapSlot];
+    const bool lost = cur != reinterpret_cast<void*>(&HookedMap) && g_origMap;
+    if (wristroute::g_on) { wristroute::NoteUpload(lost); }
+    const HRESULT hr = reinterpret_cast<MapFn>(cur)(ctx, res, sub, type, flags, out);   // ours or not: what the unpatched site calls
+    if (lost) {
+        NoteForeign(4, cur, reinterpret_cast<void*>(g_origMap));
+        if (SUCCEEDED(hr)) {
+            if (uimtx::g_on) { uimtx::NoteMap(ctx, res, sub, type, out); }
+            if (wristroute::g_on) { wristroute::NoteMap(ctx, res, sub, type, out); }
+        }
+    }
+    return hr;
+}
+
 #if defined(DLVR_CTXSITE_FAULT_TEST)
 // PROBE BUILD ONLY (CMake DLVR_CTXSITE_FAULT_TEST, src_beta/build_probe): with dlvr\ctxsite_fault_test.txt present, slots 33 / 8 / 44
 // are written back to the saved originals ONCE, here, before any frame - the tester's state - so the sites' foreign path runs on a
@@ -19150,7 +19236,7 @@ void Install(const char* who)
     if (g_tried) { return; }
     g_tried = 1;
     struct Site { unsigned rva; int len; unsigned char b[9]; const char* name; };
-    static const Site kSite[7] = {
+    static const Site kSite[8] = {
         { 0x30940, 9, { 0x48, 0x8B, 0x01, 0xFF, 0x90, 0x08, 0x01, 0x00, 0x00 }, "+30943 OMSetRenderTargets (replay)" },
         { 0x3943A, 9, { 0x48, 0x8B, 0x01, 0xFF, 0x90, 0x08, 0x01, 0x00, 0x00 }, "+3943D OMSetRenderTargets (unbind)" },
         { 0x3AC74, 9, { 0x48, 0x8B, 0x01, 0xFF, 0x90, 0x08, 0x01, 0x00, 0x00 }, "+3AC77 OMSetRenderTargets (unbind)" },
@@ -19158,17 +19244,18 @@ void Install(const char* who)
         { 0x30B70, 6, { 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x40 },                   "+30B73 PSSetShaderResources (replay)" },
         { 0x3087A, 9, { 0x48, 0x8B, 0x01, 0xFF, 0x90, 0x60, 0x01, 0x00, 0x00 }, "+3087D RSSetViewports (replay)" },
         { 0x30C0B, 6, { 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x38 },                   "+30C0E VSSetConstantBuffers (replay)" },
+        { 0x31944, 6, { 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x70 },                   "+31947 Map (frame upload)" },
     };
-    void* const to[7] = { reinterpret_cast<void*>(&SiteOMSetRenderTargets), reinterpret_cast<void*>(&SiteOMSetRenderTargets),
+    void* const to[8] = { reinterpret_cast<void*>(&SiteOMSetRenderTargets), reinterpret_cast<void*>(&SiteOMSetRenderTargets),
                           reinterpret_cast<void*>(&SiteOMSetRenderTargets), reinterpret_cast<void*>(&SiteOMSetRenderTargets),
                           reinterpret_cast<void*>(&SitePSSetShaderResources), reinterpret_cast<void*>(&SiteRSSetViewports),
-                          reinterpret_cast<void*>(&SiteVSSetConstantBuffers) };
+                          reinterpret_cast<void*>(&SiteVSSetConstantBuffers), reinterpret_cast<void*>(&SiteMap) };
     HMODULE m = GetModuleHandleA("rd3d11_x64_rwdi.dll");
     unsigned char* base = reinterpret_cast<unsigned char*>(m);
     stubpool::Reserve(m, "the setter sites");   // normally already done when rd3d11 was mapped (InstallFromWatchdog)
-    bool bytesOk[7] = {};
+    bool bytesOk[8] = {};
     int n = 0;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         if (base) {
             __try { bytesOk[i] = memcmp(base + kSite[i].rva, kSite[i].b, static_cast<size_t>(kSite[i].len)) == 0; }
             __except (EXCEPTION_EXECUTE_HANDLER) { bytesOk[i] = false; }
@@ -19176,16 +19263,16 @@ void Install(const char* who)
         g_patched[i] = bytesOk[i] && afwmask::PatchCall(base + kSite[i].rva, kSite[i].b, kSite[i].len, to[i]);
         n += g_patched[i] ? 1 : 0;
     }
-    char list[512] = {};
-    for (int i = 0; i < 7; ++i) {
+    char list[640] = {};
+    for (int i = 0; i < 8; ++i) {
         char one[96];
         _snprintf_s(one, sizeof(one), _TRUNCATE, "%s%s %s", i ? " | " : "", kSite[i].name,
                     g_patched[i] ? "PATCHED" : !base ? "NO rd3d11" : !bytesOk[i] ? "bytes NOT AS EXPECTED" : afwmask::g_patchWhy);
         strncat_s(list, sizeof(list), one, _TRUNCATE);
     }
     // [PROBE: CTXSITE] gate=none (once per process, logged unconditionally)  site=FLAT  log-only=no
-    LOG("[CTXSITE] rd3d11 setter call sites %s %d of 7 (logged unconditionally), from %s: rd3d11 %p | %s. A refused site keeps today's "
-        "vtable path. The patches stay until the game closes.", n == 7 ? "PATCHED" : n ? "PARTLY PATCHED" : "REFUSED", n, who,
+    LOG("[CTXSITE] rd3d11 setter call sites %s %d of 8 (logged unconditionally), from %s: rd3d11 %p | %s. A refused site keeps today's "
+        "vtable path. The patches stay until the game closes.", n == 8 ? "PATCHED" : n ? "PARTLY PATCHED" : "REFUSED", n, who,
         static_cast<void*>(m), list);
 #if defined(DLVR_CTXSITE_FAULT_TEST)
     FaultTest();

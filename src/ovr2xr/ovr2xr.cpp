@@ -55,6 +55,7 @@
 #include "grapplerope.h"   // grapple_rope_swing - the setting + the pad chain step (trace 20261202_1330)
 #include "looting.h"    // loot by hand (spec 2026-10-23-loot-by-hand-design): LootPoll / LootPadByte, the loot_* settings
 #include "lidhand.h"    // hand-open lids (spec 2026-11-18-hand-open-lids-design): LidHandPoll, the lid_* settings
+#include "gravglove.h"  // gravity gloves (spec 2026-12-21-gravity-gloves-design): the gravity_gloves setting
 #include "promptquad.h" // the in-world prompt (trace 20261123_1356): the inworld_prompts setting
 #include "throwmarks.h" // the Multithrow marks at depth (trace 20261210_1400; always on, 20261210_1440): ui_throwmark_size
 #include "objmarks.h"   // the quest objective markers at depth (trace 20261210_1600): ui_objmark_always / ui_objmark_size
@@ -1793,6 +1794,12 @@ const Setting kSettings[] = {
            "holsters are mirrored: weapon switch at the left shoulder and item swap at the left hip for the left hand, heal and torch "
            "on the right for the right hand. A two-handed melee weapon, the crossbow and the bow stay in the right hand, and while you "
            "hold one the holsters are as for Right. Right: as before. Changes take effect at once.", kLeftRight),
+    // trace 20261220_2010 (Jay 2026-12-20: "Separate option for it"; GitHub issue 64). controllers.cpp PadSwapPoll.
+    S_BOOL("swap_sticks_buttons", dlvr::SwapSticksButtons, "Swap Sticks & Buttons", "VR Comfort",
+           "For left-handed players. ON: the right stick moves you and its click sprints, the left stick turns you, and A / B trade "
+           "places with X / Y. Grips and triggers stay where they are. Menus keep the normal layout. Works with either Dominant Hand. "
+           "The Controls tab then shows the buttons you press. Buttons you moved there yourself are swapped too. On SteamVR the menu "
+           "shortcut X + Y becomes A + B while playing. Changes take effect at once."),
     S_ENUM("grapple_aim_hand", dlvr::GrappleAimHand, "Grapple aiming hand", "VR Comfort",
            "The hand that aims the grappling hook: its icon and where the hook flies. Left: the left hand always aims it, weapon out "
            "or not. Right: with a gun or bow out, the weapon aims it (grapple_aim_from_gun). Changes take effect at once.", kLeftRight),
@@ -1830,8 +1837,10 @@ const Setting kSettings[] = {
     S_BOOL("physical_crouch_slide", dlvr::PhysicalCrouchSlide, "Physical crouch: slide while sprinting", "VR Comfort",
            "With physical crouch on: crouching for real while you sprint makes your character slide. Off: a real crouch waits "
            "until the sprint ends. Live."),
-    S_BOOL("comfort_cutscene_pitch", CutscenePitch, "Flatscreen Cutscene Animations", "VR Comfort",
-           "Keeps the camera pitch true to the original cutscenes - WARNING MAY CAUSE MOTION SICKNESS"),
+    // Jay 2026-12-21: replaces comfort_cutscene_pitch ("Flatscreen Cutscene Animations", retired - setup kRetiredKeys).
+    S_BOOL("cutscene_screen", dlvr::CutsceneScreen, "Cutscenes on a screen", "VR Comfort",
+           "Cutscenes play on a big flat screen in front of you instead of moving your view. Off: cutscenes play in VR as before. "
+           "Live."),
     S_BOOL("rig_cutscene_standdown", RigCutsceneStanddown, "Cutscene arms from the game", "VR Comfort",
            "In cutscenes and conversations, your arms, hands and fingers play the scene's own animation instead of following your "
            "controllers. Your view still follows your head. Off: you keep hand control in scenes. Live."),
@@ -2263,6 +2272,14 @@ const Setting kSettings[] = {
            "the fuses by hand. Off: X opens and takes these as normal. Takes effect the next time the game starts. HEADSET only."),
     S_FLOAT("lid_open_frac", dlvr::LidOpenFrac, 0.1f, 0.9f, "Lid: open point (fraction)", "Controller Bindings",
             "How far the lid must be swung, as a share of its full opening, before the game opens the container."),
+    // the gravity gloves (trace 20261221_1420, spec 2026-12-21-gravity-gloves-design): group "VR Comfort" = BETA keeps the text. Needs
+    // lid_by_hand (the take is its). Compiled default ON (gravglove.cpp; Jay 2026-12-21 "On", trace 20261221_1600).
+    S_BOOL("gravity_gloves", dlvr::GravityGloves, "Gravity gloves (pull items to your hand)", "VR Comfort",
+           "With an empty hand, point the controller at an item like the menu laser, up to about two and a half metres away - a weapon "
+           "on the floor, an item in an "
+           "open chest - and it lights up (when the item has a highlight) and the controller buzzes. Squeeze the grip, then pull your "
+           "hand toward you and it flies into your hand. Open your hand to cancel. Items only, never props or bodies, and not while an "
+           "enemy is right next to you. Needs \"Open chests and trunks by hand\". HEADSET only."),
     // group "VR Comfort" = BETA keeps the text; the HUD tab draws these three (overlay.cpp TabForSetting / DrawHudTab, trace 20261123_1730)
     S_BOOL("inworld_prompts", dlvr::InworldPrompts, "Prompts in the world", "VR Comfort",
            "trace 20261123_1356. The game's interaction prompt (Open, Take, Search, Use, Talk ...) is also shown as a small panel "
@@ -9697,6 +9714,30 @@ ovr_GetTrackingState(ovrSession session, double absTime, ovrBool latencyMarker)
     // crouch, the regular crouch's body and view. y only, after the neck pivot (the same neck point physcrouch learns from).
     // [LOADBEARING: physical_crouch_enable] the head height the engine is given while crouched
     head.position.y += ::dlvr::PhysCrouchReportLiftY(head.position.y);
+    // THE CUTSCENE SCREEN (cutscene_screen; trace docs/traces/20261221_1521_cutscene_screen.md): while the cutscene is on its
+    // room-fixed flat screen the engine is told a STILL, LEVEL head - this call's head on the hold's first call (AFTER the neck pivot,
+    // the position fold and the crouch lift, so the reported POSITION is still too), its orientation reduced to yaw about OpenXR +Y
+    // (CamYawOnly upAxis 0, as the strip below). Everything after it - the strip, the stripped yaw camhook's cutscene root turn reads,
+    // the pitch / roll camhook puts on the view - sees a head that does not move, so the cutscene's own camera is drawn. The rig,
+    // hands and holsters read the RAW head (GetHeadPose), unchanged. Off / no cutscene: one volatile read.
+    // [LOADBEARING: CUTSCREEN-HOLD] without it the picture on the screen swings with the head.
+    {
+        static bool s_held = false;   // under the frame lock (Guard above), as every other static of this call
+        static XrPosef s_hold{};
+        if (::dlvr::loadscreen::HoldHead() && s->posesValid) {
+            if (!s_held) {
+                s_held = true;
+                s_hold = head;
+                const float hq[4] = { head.orientation.x, head.orientation.y, head.orientation.z, head.orientation.w };
+                float yq[4];
+                CamYawOnly(hq, 0, yq);   // OpenXR is Y-up: yaw about +Y
+                s_hold.orientation = XrQuaternionf{ yq[0], yq[1], yq[2], yq[3] };
+            }
+            head = s_hold;
+        } else {
+            s_held = false;
+        }
+    }
     // C1 (SPEC-HEAD-YAW-DECOUPLE): strip the head's yaw from what the ENGINE is told, so its look -
     // and with it the character's facing, movement and the game's shot direction - turns only by
     // the stick (INV-257/258: the HMD yaw delta and the stick are separate addends). camhook's C2
@@ -13600,6 +13641,14 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     const bool lockpicking = (dlvr::ClimbingEnable || g_vrArmSwingSprint) &&
         SnapLockpickRunning(&lockController, &lockBlocks);
     const bool physicalBlocked = gameMenu || lockpicking || dlvr::OverlayVisible() || dlvr::CalibScreenActive();
+    // Swap Sticks & Buttons (trace 20261220_2010): before the stick and face-button reads below. The normal layout in every menu: in-game,
+    // main (published state 1), a pause dialog, the mod menu, the calibration screen. The sprint click above is read before this - the
+    // mapping changes only with no click down, so that order cannot split a press. COST: a few volatile / cached reads.
+    {
+        unsigned menuAge = 0;
+        const bool mainMenu = dlvr::uipin::PublishedMenuState(&menuAge) == 1 && menuAge <= 250;
+        dlvr::PadSwapPoll(gameMenu || mainMenu || dlvr::uipin::GamePausedForMenu() || dlvr::OverlayVisible() || dlvr::CalibScreenActive());
+    }
     auto stickToByte = [](float v) -> unsigned char {
         return static_cast<unsigned char>(128 + static_cast<int>(std::clamp(v, -1.0f, 1.0f) * 127.0f));
     };

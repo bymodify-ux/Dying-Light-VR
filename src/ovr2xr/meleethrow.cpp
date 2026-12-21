@@ -6,6 +6,7 @@
 #include "bodygrab.h"       // BodyGrabHandActive - no melee throw while the right hand holds a body
 #include "breakout.h"       // BreakoutPlayerGrabbed - no melee throw while a zombie holds the player
 #include "calibscreen.h"    // CalibScreenActive - no melee throw while the calibration screen is up
+#include "climbing.h"       // ClimbOwnsArms - no melee throw while climbing owns the arms (trace 20261221_1125)
 #include "overlay.h"        // OverlayVisible - no melee throw while the settings menu is up
 #include "boneblend.h"
 #include "controllers.h"
@@ -132,22 +133,36 @@ volatile ULONGLONG g_lastFrameTick = 0;
 // The Van Crane rope's pull-back finds its target by name, "R_Hand", in exactly two places (OUR gamedll 97046bba): `lea rdx` at
 // +6E5F5A (in +6E58D0, the pull-back + the 0.30 m completion) and at +6E90F3 (in +6E8EB0, the pull start). "L_Hand" is at +15A1078
 // and the game's own +BFCC10:271 looks it up on the player model for both hands. At a THROW the two disp32 operands point at the
-// throwing hand's name - rewritten only on a change (PatchGameBytes: verified, threads suspended). Steam bytes only: any mismatch =
-// REFUSED, named once, nothing written. Game thread (the Throw event). COST: none until a throw changes hands.
+// throwing hand's name - rewritten only on a change (PatchGameBytes: verified, threads suspended). Any mismatch = REFUSED, named once,
+// nothing written. Game thread (the Throw event). COST: none until a throw changes hands.
+// Steam AND Epic (trace 20261221_1053): the two sites and both strings have EGL rows (EGL +6E5ECA / +6E9063, "R_Hand" +153DF18, "L_Hand"
+// +159FF3C), and each disp32 is computed from the loaded build's addresses: disp = string - (site + 7). On Steam that formula gives exactly
+// the constants it replaced (BB 92 E5 00 / 22 61 E5 00 -> "R_Hand", 17 B1 EB 00 / 7E 7F EB 00 -> "L_Hand"; scratchpad static2.py).
 constexpr uintptr_t     kRopeSite[2] = { 0x6E5F5A, 0x6E90F3 };
-constexpr unsigned char kRopeDispR[2][4] = { { 0xBB, 0x92, 0xE5, 0x00 }, { 0x22, 0x61, 0xE5, 0x00 } };   // -> "R_Hand" +153F21C
-constexpr unsigned char kRopeDispL[2][4] = { { 0x17, 0xB1, 0xEB, 0x00 }, { 0x7E, 0x7F, 0xEB, 0x00 } };   // -> "L_Hand" +15A1078
+constexpr uintptr_t     kRopeRHandRva = 0x153F21C, kRopeLHandRva = 0x15A1078;
 int g_ropeLeft = 0;          // game thread: 0 = the game's "R_Hand", 1 = "L_Hand", -1 = refused (never retried)
+
+// The disp32 of `lea rdx,[rip+disp]` at the loaded build's site s pointing at the loaded build's string (little-endian bytes).
+void RopeDisp(uintptr_t g, int s, uintptr_t stringRva, unsigned char out[4])
+{
+    const uintptr_t site = g + buildrva::Gd(kRopeSite[s]);
+    const uint32_t d = static_cast<uint32_t>(static_cast<int32_t>(static_cast<intptr_t>((g + buildrva::Gd(stringRva)) - (site + 7))));
+    out[0] = static_cast<unsigned char>(d);
+    out[1] = static_cast<unsigned char>(d >> 8);
+    out[2] = static_cast<unsigned char>(d >> 16);
+    out[3] = static_cast<unsigned char>(d >> 24);
+}
 
 bool RopeContextOk(uintptr_t g)
 {
+    const uintptr_t site0 = g + buildrva::Gd(kRopeSite[0]), site1 = g + buildrva::Gd(kRopeSite[1]);
+    const uintptr_t rName = g + buildrva::Gd(kRopeRHandRva), lName = g + buildrva::Gd(kRopeLHandRva);
     __try {
         const unsigned char lea[3] = { 0x48, 0x8D, 0x15 };
-        for (int s = 0; s < 2; ++s) {
-            if (memcmp(reinterpret_cast<const void*>(g + kRopeSite[s]), lea, 3) != 0) { return false; }
-        }
-        return memcmp(reinterpret_cast<const void*>(g + 0x153F21C), "R_Hand", 7) == 0 &&
-               memcmp(reinterpret_cast<const void*>(g + 0x15A1078), "L_Hand", 7) == 0;
+        if (memcmp(reinterpret_cast<const void*>(site0), lea, 3) != 0) { return false; }
+        if (memcmp(reinterpret_cast<const void*>(site1), lea, 3) != 0) { return false; }
+        return memcmp(reinterpret_cast<const void*>(rName), "R_Hand", 7) == 0 &&
+               memcmp(reinterpret_cast<const void*>(lName), "L_Hand", 7) == 0;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -158,13 +173,22 @@ void RopeHandFor(bool left)
     if (g_ropeLeft < 0 || g_ropeLeft == want) { return; }
     const uintptr_t g = reinterpret_cast<uintptr_t>(GetModuleHandleA("gamedll_x64_rwdi.dll"));
     const bool ctx = g && RopeContextOk(g);
-    const unsigned char (*from)[4] = left ? kRopeDispR : kRopeDispL;
-    const unsigned char (*to)[4] = left ? kRopeDispL : kRopeDispR;
+    unsigned char dispR[2][4] = {}, dispL[2][4] = {};
+    if (ctx) {
+        for (int s = 0; s < 2; ++s) {
+            RopeDisp(g, s, kRopeRHandRva, dispR[s]);
+            RopeDisp(g, s, kRopeLHandRva, dispL[s]);
+        }
+    }
+    const unsigned char (*from)[4] = left ? dispR : dispL;
+    const unsigned char (*to)[4] = left ? dispL : dispR;
+    // the loaded build's operand addresses (PatchGameBytes' Abs leaves them: neither EGL rva is a Steam key of the table, checked 2026-12-21)
+    const uintptr_t op0 = g + buildrva::Gd(kRopeSite[0]) + 3, op1 = g + buildrva::Gd(kRopeSite[1]) + 3;
     int a0 = 0, a1 = 0;
-    const bool ok0 = ctx && PatchGameBytes(g + kRopeSite[0] + 3, from[0], to[0], 4, &a0);
-    const bool ok1 = ok0 && PatchGameBytes(g + kRopeSite[1] + 3, from[1], to[1], 4, &a1);
+    const bool ok0 = ctx && PatchGameBytes(op0, from[0], to[0], 4, &a0);
+    const bool ok1 = ok0 && PatchGameBytes(op1, from[1], to[1], 4, &a1);
     bool undone = false;
-    if (ok0 && !ok1) { undone = PatchGameBytes(g + kRopeSite[0] + 3, to[0], from[0], 4, &a0); }   // never half-patched
+    if (ok0 && !ok1) { undone = PatchGameBytes(op0, to[0], from[0], 4, &a0); }   // never half-patched
     if (ok0 && ok1) {
         g_ropeLeft = want;
     } else {
@@ -174,7 +198,7 @@ void RopeHandFor(bool left)
         // [PROBE: GRIPTHROW] gate=weapon_throw_grip  site=HEADSET  log-only=no
         LOG("meleethrow: [GRIPTHROW] ROPE TARGET *** REFUSED (never retried this session) *** - +6E5F5A / +6E90F3 lea -> \"%s\" | context "
             "%s | site 1 %s, site 2 %s%s", left ? "L_Hand" : "R_Hand",
-            ctx ? "verified" : "*** MISMATCH (not the Steam build's bytes, or unreadable) ***", ok0 ? "written" : "not written",
+            ctx ? "verified" : "*** MISMATCH (not the known Steam / Epic bytes, or unreadable) ***", ok0 ? "written" : "not written",
             ok1 ? "written" : "not written", (ok0 && !ok1) ? (undone ? " | site 1 put back" : " | *** site 1 COULD NOT be put back ***") : "");
     }
 }
@@ -332,6 +356,17 @@ bool ThrowFrame(void* self, const float gripPos[3], const float headPos[3], cons
     // melee in hand", as above, so a READY already open ends as the machine's own CANCEL (no melee). COST: two calls, two loads
     // (OverlayVisible's g.visible is a plain bool, CalibScreenActive's g_open a volatile).
     if (OverlayVisible() || CalibScreenActive()) { in.meleeInHand = false; }
+    // Climbing (trace 20261221_1125; tester 12-21 via Jay: "sometimes you can accidentally throw weapons when climbing" -> Jay "yes"): a
+    // grip press judged free at its start can be claimed by climbing up to 350 ms later (850 ms falling, a launch flight), and the let-go's
+    // push / pull speed then threw the weapon. While climbing owns the arms (a hold, a pending handover / mantle, a running pull-up, a
+    // climbing launch's flight <= 2 s) it is fed as "no melee in hand", as above: a READY already open ends as the machine's own CANCEL
+    // (no melee), and a press begun now is never usable. Same gate as swing.cpp's hit. climbing_enable=0 -> always false.
+    // COST: ClimbOwnsArms (two interlocked + two plain loads), the same call swing.cpp makes on this thread.
+    // (its [THROW] SUPPRESSED line, once per climbing episode, cut for 1.2.5 - trace 20261221_1640)
+    {
+        const bool climbOwns = ClimbOwnsArms();
+        if (climbOwns && in.meleeInHand) { in.meleeInHand = false; }
+    }
     // step 2 W5 (trace 20261211_1530): the WEAPON hand's grip (the left while hand 0's weapon is drawn in the left). gripPos and the
     // velocity already come from the swing detector's weapon-hand sample. One load.
     // THE RT THROW IS OFF (trace 20261213_1805; Jay 2026-12-13: "Just have RT Throw switch off then" - superseded by the grip throw from
