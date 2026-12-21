@@ -41,6 +41,9 @@ bool HandCollisionContact(int armIdx, HandContact* out);
 // Any thread: the last solve's smallest gap from that arm's empty-hand fingertip to a tracked body surface (0 = touching) and when
 // (NowS) - for the push / grab's miss line. False = none measured yet (no shapes, hand holding something, or no solve).
 bool HandCollisionNearest(int armIdx, float* gapM, double* atS);
+// Game thread (gravity gloves, trace 20261221_1420): the nearest enemy the hand collision tracks now, m (root element to the shoulders at
+// the last <= 10 Hz query). False = none tracked, hand_collision off or not resolved.
+bool HandCollisionNearestEnemyM(float* m);
 // Game thread: is the contact's enemy still the live, standing, tracked object the engine knows by its id (the hand collision's own
 // per-update checks: FindObjectByID through the player, vftable, IsDead, no ragdoll)? A fault or any doubt = false.
 bool HandCollisionRevalidate(const HandContact& c);

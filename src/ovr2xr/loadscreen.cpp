@@ -14,12 +14,20 @@
 #define DLVR_LS_GAME_SLOT(rva) (rva)   // the DEV tree: Steam rvas only, as the rest of this tree
 #endif
 #include "loadscreen_logic.h"
+#include "camhook.h"   // CamHookCutsceneActive - the cutscene screen's trigger
 #include "uipanel.h"   // uipanel::GameEyeTan - each eye's own frustum for the HUD box (INV-735)
 #include "uipin.h"   // the level walk: the loading module's screens, the HUD, a menu (amendment 1)
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
 
 namespace dlvr {
+// [DEP: cutscene_screen] required-for=the CUTSCENE SCREEN (docs/superpowers/specs/2026-12-21-cutscene-screen-design.md; Jay 2026-12-21:
+//      "It would replace our current toggle for 'Flatscreen cutscenes (Keeps the pitch)' - One picture for both eyes"). While a cutscene
+//      owns the camera (CamHookCutsceneActive) the loading-screen void shows it as one flat picture on a room-fixed panel and
+//      ovr_GetTrackingState reports a still, level head (loadscreen::HoldHead). Replaces comfort_cutscene_pitch (retired).
+//      (CutsceneScreen) tree=Tick's cutscene input -> VoidInput / Decide / Render / HoldHead. LIVE (read per submit).
+//      DEFAULT OFF: new, Tier C - Jay decides the shipped default after the run. OFF = today's cutscenes (comfort_cutscene_pitch 0).
+bool CutsceneScreen = false;
 namespace loadscreen {
 namespace {
 
@@ -57,6 +65,14 @@ std::vector<XrSwapchainImageD3D11KHR> g_images;
 int                                   g_scW = 0, g_scH = 0;
 
 float g_pos[3] = {}, g_quat[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+// The cutscene screen: HoldHead(g_st), published by the submit thread (end of Tick, Refuse) for ovr_GetTrackingState (job workers
+// under the frame lock) - one volatile read there, never a read of g_st from another thread.
+volatile LONG g_holdHead = 0;
+bool      g_cutWas = false;        // the cutscene input at the previous Tick (edges)
+bool      g_saidCutFirst = false;
+ULONGLONG g_cutStartMs = 0;
+long      g_cutStarts = 0;
 
 // This screen's tallies, printed by the OFF line.
 ULONGLONG g_startMs = 0;
@@ -100,6 +116,7 @@ void Refuse(const char* why)
 {
     if (g_st.fault) { return; }
     g_st.fault = true;
+    InterlockedExchange(&g_holdHead, 0);   // the game image is back: the head is live at once (HoldHead is false on a fault)
     // [PROBE: LOADSCREEN] gate=none (always on)  site=HEADSET  log-only=no
     LOG("[LOADSCREEN] REFUSED - %s. The game image is submitted as before on every loading screen for the rest of this "
         "session.", why);
@@ -203,7 +220,43 @@ void Tick()
             (eng && g_isBg) ? "go in a black void with the picture on a room-fixed panel"
                             : "are submitted as before (the flag cannot be read)");
     }
-    if (!g_isBg || !g_eng) { return; }
+    // The cutscene screen's input: the setting AND a cutscene owning the camera (CinematicController; dialogues never set it).
+    const bool cut = CutsceneScreen && CamHookCutsceneActive();
+    if (!g_saidCutFirst) {
+        g_saidCutFirst = true;
+        // [PROBE: CUTSCREEN] gate=none (always on)  site=HEADSET  log-only=no
+        LOG("[CUTSCREEN] FIRST (logged unconditionally) - cutscene_screen %d | cutscenes %s", CutsceneScreen ? 1 : 0,
+            !CutsceneScreen ? "play in VR as before (the setting is off; it is read every submit)"
+                            : ((g_isBg && g_eng) ? "go on one flat picture on a room-fixed panel, the head held still and level"
+                                                 : "CANNOT go on the screen: the engine's background-render export is not resolved"));
+    }
+    if (cut != g_cutWas) {
+        g_cutWas = cut;
+        if (cut) {
+            ++g_cutStarts;
+            g_cutStartMs = GetTickCount64();
+            if (!g_isBg || !g_eng || g_st.fault) {
+                // [PROBE: CUTSCREEN] gate=cutscene_screen  site=HEADSET  log-only=no
+                LOG("[CUTSCREEN] REFUSED cutscene #%ld - %s. It plays in VR as before; the head stays live.", g_cutStarts,
+                    (!g_isBg || !g_eng) ? "the engine's background-render export is not resolved (the void cannot run)"
+                                        : "the loading-screen void refused earlier this session (see [LOADSCREEN] REFUSED)");
+            } else {
+                // [PROBE: CUTSCREEN] gate=cutscene_screen  site=HEADSET  log-only=no
+                LOG("[CUTSCREEN] START cutscene #%ld - a cutscene owns the camera: one flat picture (the left eye's) on a panel "
+                    "%.1f m ahead, %.1f m wide; the game is told a still, level head", g_cutStarts,
+                    static_cast<double>(kCinemaDistanceM), static_cast<double>(kCinemaWidthM));
+            }
+        } else {
+            // [PROBE: CUTSCREEN] gate=cutscene_screen  site=HEADSET  log-only=no
+            LOG("[CUTSCREEN] END cutscene #%ld after %llu ms - %s", g_cutStarts,
+                static_cast<unsigned long long>(GetTickCount64() - g_cutStartMs),
+                CutsceneScreen ? "the cutscene handed the camera back" : "cutscene_screen was switched off");
+        }
+    }
+    if (!g_isBg || !g_eng) {
+        InterlockedExchange(&g_holdHead, 0);
+        return;
+    }
     // Final review I2: after a faulted read the flag is not read again (no exception per frame); 0 lets the OFF edge log.
     const int f = ReadAllowed(g_st) ? ReadFlag(g_eng + DLVR_LS_GAME_SLOT(kGameSlot)) : 0;
     if (f == -2) { Refuse("reading the engine's background-render flag faulted"); }
@@ -225,23 +278,32 @@ void Tick()
     static bool s_prevFlag = false;
     const bool wasSeqOnly = g_st.loading && !s_prevFlag;   // the void was held by the module alone up to this submit
     s_prevFlag = flag;
-    const Edge e = Step(g_st, SequenceActive(g_st, flag, mod, hud, menu));
+    // The cutscene screen: VoidInput = SequenceActive for the engine's flag (unchanged), OR the cutscene, which never starts or
+    // extends the loading sequence; a load wins over the cinema and re-latches (loadscreen_logic.h).
+    const bool wasCinema = g_st.cinema;
+    const Edge e = Step(g_st, VoidInput(g_st, flag, cut, mod, hud, menu));
     if (e == Edge::Start) {
         for (Cap& c : g_cap) { c.fresh = false; }
         g_startMs = GetTickCount64();
         g_submits = g_skips = g_captures = g_shown = 0;
         for (int i = 0; i < 2; ++i) { g_copied[i] = g_noCap[i] = 0; }
         // [PROBE: LOADSCREEN] gate=none (always on)  site=HEADSET  log-only=no
-        LOG("[LOADSCREEN] ON - the engine draws its background path%s", g_st.fault ? " (refused earlier: the game image stays)" : "");
+        LOG("[LOADSCREEN] ON - %s%s", g_st.cinema ? "a cutscene (cutscene_screen): the CINEMA" : "the engine draws its background path",
+            g_st.fault ? " (refused earlier: the game image stays)" : "");
     } else if (e == Edge::End) {
         // [PROBE: LOADSCREEN] gate=none (always on)  site=HEADSET  log-only=no
         LOG("[LOADSCREEN] OFF after %llu ms | ended by %s (module screens %d, HUD %d, menu %d) | submits %ld, game image skipped "
             "%ld, panel shown %ld | image copies %ld | pictures copied L %ld R %ld, no copy yet L %ld R %ld | gave up %s",
             static_cast<unsigned long long>(GetTickCount64() - g_startMs),
-            !wasSeqOnly ? "the engine flag (no loading-module screen held it)"
+            wasCinema ? "the cutscene's end (cutscene_screen)"
+            : !wasSeqOnly ? "the engine flag (no loading-module screen held it)"
                         : (hud == 1 ? "the HUD" : (menu > 0 ? "a menu" : (mod < 0 ? "an unreadable level read" : "the loading module gone"))),
             mod, hud, menu, g_submits, g_skips, g_shown, g_captures, g_copied[0], g_copied[1], g_noCap[0], g_noCap[1],
             g_st.gaveUp ? "yes" : "no");
+    } else if (g_st.loading && wasCinema != g_st.cinema) {
+        // [PROBE: LOADSCREEN] gate=cutscene_screen  site=HEADSET  log-only=no
+        LOG("[LOADSCREEN] KIND CHANGED while up - now %s; the panel re-latches with fresh pictures",
+            g_st.cinema ? "the CINEMA (a cutscene, the loading sequence over)" : "a LOADING screen (it wins over the cutscene)");
     }
     if (g_watch) {
         char levels[512];
@@ -274,7 +336,18 @@ void Tick()
             "screen tries again.", since, g_st.latched ? "yes" : "no", g_captures, g_copied[0], g_copied[1], g_noCap[0],
             g_noCap[1]);
     }
+    // [LOADBEARING: CUTSCREEN-HOLD] the one publish ovr_GetTrackingState reads: 1 = report the held, level head (the cinema is on
+    //      screen); 0 the moment it is not (cutscene over, load took over, gave up, refused).
+    const LONG hold = HoldHead(g_st) ? 1 : 0;
+    if (InterlockedExchange(&g_holdHead, hold) != hold) {
+        // [PROBE: CUTSCREEN] gate=cutscene_screen  site=HEADSET  log-only=no
+        LOG("[CUTSCREEN] HEAD %s (cutscene #%ld, %llu ms after its start)", hold ? "HELD - the game is told a still, level head"
+                                                                               : "LIVE again",
+            g_cutStarts, static_cast<unsigned long long>(GetTickCount64() - g_cutStartMs));
+    }
 }
+
+bool HoldHead() { return g_holdHead != 0; }
 
 void NoteEyeChain(int eye, XrSwapchain chain, int64_t dxgiFormat)
 {
@@ -320,14 +393,16 @@ int Render(XrSpace appSpace, bool viewsValid, bool posesValid, const XrPosef eye
         const float head[3] = { (eyes[0].position.x + eyes[1].position.x) * 0.5f, (eyes[0].position.y + eyes[1].position.y) * 0.5f,
                                 (eyes[0].position.z + eyes[1].position.z) * 0.5f };
         const float hq[4] = { eyes[0].orientation.x, eyes[0].orientation.y, eyes[0].orientation.z, eyes[0].orientation.w };
-        if (uipanel::Latch(head, hq, kDistanceM, kHeightM, g_pos, g_quat)) {
+        const float dist = g_st.cinema ? kCinemaDistanceM : kDistanceM;   // the cutscene screen: further away, at eye height
+        const float high = g_st.cinema ? kCinemaHeightM : kHeightM;
+        if (uipanel::Latch(head, hq, dist, high, g_pos, g_quat)) {
             g_st.latched = true;
             // [PROBE: LOADSCREEN] gate=none (always on)  site=HEADSET  log-only=no
             LOG("[LOADSCREEN] LATCHED %llu ms after ON: head (%.3f %.3f %.3f) m, panel centre (%.3f %.3f %.3f) m, turned %.1f deg "
-                "about the vertical | distance %.2f m, height %.2f m",
+                "about the vertical | distance %.2f m, height %.2f m%s",
                 static_cast<unsigned long long>(GetTickCount64() - g_startMs), head[0], head[1], head[2], g_pos[0], g_pos[1],
-                g_pos[2], 2.0f * std::atan2(g_quat[1], g_quat[3]) * 57.29578f, static_cast<double>(kDistanceM),
-                static_cast<double>(kHeightM));
+                g_pos[2], 2.0f * std::atan2(g_quat[1], g_quat[3]) * 57.29578f, static_cast<double>(dist),
+                static_cast<double>(high), g_st.cinema ? " | CINEMA: one flat picture (the left eye's) for both eyes, 4.6 m wide" : "");
         }
     }
     uipanel::Rect box[2];
@@ -399,13 +474,18 @@ int Render(XrSpace appSpace, bool viewsValid, bool posesValid, const XrPosef eye
     for (int e = 0; e < 2; ++e) {
         if (!p.quad[e]) { continue; }
         float width = 0.0f, height = 0.0f;
-        uipanel::SizeM(box[e], vp[e].extent.width, vp[e].extent.height, std::tan(fov0.angleLeft), std::tan(fov0.angleRight),
-                       std::tan(fov0.angleDown), std::tan(fov0.angleUp), kDistanceM, kScale, &width, &height);
+        if (p.mono) {
+            CinemaSize(box[e].w, box[e].h, &width, &height);   // the cutscene screen: fixed width, the picture's proportions
+        } else {
+            uipanel::SizeM(box[e], vp[e].extent.width, vp[e].extent.height, std::tan(fov0.angleLeft), std::tan(fov0.angleRight),
+                           std::tan(fov0.angleDown), std::tan(fov0.angleUp), kDistanceM, kScale, &width, &height);
+        }
         XrCompositionLayerQuad& q = out[n++];
         q = XrCompositionLayerQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
         q.layerFlags = 0;                                                             // the picture is opaque
         q.space = appSpace;                                                           // fixed in the room
-        q.eyeVisibility = e == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT;   // OpenXR view 0 = the left eye
+        // OpenXR view 0 = the left eye; the cutscene screen (mono: quad[0] only) shows eye 0's picture to BOTH eyes - flat.
+        q.eyeVisibility = p.mono ? XR_EYE_VISIBILITY_BOTH : (e == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT);
         q.subImage.swapchain = g_sc;
         q.subImage.imageArrayIndex = 0;
         q.subImage.imageRect.offset = { e * bw, 0 };

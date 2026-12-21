@@ -7,6 +7,7 @@
 #include "boneblend.h"
 #include "coopnet.h"
 #include "roomscale.h"
+#include "../common/buildrva.h"   // trace 20261221_1053: the EGL rvas on the Epic build
 #include "../common/log.h"
 #include <windows.h>
 #include <cmath>
@@ -15,6 +16,15 @@
 namespace dlvr {
 namespace {
 constexpr uintptr_t kVtable=0x172CBE0, kStop=0xD09630, kClock=0xCE56E0;
+// trace 20261221_1053: the loaded build's rvas (Steam unchanged; EGL +172B7F0 / +D08AD0 / +CE4B80 on Epic), resolved once. Only called
+// behind ClimbNativeBuildSupported() (both modules mapped and the build known), so the static never freezes a not-loaded answer.
+// The four detours below take Steam addresses on purpose: InstallSingleGameDetour translates them itself (buildrva::Abs).
+struct LedgeRvas { uintptr_t vtable, stop, clock; };
+const LedgeRvas& Rv()
+{
+    static const LedgeRvas r{ buildrva::Gd(kVtable), buildrva::Gd(kStop), buildrva::Gd(kClock) };
+    return r;
+}
 constexpr unsigned char kStopBytes[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x48,0x8D,0x6C,0x24,0xC9,0x48,0x81,0xEC,0xC0,0,0,0};
 using BindFn=void*(__fastcall*)(void*);
 using GetterFn=void*(__fastcall*)(void*);
@@ -65,6 +75,7 @@ bool FreeWalk(uintptr_t player,uintptr_t expectedInterface,uintptr_t& full,uintp
         Read(full+0x2B1,off) && !off && Read(body+0x38,flags) && !(flags&0x0C);
 }
 bool NativeObservations(uintptr_t player,uintptr_t edge,uintptr_t game,float& clock,uintptr_t& walkInterface) {
+    const uintptr_t clockAt=game+Rv().clock;
     __try {
         const auto en=GetModuleHandleA("engine_x64_rwdi.dll");
         const auto bindFn=reinterpret_cast<BindFn>(GetProcAddress(en,"?PhysicsBind@IControlObject@@QEAAPEAVIPhysicsBind@@XZ"));
@@ -75,7 +86,7 @@ bool NativeObservations(uintptr_t player,uintptr_t edge,uintptr_t game,float& cl
         const auto getter=reinterpret_cast<GetterFn>(*reinterpret_cast<const uintptr_t*>(vt+0xB0));
         if (!getter) return false;
         walkInterface=reinterpret_cast<uintptr_t>(getter(bind));
-        clock=reinterpret_cast<ClockFn>(game+kClock)(reinterpret_cast<void*>(edge));
+        clock=reinterpret_cast<ClockFn>(clockAt)(reinterpret_cast<void*>(edge));
         return std::isfinite(clock);
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -340,8 +351,8 @@ NativeLedgeSnapshot NativeLedgeQuery(uintptr_t player) {
     uintptr_t vt=0,owner=0,stop=0,clockFn=0;
     unsigned char local=0,active=0,departure=1;
     if (!game || !Read(player+0x50,local) || !local || !Read(player+3168,s.edge) || !s.edge ||
-        !Read(s.edge,vt) || vt!=game+kVtable || !Read(s.edge+8,owner) || owner!=player ||
-        !Read(vt+0x98,stop) || stop!=game+kStop || !Read(vt+0x30,clockFn) || clockFn!=game+kClock ||
+        !Read(s.edge,vt) || vt!=game+Rv().vtable || !Read(s.edge+8,owner) || owner!=player ||
+        !Read(vt+0x98,stop) || stop!=game+Rv().stop || !Read(vt+0x30,clockFn) || clockFn!=game+Rv().clock ||
         !Read(s.edge+0x10,active) || !Read(s.edge+0x1F8,s.classification) || !Read(s.edge+0x1FC,s.traversal)) return s;
     s.active=active!=0;
     if (!s.active || s.traversal!=1 || s.classification<0 || s.classification>8 || !RigNativeHangStateAllowed(player,s.edge) ||
@@ -365,7 +376,7 @@ NativeLedgeStopResult NativeLedgeStopStableHang(const NativeLedgeSnapshot& expec
         current.walk!=expected.walk || current.body!=expected.body)
         return NativeLedgeStopResult::Refused;
     const uintptr_t game=reinterpret_cast<uintptr_t>(GetModuleHandleA("gamedll_x64_rwdi.dll"));
-    if (!CallStop(game+kStop,current.edge)) {
+    if (!CallStop(game+Rv().stop,current.edge)) {
         InterlockedExchange(&g_fault,1);
         ::dlvr::LogTo("dlvr_ovr2xr.log","[CLIMB] native handover fault: Stop raised an exception; further native handovers disabled this launch");
         return NativeLedgeStopResult::Fault;

@@ -21,6 +21,7 @@
 #include "nativeledge.h"
 #include "roomscale.h"
 #include "rtticam.h"
+#include "../common/buildrva.h"   // trace 20261221_1053: Steam AND Epic - the EGL rvas (every fixed rva below goes through Gd / Eng)
 #include "../common/log.h"
 
 #include <windows.h>
@@ -39,7 +40,7 @@ namespace dlvr {
 //      by hand; the game's own zipline mount OFF while on, trace 20261201_2100) and every ovr2xr.cpp / roomscale.cpp /
 //      boneblend.cpp hook of the port (trace 20261127_1200). Off = every
 //      hook returns at a bool test (the intent machine never claims a grip). VR Comfort tab. DEFAULT OFF (Tier C - Jay; contributed
-//      by thefreemike31, 1.075 patch). Resolves only on the SHA-pinned Steam engine + gamedll. tree=INERT at 0; the feature while 1. HEADSET.
+//      by thefreemike31, 1.075 patch). Resolves only on a SHA-pinned engine + gamedll pair, Steam or Epic (trace 20261221_1053). tree=INERT at 0; the feature while 1. HEADSET.
 bool ClimbingEnable = false;
 // [DEP: skill_unlock] required-for=Freerunning Proficiency / Mastery, Wall Run, Ultimate Freerunner and the grappling hook taken in the
 //      skill menu at any rank for no point (trace 20261202_1145; the leoamaro01 fork's skillpatch widened). The LAYER never acts on it:
@@ -52,6 +53,10 @@ using namespace climbing;
 constexpr ULONGLONG kFreshMs = 100, kCandidateMs = 75;
 constexpr const char* kEngineSha = "24c8bc14d65efe282e4cdae678d0230d71167afa37f8611715e5084f9733b361";
 constexpr const char* kGameSha = "76f20d27c45c0b807d2f099022ad0abc42ca90a8ade7f761641518af346d26a0";
+// trace 20261221_1053 (Jay: "IT IS A REQUIREMENT THAT BOTH VERSIONS ARE THE SAME"): the Epic (EGL) pair, hashed from the tester's EGL files
+// (ghidra-project/egl_engine/engine_x64_rwdi_EGL.dll, egl_dlls/gamedll_x64_rwdi_EGL.dll - the files every EGL row was translated against)
+constexpr const char* kEngineShaEgl = "4b3fff9e83884a9bcfaaeffe28a5e06ea0fdc4a7f3e5008cafb54179d9f15d19";
+constexpr const char* kGameShaEgl = "a37265e56a77924cf23211c1c3ab27cdcbc5db399ae4329bcdf3900962b60073";
 using RayFn = unsigned char(__fastcall*)(void*,unsigned char,void*,const float*,float*,unsigned short,void*,unsigned,unsigned,int);
 using SetVecFn = void(__fastcall*)(void*,const float*);
 using SetGravityFn = void(__fastcall*)(void*,int);
@@ -59,6 +64,7 @@ RayFn g_ray = nullptr;
 SetVecFn g_velocity = nullptr, g_force = nullptr;
 SetGravityFn g_gravity = nullptr;
 uintptr_t g_engine = 0;
+uintptr_t g_walkVt = 0;   // trace 20261221_1053: g_engine + Eng(0x86DC38) (CODEPhysicsWalkFly full vtable), written in Resolve before g_ready
 volatile LONG g_ready = 0, g_motorFault = 0, g_active = 0, g_cancel = 0, g_padBlocked = 1;
 volatile LONG g_transferInput = 0;
 volatile LONG g_mantleInput = 0;
@@ -144,6 +150,10 @@ SRWLOCK g_commandLock = SRWLOCK_INIT;
 Command g_command{};
 // Physics thread only. A saved pointer is NEVER written from pad/render/game-update callbacks.
 GravityLease g_restore{};
+// trace 20261221_1215 (RUN LF1, Jay: "Physical climbing just stopped working part way through that run"): a g_restore left on a walk object
+// the game swapped out right after a motor step. Physics thread only. Restored by ClimbBeforeStep on that object's next pre-step - which
+// PreStepDetour runs BEFORE the object's native step - so the motor may go on with the new object instead of faulting for the launch.
+GravityLease g_stranded{};
 State g_logic{}; // Game update only.
 mantle::Gate g_mantleGate;
 struct PullStart { float bodyY=0,trackingY=0; bool valid=false; } g_pullStart[2];
@@ -309,11 +319,12 @@ float MpVar(uintptr_t player,int index)
             const uintptr_t vt=*reinterpret_cast<const uintptr_t*>(player);
             answer=reinterpret_cast<MpBoolFn>(*reinterpret_cast<const uintptr_t*>(vt+2504))(reinterpret_cast<void*>(player))?1:0;
         } __except(EXCEPTION_EXECUTE_HANDLER) { answer=-1; }
-        if (answer==0 && Read(gd+0x1C122C8,alt) && alt) owner=alt;
+        if (answer==0 && Read(gd+::dlvr::buildrva::Gd(0x1C122C8),alt) && alt) owner=alt;
     }
     if (!owner || !Read(owner+208,table) || !table) return NAN;
     float v=NAN;
-    __try { v=reinterpret_cast<MpVarFn>(gd+0xC58E40)(reinterpret_cast<void*>(table),index); }
+    const uintptr_t getter=gd+::dlvr::buildrva::Gd(0xC58E40);
+    __try { v=reinterpret_cast<MpVarFn>(getter)(reinterpret_cast<void*>(table),index); }
     __except(EXCEPTION_EXECUTE_HANDLER) { v=NAN; }
     return v;
 }
@@ -360,11 +371,21 @@ bool Resolve()
     g_velocity=reinterpret_cast<SetVecFn>(GetProcAddress(en,"?SetLinearVel@IPhBody@@QEAAXAEBVvec3@@@Z"));
     g_force=reinterpret_cast<SetVecFn>(GetProcAddress(en,"?SetForce@IPhBody@@QEAAXAEBVvec3@@@Z"));
     g_gravity=reinterpret_cast<SetGravityFn>(GetProcAddress(en,"?SetGravityMode@IPhBody@@QEAAXH@Z"));
-    const bool ok = reinterpret_cast<uintptr_t>(g_ray)==g_engine+0x255BA0 && reinterpret_cast<uintptr_t>(g_velocity)==g_engine+0x306A90 &&
-        reinterpret_cast<uintptr_t>(g_force)==g_engine+0x306C50 && reinterpret_cast<uintptr_t>(g_gravity)==g_engine+0x307170 &&
-        ExactModule(en,kEngineSha) && ExactModule(gd,kGameSha);
+    // trace 20261221_1053: the pair must be ONE known build (both Steam or both Epic), each file must hash to that build's pinned SHA, and
+    // the four exports must sit at that build's rvas (Eng: Steam unchanged, the EGL rows on Epic). Anything else refuses, as before.
+    namespace br = ::dlvr::buildrva;
+    const br::Build eb = br::ModuleBuild(br::kEngine), gb = br::ModuleBuild(br::kGamedll);
+    const bool known = (eb==br::kSteam || eb==br::kEgl) && gb==eb;
+    const bool egl = known && eb==br::kEgl;
+    const bool ok = known &&
+        reinterpret_cast<uintptr_t>(g_ray)==g_engine+br::Eng(0x255BA0) && reinterpret_cast<uintptr_t>(g_velocity)==g_engine+br::Eng(0x306A90) &&
+        reinterpret_cast<uintptr_t>(g_force)==g_engine+br::Eng(0x306C50) && reinterpret_cast<uintptr_t>(g_gravity)==g_engine+br::Eng(0x307170) &&
+        ExactModule(en,egl?kEngineShaEgl:kEngineSha) && ExactModule(gd,egl?kGameShaEgl:kGameSha);
+    g_walkVt=g_engine+br::Eng(0x86DC38);   // before g_ready: OwnedBody reads it once the motor is allowed
     InterlockedExchange(&g_ready,ok?1:-1);
-    LOG("[CLIMB] %s: exact Steam engine/gamedll SHA and export guards; native collision stays enabled; prototype is SINGLE-PLAYER ONLY (peer detection is not exhaustive)",ok?"READY":"REFUSED");
+    LOG("[CLIMB] %s: exact engine/gamedll SHA and export guards (engine %s, gamedll %s - Steam and Epic are the two accepted pairs); native "
+        "collision stays enabled; prototype is SINGLE-PLAYER ONLY (peer detection is not exhaustive)",ok?"READY":"REFUSED",
+        br::BuildName(eb),br::BuildName(gb));
     return ok;
 }
 
@@ -375,7 +396,7 @@ bool CallForceLogicJump(uintptr_t move, float height, const float* vec)
     using ForceJumpFn=void(__fastcall*)(void*,float,const float*,float,int);
     const HMODULE gd=GetModuleHandleA("gamedll_x64_rwdi.dll");
     if (!gd || !Resolve()) return false;
-    const auto fn=reinterpret_cast<ForceJumpFn>(reinterpret_cast<uintptr_t>(gd)+0xD4D330);
+    const auto fn=reinterpret_cast<ForceJumpFn>(reinterpret_cast<uintptr_t>(gd)+::dlvr::buildrva::Gd(0xD4D330));
     __try { fn(reinterpret_cast<void*>(move),height,vec,-1.0f,24); }
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
     return true;
@@ -393,7 +414,8 @@ bool CallAirControl(uintptr_t player, float factor, float duration)
     using SetFn=char(__fastcall*)(void*,float,float,void*);
     const HMODULE gd=GetModuleHandleA("gamedll_x64_rwdi.dll");
     if (!gd || !Resolve()) return false;
-    __try { reinterpret_cast<SetFn>(reinterpret_cast<uintptr_t>(gd)+0xBE08F0)(reinterpret_cast<void*>(player),factor,duration,&g_airOwner); }
+    const uintptr_t fn=reinterpret_cast<uintptr_t>(gd)+::dlvr::buildrva::Gd(0xBE08F0);
+    __try { reinterpret_cast<SetFn>(fn)(reinterpret_cast<void*>(player),factor,duration,&g_airOwner); }
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
     return true;
 }
@@ -402,7 +424,8 @@ bool CallAirReset(uintptr_t player)
     using ResetFn=void(__fastcall*)(void*,void*);
     const HMODULE gd=GetModuleHandleA("gamedll_x64_rwdi.dll");
     if (!gd || !Resolve()) return false;
-    __try { reinterpret_cast<ResetFn>(reinterpret_cast<uintptr_t>(gd)+0xBE09A0)(reinterpret_cast<void*>(player),&g_airOwner); }
+    const uintptr_t fn=reinterpret_cast<uintptr_t>(gd)+::dlvr::buildrva::Gd(0xBE09A0);
+    __try { reinterpret_cast<ResetFn>(fn)(reinterpret_cast<void*>(player),&g_airOwner); }
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
     return true;
 }
@@ -490,6 +513,7 @@ using ExtentsFn=const float*(__fastcall*)(void*);
 SetGroupFn g_trueGroup=nullptr;
 ExtentsFn g_extents=nullptr;
 uintptr_t g_game=0;
+uintptr_t g_ladderVt=0;   // trace 20261221_1053: g_game + Gd(kLadderDiVt), written in PoleInstall BEFORE g_game (every reader tests g_game first)
 uintptr_t g_ladderRet[4]{};
 volatile LONG g_poleState=0;    // 0 not tried, 1 the grab is live, -1 refused (named once)
 volatile LONG g_refuseLive=0;   // 1 = the group setter detour is committed (the game's ladder start can be refused)
@@ -526,7 +550,7 @@ bool IsClimbable(uintptr_t owner,int& kind)
 {
     kind=-1;
     uintptr_t vt=0;
-    if (!owner || !g_game || !Read(owner,vt) || vt!=g_game+kLadderDiVt || !Read(owner+0x36C,kind)) return false;
+    if (!owner || !g_game || !Read(owner,vt) || vt!=g_ladderVt || !Read(owner+0x36C,kind)) return false;
     return kind==0 || kind==1;
 }
 // Its world extents' y range (verticalclimb.cpp ReadGeometry's call). False = unreadable / implausible.
@@ -613,7 +637,7 @@ uintptr_t GamePickLadder(uintptr_t player,int& kind)
     kind=-1;
     uintptr_t handle=0,target=0,vt=0;
     if (!player || !g_game || !Read(player+0x1498,handle) || !handle || !Read(player+0x14A0,target) || !target ||
-        !Read(target,vt) || vt!=g_game+kLadderDiVt || !Read(target+0x36C,kind)) { kind=-1; return 0; }
+        !Read(target,vt) || vt!=g_ladderVt || !Read(target+0x36C,kind)) { kind=-1; return 0; }
     return target;
 }
 bool PoleBox(uintptr_t owner,Vec3& lo,Vec3& hi)
@@ -709,7 +733,7 @@ void LadderCensus(uintptr_t player,const HandInput& h,uintptr_t ladder,int kind,
         uintptr_t vt=0;
         if (!o) ++world;
         else if (o==ladder) ++self;
-        else if (Read(o,vt) && vt==g_game+kLadderDiVt) ++otherLadder;
+        else if (Read(o,vt) && vt==g_ladderVt) ++otherLadder;
         else { if (!other && !RttiClassNameOf(o,otherName,sizeof(otherName))) strcpy_s(otherName,"? (no RTTI)"); ++other; }
     }
     Vec3 pos{},fwd{};
@@ -800,19 +824,24 @@ void PoleInstall()
     if (g_poleState!=0) return;
     const HMODULE gd=GetModuleHandleA("gamedll_x64_rwdi.dll"), en=GetModuleHandleA("engine_x64_rwdi.dll");
     if (!gd || !en) return;
-    g_game=reinterpret_cast<uintptr_t>(gd);
+    // trace 20261221_1053: the loaded build's addresses (Steam unchanged; EGL rows on Epic). Slot 171 is read in the loaded vtable
+    // (kLadderAutoSlot - kLadderDiVt = 0x558 on both builds: EGL vt +1692758 + 0x558 holds +ABA7B0 = Gd(kLadderAutoFn)).
+    namespace br = ::dlvr::buildrva;
+    const uintptr_t gdb=reinterpret_cast<uintptr_t>(gd);
+    g_ladderVt=gdb+br::Gd(kLadderDiVt);
+    g_game=gdb;
     uintptr_t slot=0;
-    const bool vtOk=Read(g_game+kLadderAutoSlot,slot) && slot==g_game+kLadderAutoFn;
+    const bool vtOk=Read(g_ladderVt+(kLadderAutoSlot-kLadderDiVt),slot) && slot==g_game+br::Gd(kLadderAutoFn);
     g_extents=reinterpret_cast<ExtentsFn>(GetProcAddress(en,"?GetExtentsInWorld@IControlObject@@QEBAAEBVextents@@XZ"));
     // trace 20261129_2230: log only (the LADDER line); missing = not logged, the box grab does not need them
     g_ctlPos=reinterpret_cast<VecFn>(GetProcAddress(en,"?GetWorldPosition@IControlObject@@QEBA?AVvec3@@XZ"));
     g_ctlFwd=reinterpret_cast<VecFn>(GetProcAddress(en,"?GetForwardVector@IControlObject@@QEBA?AVvec3@@XZ"));
     int sitesOk=0;
     for (int k=0;k<4;++k) {
-        const uintptr_t site=g_game+kLadderSiteRva[k];
+        const uintptr_t site=g_game+br::Gd(kLadderSiteRva[k]);
         unsigned char op=0; int rel=0; uint32_t lea=0;
         // lea edx,[r9+7] = bytes 41 8D 51 07 (little-endian 0x07518D41)
-        const bool ok=Read(site,op) && op==0xE8 && Read(site+1,rel) && site+5+static_cast<intptr_t>(rel)==g_game+kSetGroupRva &&
+        const bool ok=Read(site,op) && op==0xE8 && Read(site+1,rel) && site+5+static_cast<intptr_t>(rel)==g_game+br::Gd(kSetGroupRva) &&
             Read(site-4,lea) && lea==0x07518D41u;
         g_ladderRet[k]=ok?site+5:0;
         if (ok) ++sitesOk;
@@ -1058,7 +1087,7 @@ void ZipInstall()
 {
     if (g_zipState!=0 || g_poleState==0) return;
     const HMODULE en=GetModuleHandleA("engine_x64_rwdi.dll");
-    const uintptr_t cmpAt=g_game?g_game+kZipCountCmpRva:0;
+    const uintptr_t cmpAt=g_game?g_game+::dlvr::buildrva::Gd(kZipCountCmpRva):0;   // trace 20261221_1053: the loaded build's (EGL +B18D06)
     uint16_t op=0; int disp=0; unsigned char imm=1;   // 83 3D = cmp dword ptr [rip+disp32], imm8 (little-endian 0x3D83)
     const bool listOk=cmpAt && Read(cmpAt,op) && op==0x3D83 && Read(cmpAt+2,disp) && Read(cmpAt+6,imm) && imm==0;
     g_zipList=listOk?cmpAt+7+static_cast<intptr_t>(disp)-8:0;
@@ -1071,15 +1100,17 @@ void ZipInstall()
     bool rawOk=false;
     if (InterlockedCompareExchange(&g_refuseLive,0,0)==1 && g_trueGroup) g_zipSetGroup=g_trueGroup;
     else if (g_game) {
-        __try { rawOk=std::memcmp(reinterpret_cast<const void*>(g_game+kSetGroupRva),kSetGroupBytes,sizeof(kSetGroupBytes))==0; }
+        const uintptr_t setGroupAt=g_game+::dlvr::buildrva::Gd(kSetGroupRva);   // trace 20261221_1053: EGL +B9E6C0 (calltarget row)
+        __try { rawOk=std::memcmp(reinterpret_cast<const void*>(setGroupAt),kSetGroupBytes,sizeof(kSetGroupBytes))==0; }
         __except(EXCEPTION_EXECUTE_HANDLER) { rawOk=false; }
-        g_zipSetGroup=rawOk?reinterpret_cast<SetGroupFn>(g_game+kSetGroupRva):nullptr;
+        g_zipSetGroup=rawOk?reinterpret_cast<SetGroupFn>(setGroupAt):nullptr;
     }
     // trace 20261201_2140: the drop (ChangeState) - optional: a failed check leaves letting go WITHOUT a drop and says so below
     bool dropOk=false;
-    if (g_game) { __try { dropOk=std::memcmp(reinterpret_cast<const void*>(g_game+kZipDropRva),kZipDropBytes,sizeof(kZipDropBytes))==0; }
+    const uintptr_t dropAt=g_game?g_game+::dlvr::buildrva::Gd(kZipDropRva):0;   // trace 20261221_1053: EGL +DD59D0
+    if (g_game) { __try { dropOk=std::memcmp(reinterpret_cast<const void*>(dropAt),kZipDropBytes,sizeof(kZipDropBytes))==0; }
                   __except(EXCEPTION_EXECUTE_HANDLER) { dropOk=false; } }
-    g_zipDrop=dropOk?reinterpret_cast<ZipStateFn>(g_game+kZipDropRva):nullptr;
+    g_zipDrop=dropOk?reinterpret_cast<ZipStateFn>(dropAt):nullptr;
     const bool parts=listOk && g_zipName && g_zipRenderable && g_zipSetGroup;
     bool hooked=false; int attempts=0;
     if (parts)
@@ -1713,10 +1744,11 @@ bool ResetFallHeight(uintptr_t player)
     const uintptr_t game=reinterpret_cast<uintptr_t>(GetModuleHandleA("gamedll_x64_rwdi.dll"));
     if (!game) return false;
     using Fn=void(__fastcall*)(uintptr_t);
-    const auto fn=reinterpret_cast<Fn>(game+0xBD9CE0);
+    const uintptr_t at=game+::dlvr::buildrva::Gd(0xBD9CE0);   // trace 20261221_1053: the loaded build's (EGL +BD9180, the 23 bytes equal)
+    const auto fn=reinterpret_cast<Fn>(at);
     if (state==0) {
         bool same=false;
-        __try { same=std::memcmp(reinterpret_cast<const void*>(game+0xBD9CE0),kBytes,sizeof(kBytes))==0; }
+        __try { same=std::memcmp(reinterpret_cast<const void*>(at),kBytes,sizeof(kBytes))==0; }
         __except(EXCEPTION_EXECUTE_HANDLER) { same=false; }
         if (!same) {
             state=-1;
@@ -1826,7 +1858,7 @@ void MotorFailure(const char* reason)
 bool OwnedBody(uintptr_t full, uintptr_t body)
 {
     uintptr_t vt=0,current=0;
-    return full && body && Read(full,vt) && vt==g_engine+0x86DC38 && Read(full+0x710,current) && current==body;
+    return full && body && g_walkVt && Read(full,vt) && vt==g_walkVt && Read(full+0x710,current) && current==body;   // g_walkVt: Resolve
 }
 bool GravityMatches(uintptr_t body,int enabled)
 {
@@ -1858,7 +1890,7 @@ bool ClimbLaunchVelocity(uintptr_t player, const float v[3], const char** why)
 {
     *why="ok";
     if (!player || !v || !std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) { *why="no player / a non-finite velocity"; return false; }
-    if (!Resolve()) { *why="not the exact verified Steam build (climbing's SHA guard)"; return false; }
+    if (!Resolve()) { *why="not an exact verified Steam or Epic build (climbing's SHA guard)"; return false; }
     uintptr_t move=0, mvt=0;
     if (!Read(player+2976,move) || !move || !Read(move,mvt) || !mvt) { *why="PlayerDI+2976 unreadable"; return false; }
     if (mvt!=g_moveVtable) {
@@ -3004,6 +3036,24 @@ void ClimbBeforeStep(void* fullPtr)
         g_sideWinReq*=0.85f; g_sideWinGot*=0.85f;
         if (g_sideWinReq<=0.004f) InterlockedExchange(&g_sideBlocked,0);
     }
+    if (g_stranded.armed && g_stranded.full==full) {
+        // trace 20261221_1215: the stranded lease's object steps again - restore it before its native step, under today's rules.
+        const GravityLease s=g_stranded;
+        g_stranded={};
+        if (!OwnedBody(s.full,s.body)) {
+            // [PROBE: CLIMB] gate=climbing_enable  site=HEADSET  log-only=yes
+            LOG("[CLIMB] STRANDED DROPPED: walk %p no longer owns body %p - no write (a stale pointer is never written)",
+                reinterpret_cast<void*>(s.full),reinterpret_cast<void*>(s.body));
+        } else if (!SetGravity(s.body,s.previous) || !GravityMatches(s.body,s.previous)) {
+            g_stranded=s; // Retry on this object's next pre-step, as the owning lease does.
+            MotorFailure("native gravity restore readback failed (stranded lease)");
+        } else {
+            InterlockedIncrement64(&g_diag.restores);
+            // [PROBE: CLIMB] gate=climbing_enable  site=HEADSET  log-only=yes
+            LOG("[CLIMB] STRANDED RESTORED: walk %p body %p gravity back to %d before its native step",
+                reinterpret_cast<void*>(s.full),reinterpret_cast<void*>(s.body),s.previous);
+        }
+    }
     if (g_restore.armed && g_restore.full==full) {
         const GravityLease restore=g_restore;
         g_restore={};
@@ -3054,6 +3104,16 @@ void ClimbAfterStep(void* fullPtr,float dt)
     ReleaseSRWLockExclusive(&g_commandLock);
     if (!valid && command.mantleRequest) return; // Handoff raced this callback before any physical write.
     if (!valid || !Finite(velocity)) { ClimbCancel("physics step: no valid command"); return; }
+    if (g_restore.armed && g_restore.full!=n.full && !g_stranded.armed) {
+        // trace 20261221_1215 (RUN LF1): the game swapped the player's walk object inside the one-step window after a motor step. The old
+        // object's lease moves aside - ClimbBeforeStep restores it before that object steps again - and the motor goes on with this one.
+        g_stranded=g_restore;
+        g_restore={};
+        // [PROBE: CLIMB] gate=climbing_enable  site=HEADSET  log-only=no
+        LOG("[CLIMB] STRANDED: the walk object changed before its gravity restore (walk %p body %p gravity %d -> now walk %p) - kept for that "
+            "object's next pre-step; climbing goes on",reinterpret_cast<void*>(g_stranded.full),reinterpret_cast<void*>(g_stranded.body),
+            g_stranded.previous,reinterpret_cast<void*>(n.full));
+    }
     if (g_restore.armed) { MotorFailure("previous owning body's gravity has not been restored"); return; }
     Vec3 previousVelocity{},previousForce{};
     unsigned char flags=0;
@@ -3160,7 +3220,7 @@ bool ClimbPoleHidesPrompt(void* trigger)
 {
     if (!trigger || !ClimbingEnable || InterlockedCompareExchange(&g_refuseLive,0,0)!=1 || g_ready!=1 || g_motorFault) return false;
     uintptr_t vt=0;
-    if (!Read(reinterpret_cast<uintptr_t>(trigger),vt) || !g_game || vt!=g_game+kLadderDiVt || CoopNetPeers(nullptr,0)!=0) return false;
+    if (!Read(reinterpret_cast<uintptr_t>(trigger),vt) || !g_game || vt!=g_ladderVt || CoopNetPeers(nullptr,0)!=0) return false;
     if (!InterlockedExchange(&g_promptSaid,1))
         LOG("[CLIMBPOLE] LADDER PROMPT hidden - the HUD's use prompt for ladder / pipe %p (LadderDI) is updated with no trigger while the "
             "game's own ladder start is refused (logged once)",trigger);

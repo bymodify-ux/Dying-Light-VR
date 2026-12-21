@@ -23,6 +23,8 @@
 // LidHandPoll on the pad thread. They share a seqlocked list and a few interlocked longs only.
 #include "lidhand.h"
 #include "fusehand.h"       // FuseHandTick / FuseHandHolding / FuseHandBusy - the fuse panels by hand (trace 20261204_1118)
+#include "gravglove.h"      // GravGloveTick / GravGloveOwns - the gravity gloves (trace 20261221_1420)
+#include "gravglove_logic.h"  // gglove::EaseSmooth / BlendRigid34 - the glove flight's pose
 #include "switchhand.h"     // SwitchHandTick / SwitchHandHolding / SwitchHandBusy - the lever / safe-zone switch by hand (trace 20261209_1435)
 
 #include "boneblend.h"      // RigGripWorldRead (game world grip pose)
@@ -419,6 +421,14 @@ struct HandState {
     bool     promoteSaid = false;  // the "stays carried / draw waiting" line said once per carry
     bool     waitSaid = false;     // fix list F3a (trace 20261211_1420): the "waits for the game's removal" line said once per carry
     float    backdated = -1.0f;    // fix list F3a: the +1304 the stop call stamped (-1 = not back-dated) - for the CAUGHT line
+    // THE GRAVITY GLOVES' FLIGHT (trace 20261221_1420): this carry was a glove pull - the root elements' worlds just BEFORE the attach
+    // (gloveElem / gloveW0, element order); the placement blends from them to the drawn hand over gloveMs (EaseSmooth), then is today's.
+    bool     gloveFly = false;
+    LONGLONG gloveQpc0 = 0;
+    double   gloveMs = 0.0;
+    int      gloveN = 0;
+    int      gloveElem[kMaxPlaced] = {};
+    float    gloveW0[kMaxPlaced][12] = {};
 };
 HandState g_hand[2];            // 0 = right, 1 = left (RigGripWorldRead's sides)
 volatile LONG g_busy[2] = {};   // tick -> pad: this hand owns a lid / item, or is next to one
@@ -516,6 +526,18 @@ bool SafeParentWorld(void* obj, int elem, float out[12])
     __try {
         const int p = g_getParent(obj, elem);
         const float* m = p >= 0 ? g_getWorldElem(obj, p) : g_getXform(static_cast<char*>(obj) + kCtlObjOff);
+        if (!m) { return false; }
+        memcpy(out, m, 12 * sizeof(float));
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// An element's own world (the gravity gloves' flight start, trace 20261221_1420) - the same reader SafeParentWorld uses.
+bool SafeElemWorld(void* obj, int elem, float out[12])
+{
+    if (!g_getWorldElem || !obj) { return false; }
+    __try {
+        const float* m = g_getWorldElem(obj, elem);
         if (!m) { return false; }
         memcpy(out, m, 12 * sizeof(float));
         return true;
@@ -690,6 +712,13 @@ bool     g_catchIdOk = false;
 bool     g_catchIgn = false;       // fix list F1 (trace 20261211_1420): the tracked item's 3 s player ignore is set (removed at its end)
 void*    g_catchIgnObj = nullptr;  // ... on this item
 void*    g_catchTake[2] = {};      // this tick's caught item per hand (0 right, 1 left) - the per-hand take block takes it
+// THE GRAVITY GLOVES' TAKE (trace 20261221_1420): GravGloveTick (game thread, before the hands) names one item per hand; the per-hand take
+// block takes it this tick (as the catch, without the catch's stop / back-date and without a grip edge). Result read by LidHandGloveResult.
+void*       g_gloveTake[2] = {};
+int         g_gloveKind[2] = {};
+double      g_gloveFlightMs[2] = {};
+int         g_gloveResult[2] = {};   // 0 none, 1 taken, -1 refused
+const char* g_gloveWhy[2] = {};
 float    g_catchDist[2] = {};
 volatile LONG g_nCatch = 0, g_nCatchEnd = 0, g_nDrawn = 0;
 
@@ -1032,6 +1061,17 @@ bool CarriableNow(void* obj, void* player)
             yes ? "PUBLISHED (grabbable)" : "*** NOT published ***");
     }
     return yes;
+}
+// THE ITEM KINDS (trace 20261120_2210, INV-758) - one rule for LidHandOnNearby and the gravity gloves (trace 20261221_1420): a chest item,
+// a DroppedItem / Flare, a placed spawner (it IS the item), a carriable the game would let the player take NOW; -1 = none of them. A
+// container is tested by the caller first. player == nullptr never asks the carriable test (CarriableNow refuses without a player).
+int ItemKindOf(void* obj, void* player)
+{
+    return IsVt(obj, g_vtItem) ? static_cast<int>(lh::ItemKind::Chest)
+         : (IsVt(obj, g_vtDropped) || IsVt(obj, g_vtFlare)) ? static_cast<int>(lh::ItemKind::Dropped)
+         : (IsVt(obj, g_vtSpawner) || IsVt(obj, g_vtSpawnerR) || IsVt(obj, g_vtSpawnerC)) ? static_cast<int>(lh::ItemKind::Spawner)
+         : CarriableNow(obj, player) ? static_cast<int>(lh::ItemKind::Carriable)
+         : -1;
 }
 // QPC ticks -> ms (the rig's grip read carries its QPC)
 double QpcMs(long long qpc)
@@ -1924,6 +1964,7 @@ void ReleaseItem(int side, bool lost, bool explodedLive = false, bool promote = 
 {
     HandState& H = g_hand[side];
     if (!H.item) { return; }
+    H.gloveFly = false;   // a glove pull let go mid-flight (trace 20261221_1420): today's let-go below, no more blend
     void* item = H.item;
     if (lost) {
         HandCarryForget(H.carry, "lidhand: the container left the opened state");
@@ -2149,7 +2190,7 @@ void CatchTick()
         g_catchIgn = false;   // F1: an ignore left set ends by the game's own expiry (<= 3 s)
         return;
     }
-    WeaponCatchLandProbeTick();   // fix list F1c (trace 20261211_1420): the landing probe's install - one load once live
+    // (the landing detour's install moved to LidHandTick - trace 20261221_1000: the landing take rides lid_by_hand, not this switch)
     const dlvr::wcatch::Params prm{ LootReachM, dlvr::wcatch::kMaxTrackMs };
     dlvr::wcatch::Input in{};
     for (int h = 0; h < 2; ++h) {   // the decision's order: 0 left, 1 right
@@ -2504,11 +2545,7 @@ bool LidHandOnNearby(void* player, void* const* gameData, unsigned gameCount, vo
             }
         } else if (ni < kMaxPub) {
             // a chest item, or a world item (trace 20261120_2210, INV-758): a DroppedItem / Flare, or a placed spawner (it IS the item)
-            const int kind = IsVt(obj, g_vtItem) ? static_cast<int>(lh::ItemKind::Chest)
-                           : (IsVt(obj, g_vtDropped) || IsVt(obj, g_vtFlare)) ? static_cast<int>(lh::ItemKind::Dropped)
-                           : (IsVt(obj, g_vtSpawner) || IsVt(obj, g_vtSpawnerR) || IsVt(obj, g_vtSpawnerC)) ? static_cast<int>(lh::ItemKind::Spawner)
-                           : CarriableNow(obj, player) ? static_cast<int>(lh::ItemKind::Carriable)
-                           : -1;
+            const int kind = ItemKindOf(obj, player);   // the shared rule (trace 20261221_1420 - the same expression, moved)
             if (kind >= 0 && SafeBox(obj, ibox[ni])) {
                 items[ni] = obj; ikind[ni] = kind; ++ni;
                 if (kind != static_cast<int>(lh::ItemKind::Chest)) { ++nw; }
@@ -2766,8 +2803,14 @@ void LidHandTick()
     };
     // F5a, THE GUN THROW (trace 20261211_1656): decided before the catch (its record is read by PromoteTake / CatchTick, later ticks).
     GunThrowTick();
+    // THE LANDING DETOUR's INSTALL (fix list F1c, trace 20261211_1420; moved here from CatchTick by trace 20261221_1000): every tick with
+    // lid_by_hand on - its detour clears the game's 3 s take refusal on a weapon the player threw once it lands. One load once live.
+    WeaponCatchLandProbeTick();
     // THE GRIP THROW's CATCH (plan 2026-12-11 Task 7, trace 20261211_1500): decided before the hands, taken by them below this tick.
     CatchTick();
+    // THE GRAVITY GLOVES (trace 20261221_1420): decided after the catch, before the hands - a pull names its item in g_gloveTake[side],
+    // which the hand's take block below takes this tick. gravity_gloves=0 -> one bool test.
+    GravGloveTick();
     for (int side = 0; side < 2; ++side) {
         HandState& H = g_hand[side];
         float sq = 0.0f;
@@ -2828,9 +2871,25 @@ void LidHandTick()
                 float D0[12], D[12];
                 bool okAll = RigDrawnHolderRead(side, D0);
                 if (okAll) { Mul34(D0, H.rel, D); }   // the approved grip's item frame (identity rel = today's placement; trace 20261120_2057)
+                // THE GRAVITY GLOVES' FLIGHT (trace 20261221_1420): from where the item lay (W0) to this placement over gloveMs, eased;
+                // u >= 1 ends it and every later tick is exactly today's placement.
+                float u = 1.0f;
+                if (H.gloveFly) {
+                    LARGE_INTEGER gq;
+                    QueryPerformanceCounter(&gq);
+                    const double el = QpcMs(gq.QuadPart) - QpcMs(H.gloveQpc0);
+                    u = H.gloveMs > 0.0 ? static_cast<float>(el / H.gloveMs) : 1.0f;
+                    if (u >= 1.0f) { H.gloveFly = false; u = 1.0f; }
+                }
+                const float ue = gglove::EaseSmooth(u);
                 for (int k = 0; okAll && k < H.placeN; ++k) {
                     float W[12];
                     Mul34(D, H.placeLocal[k], W);
+                    if (ue < 1.0f && k < H.gloveN && H.gloveElem[k] == H.placeElem[k]) {
+                        float Wb[12];
+                        gglove::BlendRigid34(H.gloveW0[k], W, ue, Wb);
+                        memcpy(W, Wb, sizeof(W));
+                    }
                     okAll = SafeSetWorld(H.item, H.placeElem[k], W);
                 }
                 if (!okAll && !H.placeSaidFail) {
@@ -2986,7 +3045,7 @@ void LidHandTick()
         // (a caught weapon is taken without a gather snapshot - plan 2026-12-11 Task 7; s reads empty then)
         // step 2 W7 (trace 20261211_1530): the hand holding the left-wielded weapon grabs nothing new (a lid, an item, a catch)
         const bool wieldBusy = side == 1 && WeaponHandLeft();
-        if (!passed && !wieldBusy && H.lid < 0 && !H.item && haveHand && (haveSnap || g_catchTake[side])) {
+        if (!passed && !wieldBusy && H.lid < 0 && !H.item && haveHand && (haveSnap || g_catchTake[side] || g_gloveTake[side])) {
             float dl[kMaxPub], di[kMaxPub];
             for (int i = 0; i < s.ni; ++i) {
                 di[i] = -1.0f;
@@ -3103,10 +3162,30 @@ void LidHandTick()
             // THE GRIP THROW's CATCH (plan 2026-12-11 Task 7): CatchTick named this hand's caught weapon this tick - it is THE item taken
             // (not the snapshot's nearest; its flying skip and the carried-items block above are not reached for it).
             void* const caught = g_catchTake[side];
-            if ((caught || (edge && !g_padOwned[side] && bi >= 0)) && body) {
+            // THE GRAVITY GLOVES (trace 20261221_1420): GravGloveTick named this hand's pulled item this tick - taken here like the catch
+            // (not the snapshot's nearest; no grip edge - the grip is held), but without the catch's stop / back-date. The catch keeps
+            // priority (a glove take that loses to it is refused below).
+            void* const gloved = caught ? nullptr : g_gloveTake[side];
+            if ((caught || gloved || (edge && !g_padOwned[side] && bi >= 0)) && body) {
                 if (caught) { g_catchTake[side] = nullptr; }
-                void* item = caught ? caught : s.item[bi];
-                const lh::ItemKind kind = caught ? lh::ItemKind::Dropped : static_cast<lh::ItemKind>(s.ikind[bi]);
+                if (gloved) { g_gloveTake[side] = nullptr; }
+                void* item = caught ? caught : gloved ? gloved : s.item[bi];
+                const lh::ItemKind kind = caught ? lh::ItemKind::Dropped
+                                        : gloved ? static_cast<lh::ItemKind>(g_gloveKind[side]) : static_cast<lh::ItemKind>(s.ikind[bi]);
+                // the glove flight's start (trace 20261221_1420): each ROOT element's world BEFORE the attach, in element order - the
+                // order the placement latch below walks them (an attach does not change the item's own element parents)
+                H.gloveN = 0;
+                if (gloved) {
+                    int nE = 0;
+                    if (g_elemNum && SafeElemNum(item, &nE)) {
+                        for (int e = 0; e < nE && H.gloveN < kMaxPlaced; ++e) {
+                            int par = -2;
+                            if (SafeElemParent(item, e, &par) && par < 0 && SafeElemWorld(item, e, H.gloveW0[H.gloveN])) {
+                                H.gloveElem[H.gloveN++] = e;
+                            }
+                        }
+                    }
+                }
                 // A PILE (HeavyObjectsSpawner, trace 20261126_1500): its own spawn once, then the object it handed out is the one taken
                 if (kind == lh::ItemKind::Carriable && IsVt(item, g_vtHeavySpawner)) {
                     // only when the take can follow (review minor 4, trace 20261126_1800): a spawn whose take is refused leaves its
@@ -3158,6 +3237,16 @@ void LidHandTick()
                     H.promoteSaid = false;
                     H.waitSaid = false;
                     H.backdated = backRc == 1 ? stampWas : -1.0f;
+                    // a glove pull (trace 20261221_1420): fly from W0 when every start pose was read, else the snap (today's take)
+                    H.gloveFly = gloved != nullptr && H.gloveN > 0;
+                    if (gloved) {
+                        LARGE_INTEGER gq;
+                        QueryPerformanceCounter(&gq);
+                        H.gloveQpc0 = gq.QuadPart;
+                        H.gloveMs = g_gloveFlightMs[side];
+                        g_gloveResult[side] = 1;
+                        g_gloveWhy[side] = H.gloveFly ? "taken - it flies to the hand" : "taken - SNAP (no start pose read: no flight)";
+                    }
                     if (caught) {
                         LARGE_INTEGER cq;
                         QueryPerformanceCounter(&cq);
@@ -3211,6 +3300,9 @@ void LidHandTick()
                         }
                         sprintf_s(placeText, " | placed from the drawn hand: %d root element(s) of %d", H.placeN, nEl);
                     }
+                    // a glove flight starts where the item lay THIS tick too (the placement above ran before the take; without this
+                    // write the item would sit on the holder for one frame)
+                    for (int k = 0; H.gloveFly && k < H.gloveN; ++k) { SafeSetWorld(item, H.gloveElem[k], H.gloveW0[k]); }
                     // The item's mesh, once per take (trace 20261120_1905): the base name every per-item pose row is keyed by.
                     char itemMesh[96] = "(name not read)";
                     {
@@ -3275,6 +3367,10 @@ void LidHandTick()
                     LOG("lidhand: [LIDHAND] REFUSED take of %s item %p (%s hand): home element %d, hand element %d - not carried%s",
                         KindName(kind), item, kSideName[side], home, onElem,
                         world ? " (a world item: see WORLD TAKE REFUSED / WORLD CARRY for the reason)" : "");
+                    if (gloved) {
+                        g_gloveResult[side] = -1;
+                        g_gloveWhy[side] = "lidhand's take refused (see the REFUSED take line above)";
+                    }
                     if (caught) {
                         // [PROBE: GRIPTHROW] gate=weapon_throw_grip  site=HEADSET  log-only=no
                         LOG("lidhand: [GRIPTHROW] CATCH TAKE REFUSED %s hand: weapon %p | stop call %s | %s", kSideName[side], item,
@@ -3399,6 +3495,15 @@ void LidHandTick()
                                                          : "the hand already holds a lid / an item");
             g_catchTake[side] = nullptr;
         }
+        if (g_gloveTake[side]) {
+            // THE GRAVITY GLOVES (trace 20261221_1420): a pull named for this hand that its take block did not take this tick - refused
+            // with the reason, never kept for a later tick
+            g_gloveResult[side] = -1;
+            g_gloveWhy[side] = !body ? "no player body model" : !haveHand ? "no game-world hand this tick"
+                             : passed ? "this press passed a weapon" : wieldBusy ? "the left hand wields a weapon"
+                             : (H.lid >= 0 || H.item) ? "the hand already holds a lid / an item" : "the catch took this hand this tick";
+            g_gloveTake[side] = nullptr;
+        }
         InterlockedExchange(&g_busy[side], isNear ? 1 : 0);
         InterlockedExchange(&g_zone[side], inZone ? 1 : 0);
     }
@@ -3459,8 +3564,9 @@ void LidHandPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1,
     InterlockedExchange(&g_padOwned[0], downR && rightOwned ? 1 : 0);
     // a fuse in / within reach of the hand withholds its bumper too (trace 20261204_1118 - the lids' rule)
     // ... and a switch handle in / within reach of the hand (trace 20261209_1435)
-    withholdL1 = downL && !leftOwned && (g_busy[1] != 0 || FuseHandBusy(1) || SwitchHandBusy(1));
-    withholdR1 = downR && !rightOwned && (g_busy[0] != 0 || FuseHandBusy(0) || SwitchHandBusy(0));
+    // ... and a gravity glove that shows / locks / flies a target on that hand (trace 20261221_1420 - the same rule)
+    withholdL1 = downL && !leftOwned && (g_busy[1] != 0 || FuseHandBusy(1) || SwitchHandBusy(1) || GravGloveOwns(1));
+    withholdR1 = downR && !rightOwned && (g_busy[0] != 0 || FuseHandBusy(0) || SwitchHandBusy(0) || GravGloveOwns(0));
 }
 
 bool LidHandHandInZone(int side)
@@ -3480,6 +3586,67 @@ bool LidHandCarrying(int side)
     // the swing / the climb grab withheld as for a lid item (trace 20261204_1118)
     // a switch handle in the hand too (trace 20261209_1435, spec 4.5 note - the fuse precedent: weapon hidden, R2 / swing / climb withheld)
     return g_carried[side] != nullptr || FuseHandHolding(side) || SwitchHandHolding(side);
+}
+
+// ---- THE GRAVITY GLOVES' hand-offs (trace 20261221_1420; spec 2026-12-21-gravity-gloves-design §7 items 3 / 8) ----
+int LidHandGloveClassify(void* obj, void* player, float box[6])
+{
+    (void)player;   // the carriable test is never asked: carriables are not the gloves' (Jay: "I don't agree with it being able to grab
+                    // other objects")
+    if (!LidByHand || g_ready != 1 || !obj || !box || IsVt(obj, g_vtContainer)) { return -1; }
+    const int k = ItemKindOf(obj, nullptr);
+    if (k < 0 || k == static_cast<int>(lh::ItemKind::Carriable)) { return -1; }
+    return SafeBox(obj, box) ? k : -1;
+}
+
+bool LidHandGloveEligible(void* obj, int kind)
+{
+    if (!LidByHand || g_ready != 1 || !obj) { return false; }
+    if (obj == g_carried[0] || obj == g_carried[1]) { return false; }   // the in-reach take's rule (trace 20261124_1950)
+    if (ItemKindOf(obj, nullptr) != kind) { return false; }              // still the object it was published as
+    if (kind == static_cast<int>(lh::ItemKind::Dropped)) {
+        unsigned char flying = 0;                                         // a DroppedItem flying to a target is not taken
+        return SafeReadByte(reinterpret_cast<uintptr_t>(obj) + kDropFlyingOff, &flying) && !flying;
+    }
+    if (kind == static_cast<int>(lh::ItemKind::Chest)) {
+        uintptr_t owner = 0;                                              // a chest item only while its container is OPENED
+        return ReadPtr(reinterpret_cast<uintptr_t>(obj) + kItemOwnerOff, &owner) && IsVt(reinterpret_cast<void*>(owner), g_vtContainer) &&
+               State(reinterpret_cast<void*>(owner)) == kStateOpened;
+    }
+    return kind == static_cast<int>(lh::ItemKind::Spawner);
+}
+
+bool LidHandGloveTake(int side, void* obj, int kind, double flightMs)
+{
+    if (!LidByHand || g_ready != 1 || side < 0 || side > 1 || !obj) { return false; }
+    const HandState& H = g_hand[side];
+    if (H.item || H.lid >= 0 || g_gloveTake[side] || g_catchTake[side]) { return false; }
+    g_gloveTake[side] = obj;
+    g_gloveKind[side] = kind;
+    g_gloveFlightMs[side] = flightMs;
+    g_gloveResult[side] = 0;
+    g_gloveWhy[side] = nullptr;
+    return true;
+}
+
+int LidHandGloveResult(int side, const char** why)
+{
+    if (side < 0 || side > 1) { return 0; }
+    const int r = g_gloveResult[side];
+    if (why) { *why = g_gloveWhy[side] ? g_gloveWhy[side] : ""; }
+    g_gloveResult[side] = 0;
+    return r;
+}
+
+bool LidHandObjIdentity(void* obj, int* id, bool* dying)
+{
+    if (!LidByHand || g_ready != 1 || !id || !dying) { return false; }
+    return ObjIdentity(obj, id, dying);
+}
+
+const char* LidHandKindName(int kind)
+{
+    return kind >= 0 && kind <= static_cast<int>(lh::ItemKind::Carriable) ? KindName(static_cast<lh::ItemKind>(kind)) : "?";
 }
 
 bool LidHandIsCarriable(void* obj)

@@ -49,7 +49,7 @@ constexpr uintptr_t kRestoreRet[] = {
     0xBE0839,   // +BE0770 :57
     0xD3F6C3,   // +D3F5E0 :43 (LockpickController::Stop)
     0xD85215,   // +D851A0 :22
-    0xDB225B,   // +DB1D10 :286 (the melee controller) - NO exact EGL translation (egl_rva_table: fingerprints differ)
+    0xDB225B,   // +DB1D10 :286 (the melee controller) - EGL +DB16FB (row added 2026-12-21 by egl_rva_table's fnshift rule; trace 20261221_1053)
     0xDD15E4,   // +DD1560 :23
     0xDD29BA,   // +DD1AD0 :1169
     0xDD4C30,   // +DD4BF0 :14

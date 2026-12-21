@@ -4531,6 +4531,7 @@ uintptr_t   g_lastItem[2] = {0, 0};
 // finger tracking completely"): its InventoryItem's type is 10. Written once per item change by CheckHeldItems; read ONLY by the finger
 // rules (SubtreeGripWatch, FingerTrackApply, BaArmElem), which treat a fists hand as EMPTY. Everything else keeps the fists as a held
 // melee item (WeaponVis - the swing, melee throw, melee_r2_suppress).
+// + RigHeldFists (trace 20261221_1150): swing.cpp reads hand 0's flag - with the fists out the swing watches BOTH controllers.
 volatile LONG g_heldFists[2] = { 0, 0 };
 char        g_lastItemClass[2][64] = {};
 int         g_lastItemElems[2] = {0, 0};
@@ -25492,6 +25493,9 @@ void __fastcall HookCorrectItem(void* entity, int hand)
     const uintptr_t e   = reinterpret_cast<uintptr_t>(entity);
     const uintptr_t ent = BoneProbeCapturedEntity();
     const uintptr_t mdl = reinterpret_cast<uintptr_t>(BoneProbeCapturedModel());
+    // [LOADBEARING: rig_player_live_guard] nothing captured: offer this body to the capture (trace 20261220_1835). The call runs for
+    // both hands on every update, item or not (INV-409). COST: captured = one compare; uncaptured = seven guarded loads, a clock read.
+    if (!ent) { BoneProbeOfferVis(e); }
     bool mine = false;
     // Both captured pointers are compared because it is NOT established which one
     // this function's param_1 is. The counters say which matched, so one run
@@ -36981,6 +36985,10 @@ int   g_pinElem[kSubtreePinCount]     = {};
 // g_pinHave means "we have a pose for this pin"; g_pinSuppressed means "do not drive this
 // pin at all, whatever we have". The capture MUST honour it or the release is a no-op.
 bool  g_pinSuppressed[kSubtreePinCount] = {};
+// INV-782 (trace 20261220_1742): 12 of the 26 player arm models have no finger01extra bone (a leaf under finger01 - nothing hangs off it).
+// true = this pin is one of those two AND this model lacks it: the "every pin latched?" checks leave it out instead of waiting for ever.
+// Set only by PinMarkAbsent (element -1 and the authored pose zeroed FIRST); cleared on a model change. Any other missing pin still refuses.
+volatile bool g_pinAbsent[kSubtreePinCount] = {};
 int   g_pinParentSeen[kSubtreePinCount] = {};
 uintptr_t g_pinModel = 0;        // the model the captures belong to
 volatile LONG64 g_pinWrites = 0;
@@ -37244,6 +37252,21 @@ void SubtreePinsForget()
     g_pinModel = 0;
 }
 
+// INV-782: is pin i a finger01extra this model does not have? Then its element (0 = the root until latched, or the previous outfit's
+// number) and authored pose are dropped, element first, and the pin is marked absent. Tick thread, after ElemMapEnsure.
+bool PinMarkAbsent(uintptr_t model, int i)
+{
+    if (kSubtreePins[i].elem != 55 && kSubtreePins[i].elem != 19) { return false; }   // r_ / l_finger01extra (player_6 indices)
+    if (g_pinAbsent[i]) { return true; }
+    if (!ElemMapIsFor(model) || E6(kSubtreePins[i].elem) >= 0) { return false; }
+    g_pinElem[i] = -1;
+    MemoryBarrier();
+    for (int k = 0; k < 12; ++k) { g_pinAuthored[i][k] = 0.0f; }
+    MemoryBarrier();
+    g_pinAbsent[i] = true;
+    return true;
+}
+
 // Capture, ONCE per model. Returns the number of elements successfully latched.
 // Re-captures from scratch if the model pointer changes - a latch that belongs to a
 // different skeleton is worse than none (INV-4's family).
@@ -37251,7 +37274,7 @@ int SubtreeRestCapture(uintptr_t model)
 {
     if (!model) { return 0; }
     if (model != g_pinModel) {
-        for (int i = 0; i < kSubtreePinCount; ++i) { g_pinHave[i] = false; }
+        for (int i = 0; i < kSubtreePinCount; ++i) { g_pinHave[i] = false; g_pinAbsent[i] = false; }
         // MELEE GRIP FINGERS (2026-10-28): a RELEASED finger pin's authored latch belongs to the old model / outfit (U-50: element
         // numbers differ per outfit) - drop it so the released-pin latch below takes it again on THIS model. Element first, so
         // MeleeFingersApply (which skips pe < 0 and an unlatched authored) never pairs a new element with an old pose.
@@ -37284,6 +37307,7 @@ int SubtreeRestCapture(uintptr_t model)
             // (the reason for the skip above stands). COST: per tick, until latched: one parent read per such pin (+ one
             // AuthoredLocalForElement once the parent matches); latched or not a finger: one loop of 12 compares.
             if (!kSubtreePins[i].finger || !ElemMapIsFor(model)) { continue; }
+            if (PinMarkAbsent(model, i)) { continue; }   // INV-782
             bool authLatched = false;
             for (int k = 0; k < 12; ++k) { if (g_pinAuthored[i][k] != 0.0f) { authLatched = true; break; } }
             if (authLatched) { continue; }
@@ -37316,6 +37340,7 @@ int SubtreeRestCapture(uintptr_t model)
         const int pp = E6(kSubtreePins[i].parent);
         if (pe < 0 || pp < 0) {
             g_pinParentSeen[i] = -1;   // absent by name on this outfit - reported below
+            PinMarkAbsent(model, i);   // INV-782
             continue;
         }
         const int par = SafeElemParent(reinterpret_cast<void*>(model), pe);
@@ -37862,6 +37887,7 @@ void BowFingersApply(void* mats)
         float worst = 0.0f;
         for (int i = 0; i < kSubtreePinCount; ++i) {
             if (s_row[i] < 0) { continue; }
+            if (g_pinAbsent[i]) { ++have; continue; }   // INV-782: accounted for, never written
             if (!g_pinHave[i]) { have = -1; break; }
             ++have;
             const float* r = kBowFingers[s_row[i]].rest;
@@ -37981,6 +38007,7 @@ static bool RlfRowCheck(int ri)
     for (int i = 0; i < kSubtreePinCount; ++i) {
         const int f = g_rlfFinger[ri][i];
         if (f < 0) { continue; }
+        if (g_pinAbsent[i]) { ++have; continue; }   // INV-782: accounted for, never written
         if (!g_pinHave[i]) { return false; }
         ++have;
         const float* r = row->fingers[f].rest;
@@ -38119,6 +38146,7 @@ static void PumpFingersApply(void* mats, int cycle, float frame, bool rh)
         float worst = 0.0f;
         for (int i = 0; i < kSubtreePinCount; ++i) {
             if (s_f[i] < 0) { continue; }
+            if (g_pinAbsent[i]) { ++have; continue; }   // INV-782: accounted for, never written
             if (!g_pinHave[i]) { return; }   // not latched yet - authored pins stay, nothing claimed
             ++have;
             const float* r = f1.fingers[s_f[i]].rest;
@@ -38202,6 +38230,7 @@ static void DbFingersApply(void* mats, int anim, float frame, bool rh)
         float worst = 0.0f;
         for (int i = 0; i < kSubtreePinCount; ++i) {
             if (s_f[i] < 0) { continue; }
+            if (g_pinAbsent[i]) { ++have; continue; }   // INV-782: accounted for, never written
             if (!g_pinHave[i]) { return; }   // not latched yet - authored pins stay, nothing claimed
             ++have;
             const float* r = f0.fingers[s_f[i]].rest;
@@ -38441,6 +38470,7 @@ void MeleeFingersApply(void* mats)
         float worst = 0.0f;
         for (int i = 0; i < kSubtreePinCount; ++i) {
             if (s_row[i] < 0) { continue; }
+            if (g_pinAbsent[i]) { ++have; continue; }   // INV-782: accounted for, never written
             bool latched = false;
             for (int k = 0; k < 12; ++k) { if (g_pinAuthored[i][k] != 0.0f) { latched = true; break; } }
             if (!latched) { have = -1; break; }
@@ -38579,6 +38609,7 @@ void HandFreezeApply(void* mats)
     const uintptr_t item = g_lastItem[0];
     if (!item || g_heldFists[0]) { hf::g_have = false; return; }   // empty / fists: finger tracking owns the hand
     for (int k = 0; k < hf::g_n; ++k) {
+        if (g_pinAbsent[hf::g_pin[k]]) { continue; }   // INV-782: not on this model - left out of every loop below
         if (g_pinElem[hf::g_pin[k]] < 0) {
             if (!InterlockedExchange(&hf::g_saidRefuse, 1)) {
                 // [PROBE: HANDFREEZE] gate=item_rel_hold  site=HEADSET  log-only=no
@@ -38595,7 +38626,10 @@ void HandFreezeApply(void* mats)
     const bool blending = !on && endMs > 0 && now - static_cast<ULONGLONG>(endMs) < blendMs;
     if (!on && !blending) {   // the store: the hand as the writers above left it this pass (the pre-move shape)
         bool ok = true;
-        for (int k = 0; k < hf::g_n && ok; ++k) { ok = hf::ReadM(mats, g_pinElem[hf::g_pin[k]], hf::g_store[k]); }
+        for (int k = 0; k < hf::g_n && ok; ++k) {
+            const int pe = g_pinElem[hf::g_pin[k]];
+            if (pe >= 0) { ok = hf::ReadM(mats, pe, hf::g_store[k]); }
+        }
         hf::g_have = ok;
         hf::g_item = item;
         return;
@@ -38609,7 +38643,10 @@ void HandFreezeApply(void* mats)
         return;
     }
     if (on) {
-        for (int k = 0; k < hf::g_n; ++k) { hf::WriteM(mats, g_pinElem[hf::g_pin[k]], hf::g_store[k]); }
+        for (int k = 0; k < hf::g_n; ++k) {
+            const int pe = g_pinElem[hf::g_pin[k]];
+            if (pe >= 0) { hf::WriteM(mats, pe, hf::g_store[k]); }
+        }
         InterlockedIncrement64(&hf::g_writes);
         if (!InterlockedExchange(&hf::g_saidFirst, 1)) {
             // [PROBE: HANDFREEZE] gate=item_rel_hold  site=HEADSET  log-only=no
@@ -38623,6 +38660,7 @@ void HandFreezeApply(void* mats)
     const float t = static_cast<float>(now - static_cast<ULONGLONG>(endMs)) / static_cast<float>(blendMs);
     for (int k = 0; k < hf::g_n; ++k) {
         const int pe = g_pinElem[hf::g_pin[k]];
+        if (pe < 0) { continue; }   // INV-782
         float live[12];
         if (!hf::ReadM(mats, pe, live)) { continue; }
         float qa[4], qb[4], q[4];
@@ -38696,6 +38734,7 @@ static void ThrowableFingersPass(void* mats, bool left)
         for (int j = 0; j < kThrowPinCount; ++j) {
             const int i = s_pin[j];
             if (i < 0) { ++missing; continue; }
+            if (g_pinAbsent[i]) { ++have; continue; }   // INV-782: accounted for, never written
             bool latched = false;
             for (int k = 0; k < 12; ++k) { if (g_pinAuthored[i][k] != 0.0f) { latched = true; break; } }
             if (!latched) { return; }   // not latched yet - nothing written, nothing claimed
@@ -38820,8 +38859,9 @@ void BuggyFingersApply(void* mats)
                 if (i < 0) { ++missing; continue; }
                 bool latched = false;
                 for (int k = 0; k < 12; ++k) { if (g_pinAuthored[i][k] != 0.0f) { latched = true; break; } }
-                if (!latched) { return; }   // not latched yet - nothing written, nothing claimed
+                if (!latched && !g_pinAbsent[i]) { return; }   // not latched yet - nothing written, nothing claimed
                 ++have;
+                if (!latched) { continue; }   // INV-782: accounted for, never written
                 for (int k = 0; k < 9; ++k) {
                     const float dd = std::fabs(g_pinAuthored[i][(k / 3) * 4 + (k % 3)] - kBuggyPinRest[sd][j][k]);
                     if (dd > worst) { worst = dd; worstPin = j; }
@@ -38936,6 +38976,7 @@ void FingerTrackApply(void* mats)
             for (int j = 0; j < kFtPinCount && all; ++j) {
                 const int i = s_pin[s][j];
                 if (i < 0) { ++missing; continue; }
+                if (g_pinAbsent[i]) { continue; }   // INV-782: accounted for, never written
                 bool latched = false;
                 for (int k = 0; k < 12; ++k) { if (g_pinAuthored[i][k] != 0.0f) { latched = true; break; } }
                 if (!latched) { all = false; break; }
@@ -38961,6 +39002,7 @@ void FingerTrackApply(void* mats)
         if (reason == 0) {
             for (int j = 0; j < kFtPinCount; ++j) {
                 const int i = s_pin[s][j];
+                if (i >= 0 && g_pinAbsent[i]) { continue; }   // INV-782
                 if (i < 0 || (g_pinSuppressed[i] && !swHold) || g_pinElem[i] < 0) { reason = 2; break; }
             }
         }
@@ -39019,6 +39061,7 @@ void FingerTrackApply(void* mats)
         for (int j = 0; j < kFtPinCount; ++j) {
             const int i = s_pin[s][j];
             const int pe = g_pinElem[i];
+            if (pe < 0) { continue; }   // INV-782: a finger01extra this model does not have
             const float* A = g_pinAuthored[i];
             if (A[0] == 0.0f && A[1] == 0.0f && A[2] == 0.0f) { continue; }   // a dropped authored pose is never written
             float q[9], t[3];
@@ -39087,6 +39130,7 @@ void LidFingersApply(void* mats)
             for (int j = 0; j < 17; ++j) {
                 const int i = s_pin[s][j];
                 if (i < 0) { ++missing; continue; }
+                if (g_pinAbsent[i]) { continue; }   // INV-782: accounted for, never written
                 bool latched = false;
                 for (int k = 0; k < 12; ++k) { if (g_pinAuthored[i][k] != 0.0f) { latched = true; break; } }
                 if (!latched) { goto next_side; }   // not latched yet - nothing written, nothing claimed
@@ -39177,6 +39221,7 @@ void GunWieldFingersApply(void* mats)
         for (int j = 0; j < 17; ++j) {
             const int i = s_pin[j];
             if (i < 0) { ++missing; continue; }
+            if (g_pinAbsent[i]) { continue; }   // INV-782: accounted for, never written
             bool latched = false;
             for (int k = 0; k < 12; ++k) { if (g_pinAuthored[i][k] != 0.0f) { latched = true; break; } }
             if (!latched) { return; }   // not latched yet - nothing written, nothing claimed
@@ -39304,8 +39349,9 @@ void LadderFingersApply(void* mats)
                 if (i < 0) { ++missing; continue; }
                 bool latched = false;
                 for (int k = 0; k < 12; ++k) { if (g_pinAuthored[i][k] != 0.0f) { latched = true; break; } }
-                if (!latched) { return; }   // not latched yet - nothing written, nothing claimed
+                if (!latched && !g_pinAbsent[i]) { return; }   // not latched yet - nothing written, nothing claimed
                 ++have;
+                if (!latched) { continue; }   // INV-782: accounted for, never written
                 for (int k = 0; k < 9; ++k) {
                     const float dd = std::fabs(g_pinAuthored[i][(k / 3) * 4 + (k % 3)] - kLadderPinRest[sd][j][k]);
                     if (dd > worst) { worst = dd; worstPin = j; }
@@ -42775,6 +42821,14 @@ bool RigGripWorldRead(int side, float pos[3], float cWorld[9], long long* qpcOut
     for (int i = 0; i < 9; ++i) { cWorld[i] = s.cWorld[i]; }
     if (qpcOut) { *qpcOut = s.qpc; }
     return true;
+}
+
+// The left-hand fist punch (trace 20261221_1150): hand (0 RIGHT, 1 LEFT) holds the game's fists (type 10) - g_heldFists, written only by
+// CheckHeldItems. Any thread. COST: one interlocked load.
+bool RigHeldFists(int hand)
+{
+    if (hand != 0 && hand != 1) { return false; }
+    return InterlockedCompareExchange(&g_heldFists[hand], 0, 0) != 0;
 }
 
 // WRIST HUD ARM ANCHOR (trace docs/traces/20261113_1145_wrist_arm_anchor.md): side 0 right / 1 left, game world. False = never
@@ -48391,8 +48445,10 @@ bool RigNativeHangStateAllowed(uintptr_t player, uintptr_t edge)
     if (!camyaw::snap::ActiveIface(player,iface,vt) || !iface || !vt) return false;
     // EdgeGrab's facing subobject is +0x20, verified against this Steam build's RTTI.
     // Cinematic, dialogue, rope and vehicle owners cannot qualify through this exception.
+    // trace 20261221_1053: the loaded build's rva (EGL +172B6C8, the existing row) - resolved once; g_select set means the gamedll is mapped.
+    static const uintptr_t s_edgeFacVt = ::dlvr::buildrva::Gd(0x172CAF8);
     return vt-camyaw::snap::g_gd==camyaw::lookpitch::LookVt() ||
-        (iface==edge+0x20 && vt-camyaw::snap::g_gd==0x172CAF8);
+        (iface==edge+0x20 && vt-camyaw::snap::g_gd==s_edgeFacVt);
 }
 
 }  // namespace dlvr

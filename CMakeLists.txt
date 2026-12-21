@@ -154,6 +154,7 @@ add_library(LibOVRRT64_1 SHARED
     # Hand-open lids (docs/superpowers/plans/2026-11-18-hand-open-lids-phase2.md): lid bone from the hand, the game's own open /
     # take, items on the hand. The decision is lidhand_logic.h (tests/lidhand_logic_test.cpp).
     ${SRC_ROOT}/ovr2xr/lidhand.cpp
+    ${SRC_ROOT}/ovr2xr/gravglove.cpp
     # Catching the grip-thrown weapon (docs/superpowers/plans/2026-12-11-weapon-throw-catch.md Task 7, trace
     # docs/traces/20261211_1500_weapon_catch.md): the hand-off from the flight detour to lidhand's catch. The decision is
     # weaponcatch_logic.h (tests/weaponcatch_logic_test.cpp).

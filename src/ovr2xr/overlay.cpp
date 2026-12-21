@@ -2138,7 +2138,9 @@ bindcapture::Ctl ControlsReadCtl()
     GetControllerButton(kButtonX, c.x);
     GetControllerButton(kButtonY, c.y);
     GetControllerMenuButton(c.menu);
-    return c;
+    // Swap Sticks & Buttons (trace 20261220_2010): a bind is stored as the pad input the pressed control drives IN PLAY. The menu has the
+    // normal layout, so mirror here - unless the swap is still on (a control held since the menu opened), when the getters already did.
+    return (SwapSticksButtons && !PadSwapped()) ? bindcapture::Mirrored(c) : c;
 }
 
 void ControlsLoad()
@@ -2333,6 +2335,9 @@ void DrawControlsTab()
                        "slot unbound; the Menu button cancels. Two actions on one input both fire. The mod's own uses of a button "
                        "(grips, holsters, two-handed hold, looting, bow) keep priority over these. Stick directions are new and not "
                        "yet confirmed for every action.");
+    if (SwapSticksButtons) {
+        ImGui::TextWrapped("Swap Sticks & Buttons is on: the list shows the sticks and buttons you press while playing.");
+    }
     const bool pending = binds::Serialize(g_ct.cur) != g_ct.atLaunch;
     if (pending) {
         ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Restart the game to apply your changes.");
@@ -2389,7 +2394,7 @@ void DrawControlsTab()
                 if (g_ct.capAction == a && g_ct.capSlot == s) {
                     _snprintf_s(name, sizeof(name), _TRUNCATE, "Press an input...");
                 } else {
-                    bindcapture::SlotName(g_ct.cur.s[a][s], name, sizeof(name));
+                    bindcapture::SlotName(g_ct.cur.s[a][s], name, sizeof(name), SwapSticksButtons);
                 }
                 ImGui::PushID(s);
                 if (MenuButton(name, ImVec2(-FLT_MIN, 0.0f)) && g_ct.capAction < 0) {

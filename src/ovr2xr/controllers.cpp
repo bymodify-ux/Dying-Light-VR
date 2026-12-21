@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "../common/log.h"
+#include "padswap_logic.h"   // Swap Sticks & Buttons (trace 20261220_2010)
 #include "steady_logic.h"
 #include "uipin.h"          // uipin::GamePausedForMenu - the finger weights held in a pause (trace 20261113_1655)
 #include "weaponoffset.h"   // WeaponOffsetLocalM - the per-weapon grip offset (trace 20261209_1048_weapon_grip_offset)
@@ -2095,9 +2096,54 @@ bool GetControllerTrigger(Hand hand, float& outValue)
     return true;
 }
 
+// [DEP: swap_sticks_buttons] required-for=movement on the right stick and turning on the left, A/B - X/Y traded, for left-handed players
+//      (Jay 2026-12-20: "Separate option for it"; trace 20261220_2010). Independent of dominant_hand. Off = the getters below answer as
+//      they always did. Takes effect at once, from the first moment every stick, click and face button is let go. tree=INERT at 0 (one
+//      volatile load per getter call). DEFAULT 0. HEADSET: needs the controllers.
+bool SwapSticksButtons = false;
+
+namespace {
+volatile LONG g_padSwapped = 0;   // the mapping in force (PadSwapPoll writes, every getter reads)
+}  // namespace
+
+bool PadSwapped() { return g_padSwapped != 0; }
+
+void PadSwapPoll(bool offHere)
+{
+    static padswap::Latch s_latch;
+    static bool s_first = true;
+    const bool want = SwapSticksButtons && !offHere;
+    if (s_first) {
+        s_first = false;
+        // [PROBE: PADSWAP] gate=none (the first pad poll)  site=FLAT  log-only=yes
+        LOG("controllers: [PADSWAP] first poll (logged unconditionally) - swap_sticks_buttons=%d, a menu that keeps the normal layout %s",
+            SwapSticksButtons ? 1 : 0, offHere ? "is up" : "is not up");
+    }
+    if (want == s_latch.swapped) { return; }
+    padswap::Controls c;
+    for (int h = 0; h < 2; ++h) {
+        if (g_stickActive[h]) { c.stickX[h] = g_stickX[h]; c.stickY[h] = g_stickY[h]; }
+        c.click[h] = g_stickClickActive[h] && g_stickClickValue[h];
+    }
+    for (int i = 0; i < 4; ++i) { c.button[i] = g_buttonActive[i] && g_buttonValue[i]; }
+    if (padswap::Step(s_latch, want, padswap::Idle(c)) != want) { return; }   // something is held: the next poll tries again
+    InterlockedExchange(&g_padSwapped, want ? 1 : 0);
+    static bool s_onSaid = false, s_offSaid = false;
+    bool& said = want ? s_onSaid : s_offSaid;
+    if (!said) {
+        said = true;
+        // [PROBE: PADSWAP] gate=swap_sticks_buttons  site=HEADSET  log-only=yes
+        LOG("controllers: [PADSWAP] FIRST change to %s (setting %d, a menu that keeps the normal layout %s)",
+            want ? "SWAPPED - the right stick moves, the left stick turns, A/B and X/Y traded" : "the normal layout",
+            SwapSticksButtons ? 1 : 0, offHere ? "is up" : "is not up");
+    }
+}
+
 bool GetControllerStick(Hand hand, float& outX, float& outY)
 {
-    if ((hand != kLeftHand && hand != kRightHand) || !g_stickActive[hand]) {
+    if (hand != kLeftHand && hand != kRightHand) { return false; }
+    if (g_padSwapped) { hand = static_cast<Hand>(padswap::OtherHand(hand)); }
+    if (!g_stickActive[hand]) {
         return false;
     }
     outX = g_stickX[hand];
@@ -2107,7 +2153,9 @@ bool GetControllerStick(Hand hand, float& outX, float& outY)
 
 bool GetControllerStickClick(Hand hand, bool& outPressed)
 {
-    if ((hand != kLeftHand && hand != kRightHand) || !g_stickClickActive[hand]) {
+    if (hand != kLeftHand && hand != kRightHand) { return false; }
+    if (g_padSwapped) { hand = static_cast<Hand>(padswap::OtherHand(hand)); }
+    if (!g_stickClickActive[hand]) {
         return false;
     }
     outPressed = g_stickClickValue[hand];
@@ -2182,7 +2230,9 @@ bool ControllerLeftIsIndexProfile() { return g_profileIsIndex[kLeftHand]; }
 
 bool GetControllerButton(FaceButton button, bool& outPressed)
 {
-    if (button < 0 || button > kButtonY || !g_buttonActive[button]) {
+    if (button < 0 || button > kButtonY) { return false; }
+    if (g_padSwapped) { button = static_cast<FaceButton>(padswap::OtherButton(button)); }
+    if (!g_buttonActive[button]) {
         return false;
     }
     outPressed = g_buttonValue[button];

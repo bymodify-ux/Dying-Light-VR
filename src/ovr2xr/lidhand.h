@@ -64,4 +64,23 @@ bool LidHandFuseHold(int side, float rel[12]);
 // left socket frame. rowOut = the row (-1 = none -> false). Read by boneblend ItemCtlPlace once per item (an event).
 bool LidHandWieldMap(const char* mesh, float T[12], int* rowOut);
 
+// ---- THE GRAVITY GLOVES (trace 20261221_1420; spec docs/superpowers/specs/2026-12-21-gravity-gloves-design.md) - the take and the
+// flight are THIS file's (one take path: Jay's grip rows, physics off, the collision category, every let-go). lid_by_hand=0 / not ready
+// -> every one refuses. Item kinds are lidhand's (0 Chest, 1 Spawner, 2 Dropped, 3 Carriable).
+// HUD thread: obj's item kind by lidhand's own rule (LidHandOnNearby's) and its world box; -1 = not a glove pickup (a container, not an
+// item, a carriable - never the gloves', or no box). COST: a few guarded vtable compares + one extents call.
+int  LidHandGloveClassify(void* obj, void* player, float box[6]);
+// Game thread: may a glove take obj of that kind NOW - not carried by either hand, still that kind, a DroppedItem not flying, a chest item
+// only while its container is opened (the in-reach take's item filter). COST: a few guarded reads.
+bool LidHandGloveEligible(void* obj, int kind);
+// Game thread, from GravGloveTick BEFORE the hands this tick: hand `side` (0 RIGHT, 1 LEFT) takes obj in its take block this tick and
+// flies it from where it lies to the hand over flightMs. False = refused now (that hand carries / owns a lid / has a take pending).
+bool LidHandGloveTake(int side, void* obj, int kind, double flightMs);
+// Game thread: the last glove take's outcome for `side` - 1 taken, -1 refused (*why says why), 0 nothing new. Reading clears it.
+int  LidHandGloveResult(int side, const char** why);
+// Game thread: obj's engine id and whether it is being destroyed (lidhand's instance check). False = not read / not ready.
+bool LidHandObjIdentity(void* obj, int* id, bool* dying);
+// The kind's name for logs ("chest", ...).
+const char* LidHandKindName(int kind);
+
 }  // namespace dlvr
