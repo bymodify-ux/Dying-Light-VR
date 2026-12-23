@@ -2236,6 +2236,11 @@ const Setting kSettings[] = {
            "swinging forward at the throw release speed or faster: the game's own melee throw (the trigger no longer throws). "
            "A slower let-go cancels. Needs VR melee throw on. A grip held with a weapon readies the throw, so the "
            "VR swing does not hit while it is held. HEADSET only. LOCKED ON."),
+    // group "VR Comfort" = the only one whose rows BETA draws and whose text it keeps (trace 20261223_1410)
+    S_BOOL("gun_throw_enable", dlvr::GunThrowEnable, "Throw guns", "VR Comfort",
+           "With a gun in your hand, squeeze the grip and let go while swinging forward or up to throw it. Turn this off to stop "
+           "throwing guns by accident. Off also stops tossing a gun from one hand to the other. Melee weapons and grenades "
+           "are not affected."),
     S_BOOL("throwable_hand_enable", dlvr::ThrowableHandEnable, "Throw grenades by hand", "Controller Bindings",
            "spec 2026-10-14-throwables-design (Build A). With a throwable selected: LT at the LEFT HIP readies it (the "
            "mod holds L2 for you), squeeze RT, swing and let go of RT to throw along your hand. LT at the hip again, a "

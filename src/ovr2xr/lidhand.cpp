@@ -53,6 +53,7 @@
 #include "weaponhold.h"     // WeaponHoldLive - the select's entry may be the hold's detour (trace 20261211_1250)
 // F5a, the gun throw (trace docs/traces/20261211_1656_gun_throw.md)
 #include "breakout.h"       // BreakoutPlayerGrabbed - no gun throw while a zombie holds the player (as the melee throw)
+#include "climbing.h"       // ClimbOwnsArms - no gun throw while climbing owns the arms (trace 20261223_1320, as the melee throw)
 #include "calibscreen.h"    // CalibScreenActive - nor on the calibration screen
 #include "gunthrow_logic.h" // gthrow::Machine - the gun throw's decision (unit-tested)
 #include "overlay.h"        // OverlayVisible - nor with the mod menu up
@@ -102,6 +103,11 @@ namespace dlvr {
 //      LoadLayerConfig (once-guarded) and never again - a menu change can never strand a carried item, an open lid or a fuse.
 bool  LidByHand = true;       // the value this session runs with (written once at config load)
 bool  LidByHandMenu = true;   // the menu / file value - same compiled default
+// [DEP: gun_throw_enable] required-for=the GUN throw (GunThrowEnable, GunThrowTick) - a tester lost guns to accidental throws (Jay
+//      2026-12-23, trace 20261223_1300). tree=INERT at 0: the tick sees no gun, so no press arms and DropItem is never called; a gun
+//      already in the air is still caught. Off also stops tossing a gun from hand to hand. NEEDS weapon_throw_grip (locked on). The melee
+//      throw and the throwables do not read it. HEADSET only.
+bool  GunThrowEnable = true;
 // [DEP: lid_open_frac] required-for=where the game's own open fires, as a fraction of the lid's open angle (LidOpenFrac). Tier D
 //      (my call 0.5, spec §4.4). tree=INERT at lid_by_hand=0. ALSO the lever / safe-zone switch's flip point (switchhand.cpp, trace
 //      20261209_1435): the game's TurnOn / TurnOff fires at this fraction of the handle's travel from the end it started at.
@@ -2404,7 +2410,7 @@ void GunThrowTick()
     const bool gunLeft = WeaponHandLeftGun();
     const int gside = gunLeft ? 1 : 0;
     const Hand ghand = gunLeft ? kLeftHand : kRightHand;
-    if (WeaponThrowGrip && g_gunOk && kind == 2 && cls && std::strcmp(cls, "FireWeaponVis") == 0 && (!WeaponHandLeft() || gunLeft)) {
+    if (GunThrowEnable && WeaponThrowGrip && g_gunOk && kind == 2 && cls && std::strcmp(cls, "FireWeaponVis") == 0 && (!WeaponHandLeft() || gunLeft)) {
         type = SafeHand0Type(g_player);
         gun = type >= 0 && type < 64 && ((kFirearmMask >> type) & 1ULL) != 0 && type != kCrossbowType;
         static bool s_xbowSaid = false;
@@ -2416,7 +2422,9 @@ void GunThrowTick()
     }
     // Fed as NO gun - the melee throw's refusals (meleethrow.cpp ThrowFrame): the hold armed (a thrown weapon not removed yet), a throwable
     // busy (ruling R24), the right hand holding a body or a carried / caught item, the player grabbed, the mod menu / calibration screen.
-    const bool blocked = gun && (WeaponHoldArmed() || ThrowableBusy() || BodyGrabHandActive(ghand) || BreakoutPlayerGrabbed() ||
+    // Climbing (trace 20261223_1320; a tester lost guns, Jay "Yes"): a press free at its start can be claimed by climbing later, and the
+    // let-go's push then threw the gun - an armed throw ends as CancelNoGun, a press begun in a climb never arms.
+    const bool blocked = gun && (ClimbOwnsArms() || WeaponHoldArmed() || ThrowableBusy() || BodyGrabHandActive(ghand) || BreakoutPlayerGrabbed() ||
                                  g_hand[gside].item != nullptr || OverlayVisible() || CalibScreenActive());
     dlvr::gthrow::Input in;
     in.tMs = now;

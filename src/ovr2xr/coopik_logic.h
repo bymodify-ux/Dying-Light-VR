@@ -453,6 +453,114 @@ inline bool RotSane(const float m[12])
     }
     return true;
 }
+// ===== protocol 6 / trace 20261223_1045: the sender's arm without the arm fit's stretch, and the one shift for both hands =====
+constexpr float kScaleLo = 0.80f, kScaleHi = 1.30f;   // the arm fit clamps its factor to 0.85..1.25 (armfit.cpp:846) - a little beyond
+
+// True when the symmetric 3x3 `p` + d x I is positive definite (Sylvester).
+inline bool PosDef3(const float p[9], float sign, float d)
+{
+    const float a = sign * p[0] + d, b = sign * 0.5f * (p[1] + p[3]), c = sign * 0.5f * (p[2] + p[6]);
+    const float e = sign * p[4] + d, f = sign * 0.5f * (p[5] + p[7]), i = sign * p[8] + d;
+    return a > 0.0f && a * e - b * b > 0.0f && a * (e * i - f * f) - b * (b * i - f * c) + c * (b * f - e * c) > 0.0f;
+}
+// The rotation R of M = R x S (S = the stretch, symmetric): R <- (R + R^-T) / 2 until it settles. False - and `R` untouched - for a
+// non-finite, mirrored or singular matrix, or one that stretches any direction by less than kScaleLo or more than kScaleHi (a freed /
+// stale model must not reach a partner as a pose - U-50).
+inline bool PolarRotation(const float M[9], float R[9])
+{
+    for (int i = 0; i < 9; ++i) { if (!std::isfinite(M[i])) { return false; } }
+    float q[9];
+    std::memcpy(q, M, sizeof(q));
+    const float det = q[0] * (q[4] * q[8] - q[5] * q[7]) - q[1] * (q[3] * q[8] - q[5] * q[6]) + q[2] * (q[3] * q[7] - q[4] * q[6]);
+    if (!(det > 0.1f) || !(det < 10.0f)) { return false; }
+    float step = 1.0f;
+    for (int n = 0; n < 12 && step > 1e-6f; ++n) {
+        float inv[9];
+        if (!Inverse3(q, inv)) { return false; }
+        step = 0.0f;
+        float o[9];
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                o[r * 3 + c] = 0.5f * (q[r * 3 + c] + inv[c * 3 + r]);
+                const float d = std::fabs(o[r * 3 + c] - q[r * 3 + c]);
+                if (d > step) { step = d; }
+            }
+        }
+        std::memcpy(q, o, sizeof(q));
+    }
+    if (!(step < 1e-4f)) { return false; }
+    float P[9];   // R^T M = the stretch
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) { P[r * 3 + c] = q[r] * M[c] + q[3 + r] * M[3 + c] + q[6 + r] * M[6 + c]; }
+    }
+    if (!PosDef3(P, 1.0f, -kScaleLo) || !PosDef3(P, -1.0f, kScaleHi)) { return false; }
+    std::memcpy(R, q, sizeof(q));
+    return true;
+}
+
+// The sender's arm chain without its stretch. local[j] = bone j's 3x4 local as read; parent[j] = its parent's index in the same list
+// (< j; [0], the clavicle, is the chain's base - its own local is not read). The stretch of a bone is undone inside its children, so a
+// single local is not a clean rotation: the chain is composed below the clavicle, each bone's rotation taken out of the composed matrix,
+// and the locals rebuilt from those. q[1..n-1] = the clean local rotations (x y z w), q[0] untouched. False + *bad = the first bone whose
+// matrix is not a sane (rotation x stretch), or whose parent index is not usable.
+constexpr int kMaxChain = 32;
+inline bool CleanArmLocals(const float (*local)[12], const int* parent, int n, float (*q)[4], int* bad)
+{
+    if (n < 1 || n > kMaxChain) { *bad = 0; return false; }
+    float W[kMaxChain][9] = {}, R[kMaxChain][9] = {};
+    W[0][0] = W[0][4] = W[0][8] = 1.0f;
+    R[0][0] = R[0][4] = R[0][8] = 1.0f;
+    for (int j = 1; j < n; ++j) {
+        const int p = parent[j];
+        if (p < 0 || p >= j) { *bad = j; return false; }
+        float L[9];
+        Rot34(local[j], L);
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) { W[j][r * 3 + c] = W[p][r * 3] * L[c] + W[p][r * 3 + 1] * L[3 + c] + W[p][r * 3 + 2] * L[6 + c]; }
+        }
+        if (!PolarRotation(W[j], R[j])) { *bad = j; return false; }
+    }
+    for (int j = 1; j < n; ++j) {
+        const float* P = R[parent[j]];
+        float l[9];   // P^T x R
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) { l[r * 3 + c] = P[r] * R[j][c] + P[3 + r] * R[j][3 + c] + P[6 + r] * R[j][6 + c]; }
+        }
+        QFromMat(l, q[j]);
+    }
+    return true;
+}
+
+// A world rotation (row-major) into the body frame, x y z w: Ry(-rootYaw) x R. HandWorldRot is the way back.
+inline void BodyQFromWorld(float rootYaw, const float R[9], float q[4])
+{
+    float qy[4], qw[4];
+    QYaw(-rootYaw, qy);
+    QFromMat(R, qw);
+    QMul(qy, qw, q);
+}
+
+// The clavicle's local on this body's hspine1 that gives it the sent body-frame rotation; the bone keeps its own offset (`keepT`).
+inline bool ClavLocalFromBody(const float hs1[12], float rootYaw, const float bodyQ[4], const float keepT[12], float out[12])
+{
+    float R[9], W[12], l[12];
+    HandWorldRot(rootYaw, bodyQ, R);
+    for (int r = 0; r < 3; ++r) { W[r * 4] = R[r * 3]; W[r * 4 + 1] = R[r * 3 + 1]; W[r * 4 + 2] = R[r * 3 + 2]; W[r * 4 + 3] = hs1[r * 4 + 3]; }
+    if (!LocalFromWorld(hs1, W, l)) { return false; }
+    l[3] = keepT[3]; l[7] = keepT[7]; l[11] = keepT[11];
+    std::memcpy(out, l, sizeof(l));
+    return true;
+}
+
+// The one shift both hand targets get: this body's shoulder midpoint minus the sender's (its body-frame midpoint placed at this body's
+// root with the sent yaw - TargetWorld's frame).
+inline void ShoulderShift(const float shL[3], const float shR[3], const float rootPos[3], float rootYaw, const float sentMid[3], float out[3])
+{
+    float r[3];
+    coop::RotYVec(rootYaw, sentMid, r);
+    for (int c = 0; c < 3; ++c) { out[c] = 0.5f * (shL[c] + shR[c]) - (rootPos[c] + r[c]); }
+}
+
 // The angle (deg) between two 3x4s' rotations.
 inline float RotAngleDeg(const float a[12], const float b[12])
 {

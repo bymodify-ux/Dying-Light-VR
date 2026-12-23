@@ -319,6 +319,16 @@ inline RestoreAction GravityRestoreForStep(const GravityLease& lease,uintptr_t s
     if (!lease.armed || lease.full!=steppedFull) return RestoreAction::None;
     return currentBody==lease.body && currentBody ? RestoreAction::RestoreOwned : RestoreAction::OwnerChanged;
 }
+// trace 20261222_2015: the motor is about to step `steppedFull`. A lease armed for ANOTHER walk object moves aside. One already set aside
+// whose object no longer owns its body was destroyed by the game's walk swap (it never steps again), so the new one replaces it; one that
+// still owns its body keeps its restore (Fault).
+enum class StrandAction { None, Move, ReplaceGone, Fault };
+inline StrandAction StrandLease(const GravityLease& restore,const GravityLease& stranded,uintptr_t steppedFull,bool strandedStillOwned)
+{
+    if (!restore.armed || restore.full==steppedFull) return StrandAction::None;
+    if (!stranded.armed) return StrandAction::Move;
+    return strandedStillOwned ? StrandAction::Fault : StrandAction::ReplaceGone;
+}
 
 inline bool ValidConfig(const Config& c)
 {

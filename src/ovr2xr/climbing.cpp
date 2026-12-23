@@ -3059,7 +3059,11 @@ void ClimbBeforeStep(void* fullPtr)
         g_restore={};
         const uintptr_t body=OwnedBody(restore.full,restore.body)?restore.body:0;
         if (GravityRestoreForStep(restore,full,body)!=RestoreAction::RestoreOwned) {
-            MotorFailure("owning walk/body changed before gravity restore; stale pointer was not written");
+            // trace 20261222_2015: the same address with another body = the game destroyed the old walk object and its body and built a new one
+            // there. A new body starts with gravity on, so nothing is owed: the lease is dropped, nothing is written, climbing goes on.
+            // [PROBE: CLIMB] gate=climbing_enable  site=HEADSET  log-only=no
+            LOG("[CLIMB] LEASE DROPPED: walk %p no longer owns body %p (the game rebuilt it) - no write, nothing to restore; climbing goes on",
+                reinterpret_cast<void*>(restore.full),reinterpret_cast<void*>(restore.body));
         } else if (!SetGravity(restore.body,restore.previous) || !GravityMatches(restore.body,restore.previous)) {
             g_restore=restore; // Retry only on this same owning native pre-step, even after the motor is disabled.
             MotorFailure("native gravity restore readback failed");
@@ -3104,7 +3108,15 @@ void ClimbAfterStep(void* fullPtr,float dt)
     ReleaseSRWLockExclusive(&g_commandLock);
     if (!valid && command.mantleRequest) return; // Handoff raced this callback before any physical write.
     if (!valid || !Finite(velocity)) { ClimbCancel("physics step: no valid command"); return; }
-    if (g_restore.armed && g_restore.full!=n.full && !g_stranded.armed) {
+    // trace 20261222_2015: OwnedBody (two guarded reads) runs only when a swap finds an earlier stranded lease still pending.
+    const bool strandedOwned=g_restore.armed && g_restore.full!=n.full && g_stranded.armed && OwnedBody(g_stranded.full,g_stranded.body);
+    const StrandAction strand=StrandLease(g_restore,g_stranded,n.full,strandedOwned);
+    if (strand==StrandAction::ReplaceGone) {
+        // [PROBE: CLIMB] gate=climbing_enable  site=HEADSET  log-only=yes
+        LOG("[CLIMB] STRANDED GONE: walk %p no longer owns body %p (the game destroyed it) - its pending restore is dropped, no write",
+            reinterpret_cast<void*>(g_stranded.full),reinterpret_cast<void*>(g_stranded.body));
+    }
+    if (strand==StrandAction::Move || strand==StrandAction::ReplaceGone) {
         // trace 20261221_1215 (RUN LF1): the game swapped the player's walk object inside the one-step window after a motor step. The old
         // object's lease moves aside - ClimbBeforeStep restores it before that object steps again - and the motor goes on with this one.
         g_stranded=g_restore;

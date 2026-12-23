@@ -19,7 +19,7 @@
 namespace dlvr {
 namespace coop {
 
-constexpr uint8_t kCoopProto = 5;     // first byte of every packet; another value = another protocol = no data
+constexpr uint8_t kCoopProto = 6;     // first byte of every packet; another value = another protocol = no data
                                       // 2 (2026-11-13, after RUN CO1): + rootPos (the position key, INV-734)
                                       // 3 (2026-11-13, INV-736; trace 20261113_2150): + rootYaw; hand[0..2] = the WRIST target,
                                       //   hand[3..6] = the hand BONE's rotation (unless handState bit 0x40)
@@ -27,6 +27,8 @@ constexpr uint8_t kCoopProto = 5;     // first byte of every packet; another val
                                       //   direction per arm (unless handState bit 0x20); rootYaw now PLACES the arms (receiver)
                                       // 5 (2026-11-17, trace 20261117_1905_coop_full_ik): + boneOk + bone[2][25][4], the sender's
                                       //   FINISHED arm-bone local rotations (smallest-three, 7 B each)
+                                      // 6 (2026-12-23, trace 20261223_1045): + shMid (the sender's shoulder midpoint, boneOk bit 2);
+                                      //   bone[h][0] (the clavicle) is a BODY-FRAME rotation; hand[0..2] = the solve's own final wrist
 constexpr size_t  kMaxPacket = 1170;  // the EOS P2P maximum packet size
 
 // Protocol 5 (trace 20261117_1905): the arm bones sent per side, in this order, each "l_" / "r_" + the suffix. FPP and TPP rests are
@@ -88,9 +90,14 @@ struct PoseSample {
                               // receiver rebuilds the hands with (the frame the sample was built in), interpolated shortest-arc
     float      elbow[2][3];   // [0] left, [1] right: unit vector from the sender's shoulder->wrist line to its elbow, body frame
                               // (Ry(-rootYaw) x world). handState bit 0x20 (kHandNoElbowBit): none - straight arm / not published
-    uint8_t    boneOk;        // protocol 5: bit 0 left / bit 1 right - bone[h] carries the sender's finished arm (else zeros)
-    float      bone[2][kArmBones][4];   // [0] left, [1] right: each kArmBoneSuffix bone's LOCAL rotation, x y z w (unit)
+    float      shMid[3];      // protocol 6: the midpoint of the sender's two shoulders (its solve's S), relative to its root, body frame
+    uint8_t    boneOk;        // protocol 5: bit 0 left / bit 1 right - bone[h] carries the sender's finished arm (else zeros);
+                              // protocol 6: bit 2 (kShMidBit) - shMid is valid (both arms solved)
+    float      bone[2][kArmBones][4];   // [0] left, [1] right, x y z w (unit): [0] = the clavicle's rotation in the BODY FRAME
+                              // (Ry(-rootYaw) x world, protocol 6), the others each kArmBoneSuffix bone's LOCAL rotation
 };
+constexpr uint8_t kShMidBit = 0x04;
+constexpr uint8_t kBoneOkMask = 0x07;
 
 // Smallest-three quaternion packing (protocol 5): the largest |component| is dropped (sign folded into the other three), the other
 // three stored as int16 scaled by 32767 / (1 / sqrt 2). Worst angle error ~0.005 deg (coopnet_logic_test QuatPackError).
@@ -137,7 +144,7 @@ template <typename T> inline void Get(const uint8_t*& p, T& v) { std::memcpy(&v,
 constexpr size_t kBoneBytes = sizeof(uint8_t) + 2 * kArmBones * (sizeof(uint8_t) + 3 * sizeof(int16_t));   // boneOk + 50 x 7
 constexpr size_t kPayload = sizeof(uint32_t) + sizeof(double) + 7 * sizeof(float) + 14 * sizeof(float) + 6 * sizeof(float) +
                             2 * sizeof(uint8_t) + sizeof(uint64_t) + sizeof(uint32_t) + 3 * sizeof(float) + sizeof(float) +
-                            6 * sizeof(float) + kBoneBytes;
+                            6 * sizeof(float) + 3 * sizeof(float) + kBoneBytes;
 constexpr size_t kPacketSize = 1 + kPayload;
 static_assert(kPacketSize <= kMaxPacket, "a pose packet must fit one EOS P2P packet");
 }  // namespace detail
@@ -160,8 +167,9 @@ inline size_t Pack(const PoseSample& s, uint8_t* out, size_t cap)
     for (float v : s.rootPos) { detail::Put(p, v); }
     detail::Put(p, s.rootYaw);
     for (int h = 0; h < 2; ++h) { for (float v : s.elbow[h]) { detail::Put(p, v); } }
+    for (float v : s.shMid) { detail::Put(p, v); }   // protocol 6
     // protocol 5: boneOk, then all 50 bones (a side without its bit carries whatever is in the struct - zeros from the sender)
-    detail::Put(p, static_cast<uint8_t>(s.boneOk & 0x03));
+    detail::Put(p, static_cast<uint8_t>(s.boneOk & kBoneOkMask));
     for (int h = 0; h < 2; ++h) {
         for (int j = 0; j < kArmBones; ++j) {
             uint8_t idx = 0;
@@ -216,7 +224,8 @@ inline bool ValidateSample(PoseSample& s, const char** why)
 {
     const char* bad = nullptr;
     if (!std::isfinite(s.sendMs) || !detail::Finite(s.head, 7) || !detail::Finite(s.hand[0], 7) || !detail::Finite(s.hand[1], 7) ||
-        !detail::Finite(s.rootPos, 3) || !std::isfinite(s.rootYaw) || !detail::Finite(s.elbow[0], 3) || !detail::Finite(s.elbow[1], 3)) {
+        !detail::Finite(s.rootPos, 3) || !std::isfinite(s.rootYaw) || !detail::Finite(s.elbow[0], 3) || !detail::Finite(s.elbow[1], 3) ||
+        !detail::Finite(s.shMid, 3)) {
         bad = "a non-finite value (NaN / Inf)";
     } else {
         for (int h = 0; h < 2 && !bad; ++h) {
@@ -225,6 +234,7 @@ inline bool ValidateSample(PoseSample& s, const char** why)
         }
     }
     if (!bad && (!detail::PosInRange(s.head) || !detail::PosInRange(s.rootPos))) { bad = "a head / root position out of range"; }
+    if (!bad && (s.boneOk & kShMidBit) && !detail::PosInRange(s.shMid)) { bad = "a shoulder position out of range"; }
     if (!bad && !detail::UnitQuat(s.head + 3)) { bad = "a head rotation that is not a unit quaternion"; }
     for (int h = 0; h < 2 && !bad; ++h) {
         if (s.handState[h] & kHandNoDataBit) { continue; }
@@ -270,9 +280,10 @@ inline bool Unpack(const uint8_t* in, size_t n, PoseSample* out, const char** wh
     for (float& v : s.rootPos) { detail::Get(p, v); }
     detail::Get(p, s.rootYaw);
     for (int h = 0; h < 2; ++h) { for (float& v : s.elbow[h]) { detail::Get(p, v); } }
+    for (float& v : s.shMid) { detail::Get(p, v); }   // protocol 6
     // protocol 5: the bones (decoded quaternions are unit by construction; an index byte outside 0..3 refuses the packet)
     detail::Get(p, s.boneOk);
-    s.boneOk &= 0x03;
+    s.boneOk &= kBoneOkMask;
     for (int h = 0; h < 2; ++h) {
         for (int j = 0; j < kArmBones; ++j) {
             uint8_t idx = 0;
@@ -423,6 +434,10 @@ public:
             LerpPose(a.head, b.head, k, r.head);
             for (int c = 0; c < 3; ++c) { r.rootPos[c] = a.rootPos[c] + (b.rootPos[c] - a.rootPos[c]) * k; }
             r.rootYaw = LerpAngle(a.rootYaw, b.rootYaw, k);   // protocol 4: the yaw places the hands - no step between samples
+            // protocol 6: the shoulder midpoint - lerped when both samples carry it; else the nearer sample's, with its bit (in r)
+            if ((a.boneOk & kShMidBit) && (b.boneOk & kShMidBit)) {
+                for (int c = 0; c < 3; ++c) { r.shMid[c] = a.shMid[c] + (b.shMid[c] - a.shMid[c]) * k; }
+            }
             for (int h = 0; h < 2; ++h) {
                 // the elbow: nlerp when both samples carry one; else the nearer sample's (r already holds it and its handState)
                 if (((a.handState[h] | b.handState[h]) & kHandNoElbowBit) == 0) {
