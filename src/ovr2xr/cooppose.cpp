@@ -63,6 +63,12 @@ struct Store {
     // end; boneMs 0 = never / refused on the last capture
     float     bone[2][coop::kArmBones][4];
     ULONGLONG boneMs[2];
+    // protocol 6 (trace 20261223_1045), all under elbowMs: the solve's final wrist and shoulder relative to the root and its clavicle's
+    // rotation (x y z w), body frame
+    float     wrist[2][3];
+    float     shoulder[2][3];
+    float     clavQ[2][4];
+    bool      clavOk[2];     // the solve's clavicle was a sane rotation
 };
 constexpr float kStraightM = 0.01f;   // item 5: an elbow closer than this to the shoulder->wrist line has no bend side (my value)
 SRWLOCK g_lock = SRWLOCK_INIT;
@@ -162,8 +168,18 @@ void CoopPosePublishSide(bool isLeft, float bodyYaw, float rootYaw, const float 
 
 // Item 5 (trace 20261115_1735_coop_arms_world): the elbow THIS solve placed, as a bend direction in the body frame (same yaw as the hands).
 // Read-only on the solve - S / E / wrist are copied, nothing of the caller's is written.
-void CoopPosePublishElbow(bool isLeft, float rootYaw, const float S[3], const float E[3], const float wrist[3])
+void CoopPosePublishElbow(bool isLeft, float rootYaw, const float rootPos[3], const float S[3], const float E[3], const float wrist[3],
+                          const float clav34[12])
 {
+    // protocol 6: the final wrist + shoulder relative to the root and the clavicle's rotation, body frame
+    const float wr[3] = { wrist[0] - rootPos[0], wrist[1] - rootPos[1], wrist[2] - rootPos[2] };
+    const float sr[3] = { S[0] - rootPos[0], S[1] - rootPos[1], S[2] - rootPos[2] };
+    float wrB[3], srB[3], cm[9], cr[9], cq[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    coop::RotYVec(-rootYaw, wr, wrB);
+    coop::RotYVec(-rootYaw, sr, srB);
+    coopik::Rot34(clav34, cm);
+    const bool cOk = coopik::PolarRotation(cm, cr);
+    if (cOk) { coopik::BodyQFromWorld(rootYaw, cr, cq); }
     float w[3], b[3] = { 0.0f, 0.0f, 0.0f };
     const bool ok = coopik::BendDir(S, E, wrist, kStraightM, w);
     if (ok) { coop::RotYVec(-rootYaw, w, b); }
@@ -172,6 +188,10 @@ void CoopPosePublishElbow(bool isLeft, float rootYaw, const float S[3], const fl
     AcquireSRWLockExclusive(&g_lock);
     std::memcpy(g_store.elbow[h], b, sizeof(b));
     g_store.elbowOk[h] = ok;
+    std::memcpy(g_store.wrist[h], wrB, sizeof(wrB));
+    std::memcpy(g_store.shoulder[h], srB, sizeof(srB));
+    std::memcpy(g_store.clavQ[h], cq, sizeof(cq));
+    g_store.clavOk[h] = cOk;
     g_store.elbowMs[h] = now ? now : 1;
     ReleaseSRWLockExclusive(&g_lock);
 }
@@ -242,6 +262,7 @@ void CoopPoseCaptureLocal()
     ps.handState[1] = KindBits(rk);
     if (TwoHandGripping()) { ps.handState[0] |= kHsTwoHand; }
     if (ReloadLockOn()) { ps.handState[ReloadHandRight() ? 1 : 0] |= kHsReloadLock; }   // F5b stage 3: the hand that reloads
+    bool solved[2] = {};
     for (int h = 0; h < 2; ++h) {
         if (!fresh[h]) { ps.handState[h] |= kHsNoData; }
         if (!s.haveRot[h]) { ps.handState[h] |= coopik::kNoRot; }   // INV-736 build: hand[3..6] is the controller's, not the bone's
@@ -254,11 +275,20 @@ void CoopPoseCaptureLocal()
         }
         // protocol 5: the finished arm bones, under the same freshness rule (one player update older than the hands - the capture runs
         // at HookTail's end, after this call; trace 20261117_1905 CHANGE 2)
-        const bool boneFresh = s.boneMs[h] != 0 && (paused || now - s.boneMs[h] <= kStaleMs);
+        // protocol 6: the solve's own final wrist (relative to the head the sample carries, as the receiver adds the two) replaces the
+        // input-built one; the clavicle is the solve's, body frame - without it the side goes without bones
+        solved[h] = elbowFresh;
+        if (fresh[h] && elbowFresh) { for (int c = 0; c < 3; ++c) { ps.hand[h][c] = s.wrist[h][c] - s.head[c]; } }
+        const bool boneFresh = elbowFresh && s.clavOk[h] && s.boneMs[h] != 0 && (paused || now - s.boneMs[h] <= kStaleMs);
         if (boneFresh) {
             std::memcpy(ps.bone[h], s.bone[h], sizeof(ps.bone[h]));
+            std::memcpy(ps.bone[h][coop::kAbClav], s.clavQ[h], sizeof(s.clavQ[h]));
             ps.boneOk = static_cast<uint8_t>(ps.boneOk | (1u << h));
         }
+    }
+    if (solved[0] && solved[1]) {   // protocol 6: one shift for both hands needs both shoulders
+        for (int c = 0; c < 3; ++c) { ps.shMid[c] = 0.5f * (s.shoulder[0][c] + s.shoulder[1][c]); }
+        ps.boneOk = static_cast<uint8_t>(ps.boneOk | coop::kShMidBit);
     }
     ps.netId = s_net;
     ps.build = CoopNetBuildId();
@@ -277,6 +307,15 @@ void CoopPoseCaptureLocal()
             (ps.handState[0] & coopik::kNoElbow) ? " (NONE - straight / not published)" : "", ps.elbow[1][0], ps.elbow[1][1],
             ps.elbow[1][2], (ps.handState[1] & coopik::kNoElbow) ? " (NONE - straight / not published)" : "",
             (ps.boneOk & 1) ? 1 : 0, (ps.boneOk & 2) ? 1 : 0, static_cast<unsigned>(coop::kCoopProto), ps.build);
+    }
+    // protocol 6: the first sample that carries both arms' bones and the shoulders (the very first sample is before any bone capture)
+    static volatile LONG s_saidFull = 0;
+    if (ps.boneOk == coop::kBoneOkMask && InterlockedCompareExchange(&s_saidFull, 1, 0) == 0) {
+        // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
+        LOG("cooppose: [COOPPOSE] ARM SEND complete (first sample with both arms' bones + shoulders, sample %u) - shoulder middle rel root "
+            "%+.3f %+.3f %+.3f m, wrist rel root L %+.3f %+.3f %+.3f R %+.3f %+.3f %+.3f",
+            ps.seq, ps.shMid[0], ps.shMid[1], ps.shMid[2], s.wrist[0][0], s.wrist[0][1], s.wrist[0][2], s.wrist[1][0], s.wrist[1][1],
+            s.wrist[1][2]);
     }
 }
 
@@ -356,6 +395,14 @@ uintptr_t SafePtr(uintptr_t a)
 {
     __try { return *reinterpret_cast<const uintptr_t*>(a); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
+// The CMesh now on a model: *(*(model+8)+0x398), the test boneblend's PlgStale uses for U-50. The game swaps an outfit in on the SAME
+// model pointer, and the element ids of one mesh are other bones on the next (2026-11-26: a partner's head driven as its forearm). 0 =
+// unreadable: no answer, never "changed".
+uintptr_t MeshOf(uintptr_t model)
+{
+    const uintptr_t inner = model ? SafePtr(model + 8) : 0;
+    return inner ? SafePtr(inner + 0x398) : 0;
+}
 // trace 20261117_1905 item 4: a model's mesh name, the [AFWCAT] read (boneblend.cpp ReadMeshName: model+8 -> +976 -> the name), mirrored
 // read-only. Printable ASCII up to cap-1; anything else names why.
 void SafeMeshName(uintptr_t model, char* out, size_t cap)
@@ -428,7 +475,13 @@ struct Body {
     long long rbFirst[5] = {};                             // first bone over kRbBadMm (clav / up / fore / hand), [4] = none
     float     swMax = 0.0f;                                // sent vs written: engine local read back vs the local we wrote, deg
     long long headN = 0; float headMmMax = 0.0f, headDegMax = 0.0f;   // head world before vs after our writes
+    // ---- trace 20261223_1045 ----
+    uintptr_t meshPtr = 0;                                 // MeshOf(model) when the ids above were looked up
+    int       rebinds = 0;                                 // times the mesh changed under this model
+    double    rebindMs = 0.0;
+    long long shiftN = 0, noShiftN = 0; float shiftSum = 0.0f, shiftMax = 0.0f;   // the hands' shoulder shift, mm / updates without one
 };
+constexpr int kRebindFree = 20;              // after this many mesh changes on one body, at most one re-lookup a second (my value)
 constexpr float kTorsoCapRad = 1.0471976f;   // 60 deg: the most of the drawn-body lag the torso takes out (my value, logged at bind)
 constexpr int   kChkEvery    = 16;           // the sampled checks: every 16th update of a body (my value, logged at bind)
 constexpr float kRbBadMm     = 5.0f;         // the per-bone rebuild "first bad bone" threshold (my value)
@@ -473,6 +526,7 @@ void Bind(Body& b, uintptr_t model, const Api& a)
 {
     b = Body{};
     b.model = model;
+    b.meshPtr = MeshOf(model);   // before the names: a swap during the lookup is then seen as a change on the next update
     int missing = 0;
     char miss[160] = {};
     size_t used = 0;
@@ -548,6 +602,50 @@ void Bind(Body& b, uintptr_t model, const Api& a)
         reinterpret_cast<void*>(model), b.mesh, chain ? "ok" : "NOT a chain", b.sp[0], b.sp[1], b.sp[2], b.sp[3], b.sp[4], b.sp[5], b.sp[6],
         b.spineOk ? "yes" : "NO", b.spineOk ? "ON" : "OFF (this body keeps the game's torso)", found[0], coop::kArmBones, found[1],
         coop::kArmBones, abUsed ? " - missing:" : "", abUsed ? abMiss : "", kTorsoCapRad * 57.2957795f, kChkEvery);
+}
+
+// trace 20261223_1045 (A): the game put another mesh (an outfit) on a model we hold ids for -> look every element up again, keeping what
+// belongs to the PLAYER (peer, eases, held bends, position), not to the mesh. COST: two guarded loads per update when nothing changed.
+void RebindIfMeshChanged(Body& b, uintptr_t model, const Api& a, double now)
+{
+    const uintptr_t mesh = MeshOf(model);
+    if (!mesh || mesh == b.meshPtr) { return; }
+    if (b.rebinds >= kRebindFree && now - b.rebindMs < 1000.0) { return; }
+    const Body o = b;
+    Bind(b, model, a);
+    b.netId = o.netId; b.lastMs = o.lastMs; b.peer = o.peer; b.bindSeq = o.bindSeq; b.saidNoPeer = o.saidNoPeer; b.posOk = o.posOk;
+    std::memcpy(b.lastPos, o.lastPos, sizeof(b.lastPos));
+    std::memcpy(b.wHand, o.wHand, sizeof(b.wHand));
+    std::memcpy(b.heldOk, o.heldOk, sizeof(b.heldOk));
+    std::memcpy(b.held, o.held, sizeof(b.held));
+    b.rebinds = o.rebinds + 1;
+    b.rebindMs = now;
+    // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=no
+    LOG("cooppose: [COOPPOSE] BODY MESH CHANGED on model %p (change #%d): '%s' -> '%s' (mesh %p -> %p) - bones looked up again: r_forearm %d "
+        "-> %d, neck %d -> %d, head %d -> %d; peer #%d kept, this body's CHECK counters restart",
+        reinterpret_cast<void*>(model), b.rebinds, o.mesh, b.mesh, reinterpret_cast<void*>(o.meshPtr), reinterpret_cast<void*>(b.meshPtr),
+        o.el[kForeR], b.el[kForeR], o.el[kNeck], b.el[kNeck], o.el[kHead], b.el[kHead], b.peer);
+}
+
+// trace 20261223_1045 (B): where this body's shoulder (the upper arm's origin) will be: with the sender's bones, its clavicle turned to
+// the sent rotation on hspine1 (the same math PoseArmFull writes); else the game's own, read after the torso turn.
+bool ShoulderAt(const Body& b, const Api& a, const coop::PoseSample& ps, int s, bool full, const float hs1[12], float rootYaw, float out[3])
+{
+    float m[12];
+    if (!full) {
+        if (!SafeMtx(a.world, b.model, b.el[s ? kUpR : kUpL], m)) { return false; }
+        Pos(m, out);
+        return true;
+    }
+    float Lc[12], Lu[12], nLc[12], Wc[12];
+    if (!SafeMtx(a.local, b.model, b.ab[s][coop::kAbClav], Lc) || !SafeMtx(a.local, b.model, b.ab[s][coop::kAbUp], Lu) ||
+        !coopik::ClavLocalFromBody(hs1, rootYaw, ps.bone[s][coop::kAbClav], Lc, nLc)) {
+        return false;
+    }
+    coopik::WorldFromLocal(hs1, nLc, Wc);
+    coopik::WorldFromLocal(Wc, Lu, m);   // only the position: the upper arm's own rotation does not move its origin
+    Pos(m, out);
+    return true;
 }
 
 // One arm. s = 0 left / 1 right (the sample's index). Returns true when it wrote.
@@ -707,6 +805,12 @@ bool PoseArmFull(Body& b, const Api& a, const coop::PoseSample& ps, int s, float
     for (int j = 0; j < coop::kArmBones; ++j) {
         if (!SafeMtx(a.local, b.model, E[j], Lg[j])) { InterlockedIncrement64(&g_readFail); return false; }
         coopik::LocalFromQ(ps.bone[s][j], Lg[j], Lo[j]);
+    }
+    // protocol 6 (trace 20261223_1045): the clavicle comes as a body-frame rotation - its local here is taken against THIS hspine1, so the
+    // arm keeps the sender's direction whatever pose this body's spine is in (as a local it hung off the sender's own first-person spine)
+    if (!coopik::ClavLocalFromBody(hs1, rootYaw, ps.bone[s][coop::kAbClav], Lg[coop::kAbClav], Lo[coop::kAbClav])) {
+        InterlockedIncrement64(&g_ikFail);
+        return false;
     }
     float Wc[12], Wu[12], Wf[12], Wh[12];
     coopik::WorldFromLocal(hs1, Lo[coop::kAbClav], Wc);
@@ -882,6 +986,10 @@ void CheckLines(double now)
             b.corrMax[0], b.fullN[1] ? b.corrSum[1] / static_cast<float>(b.fullN[1]) : 0.0f, b.corrMax[1], b.chkN, b.rbMax[0], b.rbMax[1],
             b.rbMax[2], b.rbMax[3], kRbBadMm, b.rbFirst[0], b.rbFirst[1], b.rbFirst[2], b.rbFirst[3], b.rbFirst[4], b.swMax, b.headN,
             b.headMmMax, b.headDegMax);
+        // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
+        LOG("cooppose: [COOPPOSE] CHECK body %d SHOULDERS (trace 20261223_1045) - both hands shifted from the sender's shoulders to this "
+            "body's: n %lld, mean %.0f max %.0f mm; updates without a shift %lld | mesh changes on this model %d",
+            i, b.shiftN, b.shiftN ? b.shiftSum / static_cast<float>(b.shiftN) : -1.0f, b.shiftN ? b.shiftMax : -1.0f, b.noShiftN, b.rebinds);
     }
 }
 
@@ -942,11 +1050,23 @@ void CoopPoseCaptureArmBones()
     if (!model) { return; }
     static uintptr_t s_model = 0;
     static int  s_el[2][coop::kArmBones] = {};
+    static int  s_par[2][coop::kArmBones] = {};   // each bone's parent as an index into the same list (the clavicle -1)
     static bool s_sideOk[2] = {};
-    static volatile LONG s_saidBad = 0;
-    if (model != s_model) {   // once per model pointer (a death / outfit change gives a new one): resolve by name, checked back
+    static bool s_saidBad[2] = {};                // the refusal line, once per side per lookup (game thread only)
+    static uintptr_t s_mesh = 0;
+    static int       s_lookups = 0;
+    static ULONGLONG s_lookupMs = 0;
+    // Once per model AND mesh: the game swaps an outfit in on the SAME model pointer, with other element ids (trace 20261223_1045 A).
+    const uintptr_t mesh = rx::MeshOf(model);
+    const ULONGLONG lookNow = GetTickCount64();
+    const bool meshNew = mesh != 0 && mesh != s_mesh && (s_lookups < rx::kRebindFree || lookNow - s_lookupMs >= 1000);
+    if (model != s_model || meshNew) {
         s_model = model;
-        int found[2] = {};
+        s_mesh = mesh;
+        ++s_lookups;
+        s_lookupMs = lookNow;
+        s_saidBad[0] = s_saidBad[1] = false;
+        int found[2] = {}, parBad[2] = {};
         char miss[200] = {};
         size_t used = 0;
         for (int s = 0; s < 2; ++s) {
@@ -959,34 +1079,45 @@ void CoopPoseCaptureArmBones()
                 if (s_el[s][j] >= 0) { ++found[s]; }
                 else if (used + 24 < sizeof(miss)) { used += _snprintf_s(miss + used, sizeof(miss) - used, _TRUNCATE, " %s", nm); }
             }
-            s_sideOk[s] = found[s] == coop::kArmBones;
+            // the chain the stretch is taken out along: every bone's parent must be an earlier bone of the list
+            s_par[s][0] = -1;
+            for (int j = 1; j < coop::kArmBones && found[s] == coop::kArmBones; ++j) {
+                const int pe = rx::SafeParent(a.parent, model, s_el[s][j]);
+                s_par[s][j] = -1;
+                for (int k = 0; k < j; ++k) { if (s_el[s][k] == pe) { s_par[s][j] = k; break; } }
+                if (s_par[s][j] < 0) { ++parBad[s]; }
+            }
+            s_sideOk[s] = found[s] == coop::kArmBones && parBad[s] == 0;
         }
         // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
-        LOG("cooppose: [COOPPOSE] ARM BONES - sender model %p: resolved L %d / %d R %d / %d%s%s; a side is sent only when all %d resolve "
-            "and every matrix is sane (logged once per model)",
-            reinterpret_cast<void*>(model), found[0], coop::kArmBones, found[1], coop::kArmBones, used ? " - missing:" : "",
-            used ? miss : "", coop::kArmBones);
+        LOG("cooppose: [COOPPOSE] ARM BONES - sender model %p mesh %p: resolved L %d / %d R %d / %d%s%s, bones whose parent is not in the "
+            "list L %d R %d; a side is sent only when all %d resolve, the parents fit and every matrix is sane (logged once per model + mesh)",
+            reinterpret_cast<void*>(model), reinterpret_cast<void*>(mesh), found[0], coop::kArmBones, found[1], coop::kArmBones,
+            used ? " - missing:" : "", used ? miss : "", parBad[0], parBad[1], coop::kArmBones);
     }
-    float q[2][coop::kArmBones][4];
+    float q[2][coop::kArmBones][4] = {};   // [s][0] stays zero here: the clavicle is the solve's (CoopPosePublishElbow)
     bool ok[2] = {};
     for (int s = 0; s < 2; ++s) {
         if (!s_sideOk[s]) { continue; }
-        ok[s] = true;
-        for (int j = 0; j < coop::kArmBones && ok[s]; ++j) {
-            float m[12];
-            if (!rx::SafeMtx(a.local, model, s_el[s][j], m) || !coopik::RotSane(m)) {
-                ok[s] = false;
-                if (InterlockedCompareExchange(&s_saidBad, 1, 0) == 0) {
-                    // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
-                    LOG("cooppose: [COOPPOSE] ARM BONES REFUSED %s %s%s on model %p - the local read faulted or is not a rotation (U-50: a "
-                        "stale model); that side is not sent until a capture reads clean (logged once)",
-                        s ? "RIGHT" : "LEFT", s ? "r_" : "l_", coop::kArmBoneSuffix[j], reinterpret_cast<void*>(model));
-                }
-                break;
-            }
-            float r9[9];
-            coopik::Rot34(m, r9);
-            coopik::QFromMat(r9, q[s][j]);
+        // protocol 6: the arm fit's stretch (k 0.85..1.25, written into these locals) is taken out instead of refusing the side - Jay's own
+        // k 1.138 / 1.080 kept his arms off his partners' screens on 2026-11-26.
+        float lm[coop::kArmBones][12] = {};
+        int bad = -1;
+        bool read = true;
+        for (int j = 1; j < coop::kArmBones && read; ++j) {
+            if (!rx::SafeMtx(a.local, model, s_el[s][j], lm[j])) { read = false; bad = j; }
+        }
+        ok[s] = read && coopik::CleanArmLocals(lm, s_par[s], coop::kArmBones, q[s], &bad);
+        if (!ok[s] && !s_saidBad[s]) {
+            s_saidBad[s] = true;
+            const float* m = lm[bad >= 0 ? bad : 0];
+            // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
+            LOG("cooppose: [COOPPOSE] ARM BONES REFUSED %s %s%s on model %p - %s (local rows %.3f %.3f %.3f long; allowed stretch %.2f..%.2f; "
+                "U-50: a stale model); that side is not sent until a capture reads clean (logged once per side per lookup)",
+                s ? "RIGHT" : "LEFT", s ? "r_" : "l_", coop::kArmBoneSuffix[bad >= 0 ? bad : 0], reinterpret_cast<void*>(model),
+                read ? "not a rotation with a stretch in range" : "the local read faulted", std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]),
+                std::sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]), std::sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]), coopik::kScaleLo,
+                coopik::kScaleHi);
         }
     }
     const ULONGLONG now = GetTickCount64();
@@ -1032,6 +1163,7 @@ void CoopPoseApplyRemote(void* vis)
         if (rx::g_body[i].lastMs < rx::g_body[oldest].lastMs) { oldest = i; }
     }
     if (slot < 0) { slot = oldest; rx::Bind(rx::g_body[slot], model, a); }
+    else { rx::RebindIfMeshChanged(rx::g_body[slot], model, a, now); }
     rx::Body& b = rx::g_body[slot];
     const double dtMs = b.lastMs > 0.0 ? now - b.lastMs : 0.0;
     b.lastMs = now;
@@ -1163,13 +1295,29 @@ void CoopPoseApplyRemote(void* vis)
             armWrote = true;   // the turn moves the hands too: the held items are re-placed below
         }
     }
+    // trace 20261223_1045 (B): ONE shift for both hands - from the sender's shoulder middle to this body's - so each hand keeps its place
+    // relative to the shoulders and to the other hand. Applied by moving the root the targets are built on. Taken before either arm is
+    // written. Without the sender's shoulders (one arm not solved) or a failed read: no shift, the targets as before.
+    bool full[2];
+    for (int s = 0; s < 2; ++s) { full[s] = haveHs1 && b.abOk[s] && (ps.boneOk & (1u << s)) != 0; }
+    float placeRoot[3] = { rootPos[0], rootPos[1], rootPos[2] };
+    if (ps.boneOk & coop::kShMidBit) {
+        float sh[2][3], shift[3];
+        if (rx::ShoulderAt(b, a, ps, 0, full[0], hs1, placeYaw, sh[0]) && rx::ShoulderAt(b, a, ps, 1, full[1], hs1, placeYaw, sh[1])) {
+            coopik::ShoulderShift(sh[0], sh[1], rootPos, placeYaw, ps.shMid, shift);
+            for (int c = 0; c < 3; ++c) { placeRoot[c] += shift[c]; }
+            const float mm = coopik::Len3(shift) * 1000.0f;
+            ++b.shiftN;
+            b.shiftSum += mm;
+            if (mm > b.shiftMax) { b.shiftMax = mm; }
+        } else { InterlockedIncrement64(&rx::g_readFail); ++b.noShiftN; }
+    } else { ++b.noShiftN; }
     for (int s = 0; s < 2; ++s) {
         const float w = wBuf * b.wHand[s];
         if (!(w > 0.0f)) { continue; }
-        const bool full = haveHs1 && b.abOk[s] && (ps.boneOk & (1u << s)) != 0;
-        if (full) {
+        if (full[s]) {
             float fk[4][12], wr[coop::kArmBones][12], corr = 0.0f;
-            const bool ok = rx::PoseArmFull(b, a, ps, s, w, rootPos, placeYaw, hs1, &reach[s], &corr, &elbowSrc[s], fk, wr);
+            const bool ok = rx::PoseArmFull(b, a, ps, s, w, placeRoot, placeYaw, hs1, &reach[s], &corr, &elbowSrc[s], fk, wr);
             wrote |= ok;
             armWrote |= ok;
             if (ok) {
@@ -1179,12 +1327,12 @@ void CoopPoseApplyRemote(void* vis)
                 handRot[s] = (ps.handState[s] & coopik::kNoRot) == 0;
                 if (doChk && w >= 1.0f) {
                     float T[3];
-                    coopik::TargetWorld(rootPos, placeYaw, ps.head, ps.hand[s], T);
+                    coopik::TargetWorld(placeRoot, placeYaw, ps.head, ps.hand[s], T);
                     rx::CheckArmFull(b, a, s, fk, wr, T, &hwErr[s], &h2t[s]);
                 }
             }
         } else if (b.armOk[s]) {
-            const bool ok = rx::PoseArm(b, a, ps, s, w, rootPos, placeYaw, &reach[s], &handRot[s], &hwErr[s], &elbowSrc[s], &h2t[s], &bend[s]);
+            const bool ok = rx::PoseArm(b, a, ps, s, w, placeRoot, placeYaw, &reach[s], &handRot[s], &hwErr[s], &elbowSrc[s], &h2t[s], &bend[s]);
             wrote |= ok;
             armWrote |= ok;
             if (ok) { ++b.oldN[s]; }

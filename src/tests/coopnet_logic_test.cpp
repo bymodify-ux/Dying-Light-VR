@@ -318,7 +318,7 @@ void DataReturnEasesBackIn()
 // After RUN CO1 (trace 20261113_2035): the sender's world root travels in the packet and is interpolated like the pose positions.
 void RootPosTravels()
 {
-    static_assert(kCoopProto == 5, "protocol 5 carries rootPos + rootYaw + elbow + the arm bones (trace 20261117_1905)");
+    static_assert(kCoopProto == 6, "protocol 6 = protocol 5 + the shoulder midpoint (trace 20261223_1045)");
     PoseSample a = MakeSample(1, 1000.0, 0.0f), b = MakeSample(2, 1010.0, 10.0f);
     uint8_t buf[kMaxPacket] = {};
     PoseSample r{};
@@ -473,6 +473,41 @@ void BonesTravelAndLerp()
     CHECK(r.boneOk == 0);
 }
 
+// Protocol 6: the shoulder midpoint and its bit travel; lerped when both samples carry it, else the nearer sample's; a bad value refuses.
+void ShoulderMidTravelsAndLerps()
+{
+    PoseSample a = MakeSample(1, 1000.0, 0.0f), b = MakeSample(2, 1010.0, 0.0f);
+    a.boneOk = b.boneOk = 7;
+    a.shMid[0] = 0.02f; a.shMid[1] = 0.40f; a.shMid[2] = -0.10f;
+    b.shMid[0] = 0.04f; b.shMid[1] = 0.50f; b.shMid[2] = 0.10f;
+    uint8_t buf[kMaxPacket] = {};
+    PoseSample r{};
+    CHECK(Unpack(buf, Pack(a, buf, sizeof(buf)), &r));
+    CHECK(r.boneOk == 7 && std::memcmp(r.shMid, a.shMid, sizeof(r.shMid)) == 0);
+    JitterBuffer jb;
+    jb.SetParams(500.0f, 150.0f, 0.0f);
+    jb.Push(a, 1000.0);
+    jb.Push(b, 1010.0);
+    PoseSample m{};
+    CHECK(jb.SampleAtSenderTime(1005.0, &m));
+    NEAR(m.shMid[0], 0.03f, 1e-6f); NEAR(m.shMid[1], 0.45f, 1e-6f); NEAR(m.shMid[2], 0.0f, 1e-6f);
+    b.boneOk = 3;                                        // one arm not solved: no midpoint in b
+    JitterBuffer jb2;
+    jb2.SetParams(500.0f, 150.0f, 0.0f);
+    jb2.Push(a, 1000.0);
+    jb2.Push(b, 1010.0);
+    CHECK(jb2.SampleAtSenderTime(1003.0, &m));
+    CHECK((m.boneOk & kShMidBit) != 0); NEAR(m.shMid[1], 0.40f, 0.0f);
+    CHECK(jb2.SampleAtSenderTime(1007.0, &m));
+    CHECK((m.boneOk & kShMidBit) == 0);
+    const char* why = nullptr;
+    a.shMid[1] = 2.0e4f;
+    CHECK(!Unpack(buf, Pack(a, buf, sizeof(buf)), &r, &why));
+    CHECK(why != nullptr && std::strcmp(why, "a shoulder position out of range") == 0);
+    a.shMid[1] = std::nanf("");
+    CHECK(!Unpack(buf, Pack(a, buf, sizeof(buf)), &r));
+}
+
 // Item 2: no keep distance; released only when stale, taken, or an unbound body is a clearly nearer match.
 void KeepBoundPeerRules()
 {
@@ -583,6 +618,7 @@ int main()
     RUN(ElbowTravelsAndLerps);
     RUN(QuatPackError);
     RUN(BonesTravelAndLerp);
+    RUN(ShoulderMidTravelsAndLerps);
     RUN(KeepBoundPeerRules);
     RUN(NearestPeerPicksClosestFree);
     RUN(ToBodyFrameRoundTrip);

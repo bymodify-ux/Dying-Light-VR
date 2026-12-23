@@ -537,10 +537,125 @@ void LocalFromQAndRotSane()
     NEAR(VecAngleDeg(a3, z3), 0.0f, 0.0f);
 }
 
+// Protocol 6 (trace 20261223_1045): M = R x (I + (k - 1) a a^T) gives R back for the arm fit's whole range, any axis; the misses on
+// purpose: beyond the range, mirrored, non-finite, zero.
+void PolarTakesTheStretchOut()
+{
+    const float axes[4][3] = { { 1, 0, 0 }, { 0, 0, 1 }, { 0.6f, 0.0f, 0.8f }, { 0.48f, 0.6f, 0.64f } };
+    const float ks[5] = { 0.85f, 0.914f, 1.0f, 1.138f, 1.25f };
+    for (const auto& a : axes) {
+        for (float k : ks) {
+            float R[9], S[9], M[9], o[9];
+            AxisAngle(axes[3], 2.1f, R);
+            for (int r = 0; r < 3; ++r) { for (int c = 0; c < 3; ++c) { S[r * 3 + c] = (r == c ? 1.0f : 0.0f) + (k - 1.0f) * a[r] * a[c]; } }
+            Mul3(R, S, M);
+            CHECK(PolarRotation(M, o));
+            for (int i = 0; i < 9; ++i) { NEAR(o[i], R[i], 2e-5f); }
+        }
+    }
+    float R[9], M[9], o[9] = { 7 };
+    AxisAngle(axes[2], 1.0f, R);
+    for (float k : { 0.7f, 1.4f }) {                     // one direction outside 0.80..1.30
+        const float S[9] = { k, 0, 0, 0, 1, 0, 0, 0, 1 };
+        Mul3(R, S, M);
+        CHECK(!PolarRotation(M, o));
+    }
+    std::memcpy(M, R, sizeof(M));
+    M[0] = -M[0]; M[1] = -M[1]; M[2] = -M[2];            // mirrored
+    CHECK(!PolarRotation(M, o));
+    std::memcpy(M, R, sizeof(M));
+    M[4] = std::nanf("");
+    CHECK(!PolarRotation(M, o));
+    const float zero[9] = {};
+    CHECK(!PolarRotation(zero, o));
+    CHECK(o[0] == 7.0f);                                 // refused = untouched
+}
+
+// The arm fit's own layout: upper = R1 S1, fore = S1^-1 R2 S2, hand = S2^-1 R3, a finger under the hand clean. The clean locals are
+// R1 / R2 / R3 / R4 - though the raw forearm local alone is NOT R2 (the test's own control).
+void CleanLocalsUndoTheArmFit()
+{
+    const float ax[4][3] = { { 0.6f, 0.0f, 0.8f }, { 0, 1, 0 }, { 0.48f, 0.6f, 0.64f }, { 0, 0, 1 } };
+    const float an[4] = { 1.1f, 0.9f, -0.7f, 0.5f };
+    float R[4][9];
+    for (int i = 0; i < 4; ++i) { AxisAngle(ax[i], an[i], R[i]); }
+    const float k = 1.138f, S[9] = { k, 0, 0, 0, 1, 0, 0, 0, 1 }, Si[9] = { 1.0f / k, 0, 0, 0, 1, 0, 0, 0, 1 };
+    float m[5][9] = {}, t[9];
+    m[0][0] = 5.0f;                                      // the clavicle's own local is not read
+    Mul3(R[0], S, m[1]);
+    Mul3(Si, R[1], t); Mul3(t, S, m[2]);
+    Mul3(Si, R[2], m[3]);
+    std::memcpy(m[4], R[3], sizeof(m[4]));
+    float L[5][12] = {};
+    for (int j = 0; j < 5; ++j) { for (int r = 0; r < 3; ++r) { for (int c = 0; c < 3; ++c) { L[j][r * 4 + c] = m[j][r * 3 + c]; } } }
+    const int par[5] = { -1, 0, 1, 2, 3 };
+    float q[5][4] = {};
+    int bad = -1;
+    CHECK(CleanArmLocals(L, par, 5, q, &bad));
+    for (int j = 1; j < 5; ++j) {
+        float o[9];
+        MatFromQ(q[j], o);
+        for (int i = 0; i < 9; ++i) { NEAR(o[i], R[j - 1][i], 3e-5f); }
+    }
+    float alone[9], off = 0.0f;
+    CHECK(PolarRotation(m[2], alone));
+    for (int i = 0; i < 9; ++i) { off = std::fmax(off, std::fabs(alone[i] - R[1][i])); }
+    CHECK(off > 1e-3f);                                  // second order in (k - 1), and 30 x this test's tolerance above
+    CHECK(q[0][3] == 0.0f);
+    const int late[5] = { -1, 0, 1, 4, 3 };              // a parent that comes later in the list
+    CHECK(!CleanArmLocals(L, late, 5, q, &bad) && bad == 3);
+    L[2][5] = std::nanf("");
+    CHECK(!CleanArmLocals(L, par, 5, q, &bad) && bad == 2);
+}
+
+// The clavicle: the sender's world rotation, sent in its body frame, comes back as the same world rotation on ANY hspine1 pose, and turns
+// with the yaw; the bone keeps its own offset.
+void ClavicleKeepsTheSendersDirection()
+{
+    const float ax[3] = { 0.48f, 0.6f, 0.64f }, bx[3] = { 0.6f, 0.0f, 0.8f };
+    float R[9], H[9], q[4], out[12], W[12];
+    AxisAngle(ax, 1.3f, R);
+    BodyQFromWorld(0.8f, R, q);
+    for (float tilt : { 0.0f, 0.4f, -1.2f }) {
+        AxisAngle(bx, tilt, H);
+        const float hs1[12] = { H[0], H[1], H[2], 10.0f, H[3], H[4], H[5], 1.5f, H[6], H[7], H[8], -4.0f };
+        const float keep[12] = { 1, 0, 0, -0.0716f, 0, 1, 0, 0.0254f, 0, 0, 1, -0.0388f };
+        CHECK(ClavLocalFromBody(hs1, 0.8f, q, keep, out));
+        NEAR(out[3], keep[3], 0.0f); NEAR(out[7], keep[7], 0.0f); NEAR(out[11], keep[11], 0.0f);
+        WorldFromLocal(hs1, out, W);
+        for (int r = 0; r < 3; ++r) { for (int c = 0; c < 3; ++c) { NEAR(W[r * 4 + c], R[r * 3 + c], 1e-5f); } }
+    }
+}
+
+// The shift: same shoulders -> none; a body whose shoulders stand elsewhere -> the hand keeps its place relative to the shoulders.
+void ShiftKeepsHandOnTheShoulders()
+{
+    const float root[3] = { 5, 1, -3 }, mid[3] = { 0.02f, 0.49f, -0.01f }, head[3] = { 0, 0.68f, 0.05f }, hand[3] = { 0.2f, -0.4f, 0.35f };
+    const float yaw = 0.7f, zero[3] = { 0, 0, 0 };
+    float sm[3], sl[3], sr[3], shift[3];
+    TargetWorld(root, yaw, mid, zero, sm);
+    for (int c = 0; c < 3; ++c) { sl[c] = sm[c] + (c == 0 ? 0.19f : 0.0f); sr[c] = sm[c] - (c == 0 ? 0.19f : 0.0f); }
+    ShoulderShift(sl, sr, root, yaw, mid, shift);
+    NEAR(Dist(shift, zero), 0.0f, 1e-5f);
+    const float moved[3] = { 0.03f, -0.05f, 0.21f };
+    for (int c = 0; c < 3; ++c) { sl[c] += moved[c]; sr[c] += moved[c]; }
+    ShoulderShift(sl, sr, root, yaw, mid, shift);
+    NEAR(Dist(shift, moved), 0.0f, 1e-5f);
+    float T0[3], T1[3], placed[3], want[3];
+    TargetWorld(root, yaw, head, hand, T0);
+    for (int c = 0; c < 3; ++c) { placed[c] = root[c] + shift[c]; want[c] = T0[c] + moved[c]; }
+    TargetWorld(placed, yaw, head, hand, T1);            // how cooppose.cpp applies it
+    NEAR(Dist(T1, want), 0.0f, 1e-5f);
+}
+
 }  // namespace
 
 int main()
 {
+    RUN(PolarTakesTheStretchOut);
+    RUN(CleanLocalsUndoTheArmFit);
+    RUN(ClavicleKeepsTheSendersDirection);
+    RUN(ShiftKeepsHandOnTheShoulders);
     RUN(HandOwnership);
     RUN(TargetComposesRootYaw);
     RUN(IkReachesReachableTarget);

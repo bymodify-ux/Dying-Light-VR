@@ -14942,7 +14942,11 @@ bool SolveArmIk(const ArmSide& side)
     // are final here (achievedWrist's last write is the upper-arm hold above) - as a bend direction for the partners' screens. Read-only:
     // the callee copies the three points and writes only its own store. Same condition as the hand publish. COST: OFF = one bool test;
     // ON = a few vector ops + one exclusive SRW acquire per arm solve.
-    if (CoopPose && coopRootYawOk && yawGateRootOk) { CoopPosePublishElbow(side.isLeft, coopRootYaw, S, E, achievedWrist); }
+    // Protocol 6 (trace 20261223_1045): + the root position and clavUsed (the clavicle this solve built the arm on) - the partner's wrist,
+    // shoulder and clavicle come from this solve too. Still copies only.
+    if (CoopPose && coopRootYawOk && yawGateRootOk) {
+        CoopPosePublishElbow(side.isLeft, coopRootYaw, yawGateRootPos, S, E, achievedWrist, clavUsed);
+    }
     // [PROBE: ELBOWSIDE] gate=diag_elbow_side  site=HEADSET  log-only=yes
     // Which side of the S-T line THIS solve put the elbow on, and what the pole was made of (INV-332). `pole` here
     // is the one the cross product used (after the ceiling, and after D3's substitution if it fired).
