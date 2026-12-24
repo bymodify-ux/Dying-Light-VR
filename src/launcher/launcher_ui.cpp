@@ -474,7 +474,7 @@ void DrawPlay(App& a)
     ImGui::EndChild();
 
     ImGui::Spacing();
-    Colored(v.mode == Mode::Flat ? kWarn : (Installed(v) ? kOk : kDim), ModeLine(v));
+    Colored(v.mode != Mode::Vr ? kWarn : (Installed(v) ? kOk : kDim), ModeLine(v));
     ImGui::Spacing();
     if (BigButton("LAUNCH IN VR", CanLaunchVr(v) && !a.busy, true)) {
         StartJob(a, "Switching to VR", [&a]() {
@@ -489,6 +489,7 @@ void DrawPlay(App& a)
             return r.ok ? a.model.Launch() : r;
         });
     }
+    if (const std::string note = FlatNote(v); !note.empty()) { Colored(kDim, note); }
     ImGui::Spacing();
     ImGui::Separator();
     Heading(a, "The mod");

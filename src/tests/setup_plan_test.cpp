@@ -373,7 +373,7 @@ static void remove_lists_spec_files()
     DetectedState s = Existing();
     const char* spec[] = {"libovrrt64_1.dll", "xinput1_3.dll", "nvngx_dlss.dll", "amd_fidelityfx_loader_dx12.dll",
                           "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_license.md", "dw/data3.pak",
-                          "dw/dlvr_pp.mth", "dw_dlc24/datadlc24_2.pak"};
+                          "dw/dlvr_pp.mth", "dw_dlc24/datadlc24_2.pak", "dw/dlvr_vars.scr"};
     for (const char* p : spec) {
         s.present.insert(p);
     }

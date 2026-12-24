@@ -604,8 +604,88 @@ void CleanLocalsUndoTheArmFit()
     CHECK(q[0][3] == 0.0f);
     const int late[5] = { -1, 0, 1, 4, 3 };              // a parent that comes later in the list
     CHECK(!CleanArmLocals(L, late, 5, q, &bad) && bad == 3);
+    // an outfit without bone 3's sibling / without a leaf: skipped, its q untouched, every other bone as before (trace 20261224_1510)
+    float q2[5][4] = {};
+    const int noLeaf[5] = { -1, 0, 1, 2, kNoBone };
+    CHECK(CleanArmLocals(L, noLeaf, 5, q2, &bad));
+    for (int j = 1; j < 4; ++j) { CHECK(std::memcmp(q2[j], q[j], sizeof(q[j])) == 0); }
+    CHECK(q2[4][0] == 0.0f && q2[4][3] == 0.0f);
+    const int orphan[5] = { -1, 0, 1, kNoBone, 3 };      // a bone hanging off a missing one: refused, not guessed
+    CHECK(!CleanArmLocals(L, orphan, 5, q2, &bad) && bad == 4);
     L[2][5] = std::nanf("");
     CHECK(!CleanArmLocals(L, par, 5, q, &bad) && bad == 2);
+}
+
+// The co-op world stopped (both players in a menu): the game never writes the partner's bones again while the turn runs every frame. One
+// "model" (its locals), 600 updates. The chest must stay at the game's pose + one turn, the head where the game put it; the control - the
+// same loop without the memo - must spin, or this test proves nothing. Then: the gap changes, closes, and the game poses the body again.
+void TorsoTurnDoesNotBuildUpInAMenu()
+{
+    const float ax1[3] = { 0.0f, 0.0f, 1.0f }, ax2[3] = { 1.0f, 0.0f, 0.0f }, ax3[3] = { 0.5773503f, 0.5773503f, 0.5773503f };
+    float R[9], Whs[12], game[6][12], next[6][12];       // [0..4] spine..hspine1, [5] the neck
+    AxisAngle(ax3, 0.4f, R);
+    Compose34(R, 812.0f, 100.0f, -1420.0f, Whs);         // far from the origin, as in the city
+    for (int i = 0; i < 6; ++i) {
+        AxisAngle(i % 2 ? ax1 : ax2, 0.1f * static_cast<float>(i + 1), R);
+        Compose34(R, 0.12f, 0.02f * static_cast<float>(i), 0.0f, game[i]);
+        AxisAngle(i % 2 ? ax1 : ax2, 0.1f * static_cast<float>(i + 1) + 0.03f, R);
+        Compose34(R, 0.12f, 0.02f * static_cast<float>(i), 0.0f, next[i]);
+    }
+    struct Pose { float hs1[12], neck[12]; };
+    auto pose = [&](const float m[6][12]) {
+        Pose p;
+        std::memcpy(p.hs1, Whs, sizeof(p.hs1));
+        for (int i = 0; i < 5; ++i) { WorldFromLocal(p.hs1, m[i], p.hs1); }
+        WorldFromLocal(p.hs1, m[5], p.neck);
+        return p;
+    };
+    // one receiver update on the model, as cooppose.cpp PoseTorso does it; returns how many bones were still ours
+    auto update = [&](float m[6][12], TurnMemo* memo, float g) {
+        float L[5][12], Ln[12], nL[3][12], nNeck[12], h[12];
+        std::memcpy(L, m, sizeof(L));
+        std::memcpy(Ln, m[5], sizeof(Ln));
+        const int kept = memo ? UndoOwnTurn(*memo, L, Ln) : 0;
+        CHECK(TorsoTurn(Whs, L, Ln, g, nL, nNeck, h));
+        if (!(std::fabs(g) > 1e-5f) && kept == 0) { if (memo) { memo->have = false; } return kept; }
+        if (memo) { RememberTurn(*memo, L, Ln, nL, nNeck); }
+        for (int i = 0; i < 3; ++i) { std::memcpy(m[i], nL[i], sizeof(nL[i])); }
+        std::memcpy(m[5], nNeck, sizeof(nNeck));
+        return kept;
+    };
+    const Pose g0 = pose(game);
+    const float g = 20.0f / 57.2957795f;
+    float m[6][12], bare[6][12];
+    std::memcpy(m, game, sizeof(m));
+    std::memcpy(bare, game, sizeof(bare));
+    TurnMemo memo;
+    CHECK(update(m, &memo, g) == 0);                     // the first: the game's pose
+    update(bare, nullptr, g);
+    CHECK(std::memcmp(m, bare, sizeof(m)) == 0);         // with fresh game poses the memo changes nothing
+    float worst = 0.0f, spun = 0.0f;
+    for (int n = 1; n < 600; ++n) {
+        CHECK(update(m, &memo, g) == kTurnBones);
+        update(bare, nullptr, g);
+        worst = std::fmax(worst, std::fabs(WrapPi(YawOf(pose(m).hs1) - YawOf(g0.hs1) - g)));
+        spun = std::fmax(spun, std::fabs(WrapPi(YawOf(pose(bare).hs1) - YawOf(g0.hs1) - g)));
+    }
+    std::printf("  600 updates in a stopped world: chest off by %.4f deg; without the fix up to %.0f deg\n", worst * 57.2957795f, spun * 57.2957795f);
+    CHECK(worst * 57.2957795f < 0.05f);
+    CHECK(spun * 57.2957795f > 90.0f);                   // the control
+    NEAR(PosDist(pose(m).neck, g0.neck), 0.0f, 1e-3f);
+    NEAR(RotAngleDeg(pose(m).neck, g0.neck), 0.0f, 0.1f);
+    // a rounding-size change (the engine rebuilt the locals from the worlds) is still ours; a real pose is not
+    for (float& v : m[1]) { v += 5e-6f; }
+    CHECK(update(m, &memo, -g) == kTurnBones);           // the gap flips while stopped: one turn the other way
+    NEAR(WrapPi(YawOf(pose(m).hs1) - YawOf(g0.hs1)), -g, 1e-3f);
+    CHECK(update(m, &memo, 0.0f) == kTurnBones);         // the gap closes while stopped: the game's pose comes back
+    NEAR(RotAngleDeg(pose(m).hs1, g0.hs1), 0.0f, 0.1f);
+    CHECK(update(m, &memo, g) == kTurnBones);
+    std::memcpy(m, next, sizeof(m));                     // the menu closes: the game poses the body
+    float fresh[6][12];
+    std::memcpy(fresh, next, sizeof(fresh));
+    CHECK(update(m, &memo, g) == 0);
+    update(fresh, nullptr, g);
+    CHECK(std::memcmp(m, fresh, sizeof(m)) == 0);        // exactly what the shipped code gives in play
 }
 
 // The clavicle: the sender's world rotation, sent in its body frame, comes back as the same world rotation on ANY hspine1 pose, and turns
@@ -677,6 +757,7 @@ int main()
     RUN(TorsoYawWrapsAndClamps);
     RUN(TurnWorldYRaisesYaw);
     RUN(TorsoTurnKeepsNeckTurnsChest);
+    RUN(TorsoTurnDoesNotBuildUpInAMenu);
     RUN(LocalFromQAndRotSane);
     std::printf("%d failure(s)\n", g_fail);
     return g_fail;

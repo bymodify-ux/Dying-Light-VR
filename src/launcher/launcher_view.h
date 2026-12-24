@@ -9,8 +9,6 @@
 
 namespace dlvr::launcher {
 
-enum class Mode { Vr, Flat, Unknown };
-
 struct LauncherView {
     bool haveGame = false;
     bool gameRunning = false;
@@ -20,6 +18,7 @@ struct LauncherView {
     bool newerRelease = false;    // that release differs from the installed one
     InstallMatch match = InstallMatch::None;
     Mode mode = Mode::Vr;
+    bool flatFiles = false;       // the installed release has the flat co-op files (HasFlatFiles)
 };
 
 // Nothing is written while the game runs (its DLLs are locked and it saves over our files on exit), while a job runs,
@@ -32,10 +31,23 @@ inline bool CanLaunchVr(const LauncherView& v) { return CanWrite(v) && Installed
 // Flat works whatever is installed - except an install the launcher did not make: it cannot switch that mod off.
 inline bool CanLaunchFlat(const LauncherView& v) { return CanWrite(v) && v.match != InstallMatch::Foreign; }
 
-inline const char* FlatButtonLabel(const LauncherView& v) { return v.mode == Mode::Flat ? "Launch Flat (mod is off)" : "Launch Flat"; }
+inline const char* FlatButtonLabel(const LauncherView& v)
+{
+    if (v.mode == Mode::FlatCoop) { return "Launch Flat (VR is off)"; }
+    return v.mode == Mode::Flat ? "Launch Flat (mod is off)" : "Launch Flat";
+}
+
+// Under the launch buttons: what Launch Flat is for. "" = the installed version can not do it.
+inline std::string FlatNote(const LauncherView& v)
+{
+    if (!Installed(v) || !v.flatFiles) { return ""; }
+    return "Launch Flat: play on your monitor, alone or with a friend who is in VR. You both need the same version of the mod.\n"
+           "Friends without the mod can not join you in either mode. To play with them, uninstall it.";
+}
 
 inline std::string ModeLine(const LauncherView& v)
 {
+    if (v.mode == Mode::FlatCoop) { return "VR is OFF (flat). Launch in VR turns it back on."; }
     if (v.mode == Mode::Flat) { return "The mod is OFF (flat). Launch in VR turns it back on."; }
     return Installed(v) ? "The mod is ON (VR)." : "The mod is not installed.";
 }
@@ -59,8 +71,9 @@ inline Mode ModeFromRecord(const std::string& recordText)
 {
     std::string rel, mode, store;
     if (!ParseReleaseRecord(recordText, &rel, &mode, &store)) { return Mode::Unknown; }
-    if (mode == "flat") { return Mode::Flat; }
-    if (mode == "vr") { return Mode::Vr; }
+    for (const Mode m : {Mode::Vr, Mode::Flat, Mode::FlatCoop}) {
+        if (mode == ModeWord(m)) { return m; }
+    }
     return Mode::Unknown;
 }
 

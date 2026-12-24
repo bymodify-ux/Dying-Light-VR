@@ -37,31 +37,11 @@ struct ExecResult {
     std::vector<std::string> rolledBack;   // the moves reversed, newest first
 };
 
-// video.scr without its ACTIVE OculusEnabled() line(s): a line that, trimmed, is exactly "OculusEnabled()" - the
-// bootstrap's own test (dllmain.cpp:1711-1721). The "!OculusEnabled()" reference line and every other byte stay.
-inline std::string RemoveOculusEnabled(const std::string& scr)
-{
-    std::string out;
-    size_t p = 0;
-    while (p < scr.size()) {
-        size_t e = scr.find('\n', p);
-        const size_t next = e == std::string::npos ? scr.size() : e + 1;
-        std::string body = scr.substr(p, (e == std::string::npos ? scr.size() : e) - p);
-        if (!body.empty() && body.back() == '\r') { body.pop_back(); }
-        const size_t a = body.find_first_not_of(" \t");
-        const size_t b = body.find_last_not_of(" \t");
-        const bool active = a != std::string::npos && body.substr(a, b - a + 1) == "OculusEnabled()";
-        if (!active) { out += scr.substr(p, next - p); }
-        p = next;
-    }
-    return out;
-}
-
 namespace detail {
 
 // The mod's own data files in DW\ (not in a release; written at runtime or by pakgen) - moved with the mod (Jay: "Move
 // everything").
-inline const char* const kModDwData[] = {"DW/dlvr_binds.scr", "DW/dlvr_rl_sizes.mth", "DW/dlvr_pp.mth"};
+inline const char* const kModDwData[] = {"DW/dlvr_binds.scr", "DW/dlvr_rl_sizes.mth", "DW/dlvr_pp.mth", "DW/dlvr_common_skills.xml"};
 
 inline bool Has(const std::set<std::string>& presentLower, const std::string& p) { return presentLower.count(LowerPath(p)) > 0; }
 
@@ -175,8 +155,12 @@ inline std::vector<LAction> PlanToFlat(const Release& r, const std::set<std::str
     }
     for (const char* p : detail::kModDwData) { out1(p); }
     for (const auto& s : stockPaths) { out.push_back({LAct::Move, std::string(kStockDir) + s, s, "", "", false}); }
-    if (!videoScrText.empty()) {
+    if (detail::Has(presentLower, kFlatVideo)) {   // moves, so a failed switch puts both files back
+        if (!videoScrText.empty()) { out.push_back({LAct::Move, setup::kVideoScrPath, kVrVideo, "", "", false}); }
+        out.push_back({LAct::Move, kFlatVideo, setup::kVideoScrPath, "", "", false});
+    } else if (!videoScrText.empty()) {            // installed before the player's own was kept: start from the VR one
         const std::string cleaned = RemoveOculusEnabled(videoScrText);
+        out.push_back({LAct::WriteText, kVrVideo, "", "", videoScrText, false});
         if (cleaned != videoScrText) { out.push_back({LAct::WriteText, setup::kVideoScrPath, "", "", cleaned, false}); }
     }
     out.push_back({LAct::WriteText, kLauncherRecord, "", "", recordText, false});
@@ -184,15 +168,52 @@ inline std::vector<LAction> PlanToFlat(const Release& r, const std::set<std::str
 }
 
 // flat -> VR. flatPaths = the files under dlvr/flat_off/ (relative to it). A game path that holds a file (the stock
-// one) is moved to dlvr/stock/ first. video.scr is not written: the bootstrap re-adds OculusEnabled() on attach.
+// one) is moved to dlvr/stock/ first. The VR video.scr comes back and the flat one is kept; without a kept VR one video.scr
+// stays as it is (the bootstrap re-adds OculusEnabled() on attach). haveVideoScr = the game's file is there to be kept.
 inline std::vector<LAction> PlanToVr(const std::set<std::string>& flatPaths, const std::set<std::string>& presentLower,
-                                     const std::string& recordText)
+                                     bool haveVideoScr, const std::string& recordText)
 {
     std::vector<LAction> out;
     for (const auto& p : flatPaths) {
         if (detail::Has(presentLower, p)) { out.push_back({LAct::Move, p, std::string(kStockDir) + p, "", "", false}); }
     }
     for (const auto& p : flatPaths) { out.push_back({LAct::Move, std::string(kFlatDir) + p, p, "", "", false}); }
+    if (detail::Has(presentLower, kVrVideo)) {
+        if (haveVideoScr) { out.push_back({LAct::Move, setup::kVideoScrPath, kFlatVideo, "", "", false}); }
+        out.push_back({LAct::Move, kVrVideo, setup::kVideoScrPath, "", "", false});
+    }
+    out.push_back({LAct::WriteText, kLauncherRecord, "", "", recordText, false});
+    return out;
+}
+
+// flat -> flat co-op (2026-12-24): our Data3.pak and the dlvr/flat_coop/ files into play. A game file in the way is moved to
+// dlvr/stock/. Empty = not possible: the release has no such files, or one is not on disk.
+inline std::vector<LAction> PlanFlatToCoop(const Release& r, const std::set<std::string>& presentLower, const std::string& recordText)
+{
+    std::vector<LAction> out;
+    if (!HasFlatFiles(r)) { return out; }
+    for (const auto& f : r.files) {
+        if (!IsFlatFile(f.relPath)) { continue; }
+        const std::string from = PathInMode(f.relPath, Mode::Flat), to = PathInMode(f.relPath, Mode::FlatCoop);
+        if (!detail::Has(presentLower, from)) { return {}; }
+        if (detail::Has(presentLower, to)) { out.push_back({LAct::Move, to, std::string(kStockDir) + to, "", "", false}); }
+        out.push_back({LAct::Move, from, to, "", "", false});
+    }
+    out.push_back({LAct::WriteText, kLauncherRecord, "", "", recordText, false});
+    return out;
+}
+
+// flat co-op -> flat: the reverse. stockPaths = the files under dlvr/stock/ (in this mode, only what the step above put there).
+// A missing file of ours is skipped, so the game's own always come back.
+inline std::vector<LAction> PlanCoopToFlat(const Release& r, const std::set<std::string>& presentLower,
+                                           const std::vector<std::string>& stockPaths, const std::string& recordText)
+{
+    std::vector<LAction> out;
+    for (const auto& f : r.files) {
+        const std::string from = PathInMode(f.relPath, Mode::FlatCoop), to = PathInMode(f.relPath, Mode::Flat);
+        if (IsFlatFile(f.relPath) && detail::Has(presentLower, from)) { out.push_back({LAct::Move, from, to, "", "", false}); }
+    }
+    for (const auto& s : stockPaths) { out.push_back({LAct::Move, std::string(kStockDir) + s, s, "", "", false}); }
     out.push_back({LAct::WriteText, kLauncherRecord, "", "", recordText, false});
     return out;
 }

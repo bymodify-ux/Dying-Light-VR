@@ -48,6 +48,18 @@ int main()
         v.mode = Mode::Vr;
         CHECK(std::string(FlatButtonLabel(v)) == "Launch Flat");
         CHECK(ModeLine(v).find("ON") != std::string::npos);
+        // Launch Flat with the flat files in play (Jay 2026-12-24: "We'll just make this the "launch flat"")
+        v.mode = Mode::FlatCoop;
+        CHECK(std::string(FlatButtonLabel(v)) == "Launch Flat (VR is off)");
+        CHECK(ModeLine(v) == "VR is OFF (flat). Launch in VR turns it back on.");
+        CHECK(CanLaunchVr(v) && CanLaunchFlat(v));
+        // the text under the buttons: only when the installed version can do it
+        CHECK(FlatNote(v).empty());
+        v.flatFiles = true;
+        CHECK(FlatNote(v) == "Launch Flat: play on your monitor, alone or with a friend who is in VR. You both need the same version of the mod.\n"
+                             "Friends without the mod can not join you in either mode. To play with them, uninstall it.");
+        v.match = InstallMatch::None;
+        CHECK(FlatNote(v).empty());
     }
     {   // the main install button
         LauncherView v = Ready();
@@ -77,6 +89,10 @@ int main()
     {   // the record's mode
         CHECK(ModeFromRecord("release=R1\r\nmode=flat\r\n") == Mode::Flat);
         CHECK(ModeFromRecord("release=R1\r\nmode=vr\r\n") == Mode::Vr);
+        CHECK(ModeFromRecord("release=R1\r\nmode=flatcoop\r\n") == Mode::FlatCoop);
+        Release rel;
+        rel.name = "R1";
+        for (const Mode m : {Mode::Vr, Mode::Flat, Mode::FlatCoop}) { CHECK(ModeFromRecord(ReleaseRecordText(rel, ModeWord(m), "STEAM")) == m); }
         CHECK(ModeFromRecord("") == Mode::Unknown);
     }
     {   // the controls image: square, fitted, centred, never drawn larger than its own pixels
