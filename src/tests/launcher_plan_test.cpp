@@ -207,6 +207,34 @@ int main()
         CHECK(IndexOf(f, LAct::Delete, "DW/Data3.pak") < 0 && IndexOf(f, LAct::Delete, "LibOVRRT64_1.dll") < 0);
         CHECK(IndexOf(f, LAct::Delete, "dlvr_ovr2xr.log") >= 0 && f.back().relPath == "dlvr/");
     }
+    {   // the player's own video.scr: saved (without a VR line) before a fresh install writes ours, given back by Uninstall
+        InstallInputs in = Fresh(r, DetectedState{});
+        in.videoScrText = "ExtraGameFov(0)\r\nOculusEnabled()\r\n";
+        std::string refusal;
+        auto a = PlanLauncherInstall(in, &refusal);
+        const int save = IndexOf(a, LAct::WriteText, "dlvr/launcher_video_flat.scr");
+        CHECK(save >= 0 && a[save].text == "ExtraGameFov(0)\r\n" && save < IndexOf(a, LAct::WriteText, "<docs>/video.scr"));
+        in.launcherRecord = true;    // the file is ours by now
+        CHECK(IndexOf(PlanLauncherInstall(in, &refusal), LAct::WriteText, "dlvr/launcher_video_flat.scr") < 0);
+        in.launcherRecord = false;
+        in.videoScrText.clear();     // the game was never started
+        CHECK(IndexOf(PlanLauncherInstall(in, &refusal), LAct::WriteText, "dlvr/launcher_video_flat.scr") < 0);
+        DetectedState s;
+        s.present = {"dlvr/launcher_video_flat.scr"};
+        a = PlanLauncherRemove(s, r, {}, false);
+        const int back = IndexOf(a, LAct::Move, "dlvr/launcher_video_flat.scr");
+        CHECK(back >= 0 && a[back].dest == "<docs>/video.scr" && back < IndexOf(a, LAct::Delete, "dlvr/"));
+        CHECK(IndexOf(PlanLauncherRemove(s, r, {}, true), LAct::Move, "dlvr/launcher_video_flat.scr") < 0);   // flat: already in place
+        s.present.clear();
+        CHECK(IndexOf(PlanLauncherRemove(s, r, {}, false), LAct::Move, "dlvr/launcher_video_flat.scr") < 0);
+    }
+    {   // 1.2.6's Data3 is still known as the mod's, and the skill patch's file leaves with the mod
+        CHECK(detail::IsModData3("b546fa2a6010271551adc98929f5085c") && detail::IsModData3(kFixedData3Md5));
+        DetectedState s;
+        s.present = {"dw/dlvr_common_skills.xml"};
+        CHECK(IndexOf(PlanLauncherRemove(s, r, {}, false), LAct::Delete, "DW/dlvr_common_skills.xml") >= 0);
+        CHECK(IndexOf(PlanLauncherRemove(s, r, {}, true), LAct::Delete, "DW/dlvr_common_skills.xml") >= 0);
+    }
     {   // the scan keeps every folder a release puts a file in (trace 20261124_2135: 1.07's DW\Data files were left by uninstall / flat)
         for (const char* p : {"libovrrt64_1.dll", "dlvr/calib/title.png", "dw/data3.pak", "dw_dlc24/datadlc24_2.pak", "dw/data/common_textures_3_pc.rpack",
                               "dw/data/optimized_dlc29_dx11.mp", "dw/data/dlvr_prompts_pc.rpack", "dw", "dw/data"}) {

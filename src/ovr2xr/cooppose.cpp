@@ -62,6 +62,7 @@ struct Store {
     // protocol 5 (trace 20261117_1905): the FINISHED arm-bone local rotations (x y z w), stored by CoopPoseCaptureArmBones at HookTail's
     // end; boneMs 0 = never / refused on the last capture
     float     bone[2][coop::kArmBones][4];
+    uint32_t  boneHave[2];   // protocol 7: which of them this outfit has
     ULONGLONG boneMs[2];
     // protocol 6 (trace 20261223_1045), all under elbowMs: the solve's final wrist and shoulder relative to the root and its clavicle's
     // rotation (x y z w), body frame
@@ -283,6 +284,7 @@ void CoopPoseCaptureLocal()
         if (boneFresh) {
             std::memcpy(ps.bone[h], s.bone[h], sizeof(ps.bone[h]));
             std::memcpy(ps.bone[h][coop::kAbClav], s.clavQ[h], sizeof(s.clavQ[h]));
+            ps.boneHave[h] = s.boneHave[h];
             ps.boneOk = static_cast<uint8_t>(ps.boneOk | (1u << h));
         }
     }
@@ -313,8 +315,9 @@ void CoopPoseCaptureLocal()
     if (ps.boneOk == coop::kBoneOkMask && InterlockedCompareExchange(&s_saidFull, 1, 0) == 0) {
         // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
         LOG("cooppose: [COOPPOSE] ARM SEND complete (first sample with both arms' bones + shoulders, sample %u) - shoulder middle rel root "
-            "%+.3f %+.3f %+.3f m, wrist rel root L %+.3f %+.3f %+.3f R %+.3f %+.3f %+.3f",
-            ps.seq, ps.shMid[0], ps.shMid[1], ps.shMid[2], s.wrist[0][0], s.wrist[0][1], s.wrist[0][2], s.wrist[1][0], s.wrist[1][1],
+            "%+.3f %+.3f %+.3f m, bones L %d R %d of %d, wrist rel root L %+.3f %+.3f %+.3f R %+.3f %+.3f %+.3f",
+            ps.seq, ps.shMid[0], ps.shMid[1], ps.shMid[2], coop::BoneCount(ps.boneHave[0]), coop::BoneCount(ps.boneHave[1]),
+            coop::kArmBones, s.wrist[0][0], s.wrist[0][1], s.wrist[0][2], s.wrist[1][0], s.wrist[1][1],
             s.wrist[1][2]);
     }
 }
@@ -464,7 +467,10 @@ struct Body {
     int       sp[7] = { -1, -1, -1, -1, -1, -1, -1 };   // pelvis, hspine, spine, spine1, spine2, spine3, hspine1
     bool      spineOk = false;     // that chain parent-linked, and neck + both clavicles under hspine1 (GetElementParent)
     int       ab[2][coop::kArmBones] = {};   // [0] left, [1] right: kArmBoneSuffix elements
-    bool      abOk[2] = {};        // all 25 resolved by name on this model
+    uint32_t  abHave[2] = {};      // protocol 7: which of the 25 this mesh has (bit j = kArmBoneSuffix[j])
+    bool      abOk[2] = {};        // the four core bones among them (clavicle / upperarm / forearm / hand)
+    coopik::TurnMemo turn;         // trace 20261224_1510 (B): what the torso turn last wrote, and the game's locals it came from
+    long long keptN = 0;           // updates where the game had not posed the torso again since our last turn
     char      mesh[96] = {};       // the model's mesh name (model+8 -> +976, the [AFWCAT] read)
     long long upd = 0;             // updates while bound (every kChkEvery-th runs the sampled checks)
     long long torsoN = 0, torsoCapped = 0; float torsoGapSum = 0.0f, torsoAppSum = 0.0f, torsoAppMax = 0.0f;   // deg
@@ -589,19 +595,20 @@ void Bind(Body& b, uintptr_t model, const Api& a)
             const int e = SafeId(a.id, model, nm);
             const char* back = e >= 0 ? SafeName(a.name, model, e) : nullptr;
             b.ab[s][j] = (e >= 0 && back && _stricmp(back, nm) == 0) ? e : -1;
-            if (b.ab[s][j] >= 0) { ++found[s]; }
+            if (b.ab[s][j] >= 0) { ++found[s]; b.abHave[s] |= 1u << j; }
             else if (abUsed + 24 < sizeof(abMiss)) { abUsed += _snprintf_s(abMiss + abUsed, sizeof(abMiss) - abUsed, _TRUNCATE, " %s", nm); }
         }
-        b.abOk[s] = found[s] == coop::kArmBones;
+        b.abOk[s] = coop::BoneCoreOk(b.abHave[s]);   // a missing twist / finger bone is left out, the rest is posed (15 of 26 outfits)
     }
     SafeMeshName(model, b.mesh, sizeof(b.mesh));
     // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
     LOG("cooppose: [COOPPOSE] BODY model %p mesh '%s' (trace 20261117_1905) - spine chain pelvis..hspine1 %s (elements %d %d %d %d %d %d %d), "
-        "neck + clavicles under hspine1 %s -> torso turn %s | sender's arm bones resolved L %d / %d R %d / %d%s%s | torso cap %.0f deg over "
+        "neck + clavicles under hspine1 %s -> torso turn %s | sender's arm bones resolved L %d / %d R %d / %d%s%s -> used L %s R %s | torso cap %.0f deg over "
         "spine / spine1 / spine2, checks every %d updates",
         reinterpret_cast<void*>(model), b.mesh, chain ? "ok" : "NOT a chain", b.sp[0], b.sp[1], b.sp[2], b.sp[3], b.sp[4], b.sp[5], b.sp[6],
         b.spineOk ? "yes" : "NO", b.spineOk ? "ON" : "OFF (this body keeps the game's torso)", found[0], coop::kArmBones, found[1],
-        coop::kArmBones, abUsed ? " - missing:" : "", abUsed ? abMiss : "", kTorsoCapRad * 57.2957795f, kChkEvery);
+        coop::kArmBones, abUsed ? " - missing:" : "", abUsed ? abMiss : "", b.abOk[0] ? "yes" : "NO (a core bone is missing)",
+        b.abOk[1] ? "yes" : "NO (a core bone is missing)", kTorsoCapRad * 57.2957795f, kChkEvery);
 }
 
 // trace 20261223_1045 (A): the game put another mesh (an outfit) on a model we hold ids for -> look every element up again, keeping what
@@ -772,6 +779,10 @@ bool PoseTorso(Body& b, const Api& a, float gapRaw, float w, float hs1Out[12], f
         if (!SafeMtx(a.local, b.model, b.sp[kSpSpine + i], L[i])) { InterlockedIncrement64(&g_readFail); return false; }
     }
     if (!SafeMtx(a.local, b.model, b.el[kNeck], Ln)) { InterlockedIncrement64(&g_readFail); return false; }
+    // [LOADBEARING: coop_pose receiver] trace 20261224_1510 (B): a bone that still holds our own last turn goes back to the game's local
+    // first. With both players in a menu the game does not pose the body, and turning our own result every frame spun it.
+    const int kept = coopik::UndoOwnTurn(b.turn, L, Ln);
+    if (kept > 0) { ++b.keptN; }
     bool cap = false;
     const float g = coopik::TorsoYaw(gapRaw, kTorsoCapRad, &cap) * (w > 1.0f ? 1.0f : (w < 0.0f ? 0.0f : w));
     *gapDeg = coopik::WrapPi(gapRaw) * 57.2957795f;
@@ -780,9 +791,10 @@ bool PoseTorso(Body& b, const Api& a, float gapRaw, float w, float hs1Out[12], f
     float nL[3][12], nNeck[12], P[12];
     if (!coopik::TorsoTurn(Whs, L, Ln, g, nL, nNeck, P)) { InterlockedIncrement64(&g_ikFail); return false; }
     std::memcpy(hs1Out, P, sizeof(P));   // g ~ 0: the game's own hspine1 world
-    if (!(std::fabs(g) > 1e-5f)) { return true; }   // nothing to turn: no write
-    // [LOADBEARING: coop_pose receiver] the partner's torso turn + kept neck (trace 20261117_1905) - locals only, re-animated by the game
-    // every update (never accumulates).
+    if (!(std::fabs(g) > 1e-5f) && kept == 0) { b.turn.have = false; return true; }   // nothing to turn or to put back: no write
+    coopik::RememberTurn(b.turn, L, Ln, nL, nNeck);   // before the writes: a bone whose write fails then reads as "not ours"
+    // [LOADBEARING: coop_pose receiver] the partner's torso turn + kept neck (trace 20261117_1905) - locals only. Never accumulates: the
+    // game poses these bones again every update, and while it does not, UndoOwnTurn above starts from its last pose.
     for (int i = 0; i < 3; ++i) {
         if (!SafeSet(a.set, b.model, b.sp[kSpSpine + i], nL[i])) { InterlockedIncrement64(&g_readFail); return false; }
     }
@@ -797,12 +809,17 @@ bool PoseTorso(Body& b, const Api& a, float gapRaw, float w, float hs1Out[12], f
 // forearm carried then swung - so the SENT forearm roll is kept and the twist bones (its children) still match the hand. The hand's world
 // rotation = the sample's (HandWorldRot, as PoseArm) unless kNoRot (then the sent hand local). Every local blended with the game's by w.
 // Outputs for the sampled checks: our FK worlds of clavicle / upperarm / forearm / hand (fk[4][12]) and the locals written (wrote[25]).
+// Protocol 7: only the bones BOTH the sender's outfit and this one have (UsedBones) are read and written; any other keeps the game's pose.
+// The four core bones are always among them (b.abOk, and Unpack drops a side without them).
+uint32_t UsedBones(const Body& b, const coop::PoseSample& ps, int s) { return b.abHave[s] & ps.boneHave[s]; }
 bool PoseArmFull(Body& b, const Api& a, const coop::PoseSample& ps, int s, float w, const float rootPos[3], float rootYaw,
                  const float hs1[12], float* reachOut, float* corrDeg, int* elbowSrc, float fk[4][12], float wrote[coop::kArmBones][12])
 {
     const int* E = b.ab[s];
-    float Lg[coop::kArmBones][12], Lo[coop::kArmBones][12];
+    const uint32_t used = UsedBones(b, ps, s);
+    float Lg[coop::kArmBones][12] = {}, Lo[coop::kArmBones][12] = {};
     for (int j = 0; j < coop::kArmBones; ++j) {
+        if (!((used >> j) & 1u)) { continue; }
         if (!SafeMtx(a.local, b.model, E[j], Lg[j])) { InterlockedIncrement64(&g_readFail); return false; }
         coopik::LocalFromQ(ps.bone[s][j], Lg[j], Lo[j]);
     }
@@ -865,8 +882,10 @@ bool PoseArmFull(Body& b, const Api& a, const coop::PoseSample& ps, int s, float
         return false;
     }
     Lo[coop::kAbHand][3] = Lg[coop::kAbHand][3]; Lo[coop::kAbHand][7] = Lg[coop::kAbHand][7]; Lo[coop::kAbHand][11] = Lg[coop::kAbHand][11];
-    // [LOADBEARING: coop_pose receiver] the partner's 25 arm bones from the sender's finished arm (trace 20261117_1905)
+    // [LOADBEARING: coop_pose receiver] the partner's arm bones (those of the 25 both outfits have) from the sender's finished arm
+    // (trace 20261117_1905, 20261224_1510)
     for (int j = 0; j < coop::kArmBones; ++j) {
+        if (!((used >> j) & 1u)) { continue; }
         coopik::BlendLocal(Lg[j], Lo[j], w, wrote[j]);
         if (!SafeSet(a.set, b.model, E[j], wrote[j])) { InterlockedIncrement64(&g_readFail); return false; }
     }
@@ -883,8 +902,8 @@ bool PoseArmFull(Body& b, const Api& a, const coop::PoseSample& ps, int s, float
 
 // trace 20261117_1905 CHANGE 4: the sampled checks after the full path wrote (weight 1 only - our FK is the written pose then).
 // Rebuild per bone (engine world position vs our FK), sent vs written (engine local read back vs the local we wrote), hand to target.
-void CheckArmFull(Body& b, const Api& a, int s, const float fk[4][12], const float wrote[coop::kArmBones][12], const float T[3],
-                  float* hwErr, float* h2t)
+void CheckArmFull(Body& b, const Api& a, int s, uint32_t used, const float fk[4][12], const float wrote[coop::kArmBones][12],
+                  const float T[3], float* hwErr, float* h2t)
 {
     static const int kIdx[4] = { coop::kAbClav, coop::kAbUp, coop::kAbFore, coop::kAbHand };
     float rb[4];
@@ -900,6 +919,7 @@ void CheckArmFull(Body& b, const Api& a, int s, const float fk[4][12], const flo
     }
     float sw = 0.0f;
     for (int j = 0; j < coop::kArmBones; ++j) {
+        if (!((used >> j) & 1u)) { continue; }   // not written
         float m[12];
         if (!SafeMtx(a.local, b.model, b.ab[s][j], m)) { return; }
         const float d = coopik::RotAngleDeg(m, wrote[j]);
@@ -988,8 +1008,10 @@ void CheckLines(double now)
             b.headMmMax, b.headDegMax);
         // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
         LOG("cooppose: [COOPPOSE] CHECK body %d SHOULDERS (trace 20261223_1045) - both hands shifted from the sender's shoulders to this "
-            "body's: n %lld, mean %.0f max %.0f mm; updates without a shift %lld | mesh changes on this model %d",
-            i, b.shiftN, b.shiftN ? b.shiftSum / static_cast<float>(b.shiftN) : -1.0f, b.shiftN ? b.shiftMax : -1.0f, b.noShiftN, b.rebinds);
+            "body's: n %lld, mean %.0f max %.0f mm; updates without a shift %lld | mesh changes on this model %d | arm bones on this "
+            "outfit L %d R %d of %d | torso not posed by the game since our last turn (turned from its last pose instead): %lld update(s)",
+            i, b.shiftN, b.shiftN ? b.shiftSum / static_cast<float>(b.shiftN) : -1.0f, b.shiftN ? b.shiftMax : -1.0f, b.noShiftN, b.rebinds,
+            coop::BoneCount(b.abHave[0]), coop::BoneCount(b.abHave[1]), coop::kArmBones, b.keptN);
     }
 }
 
@@ -1051,6 +1073,7 @@ void CoopPoseCaptureArmBones()
     static uintptr_t s_model = 0;
     static int  s_el[2][coop::kArmBones] = {};
     static int  s_par[2][coop::kArmBones] = {};   // each bone's parent as an index into the same list (the clavicle -1)
+    static uint32_t s_have[2] = {};               // protocol 7: which of the 25 this outfit has
     static bool s_sideOk[2] = {};
     static bool s_saidBad[2] = {};                // the refusal line, once per side per lookup (game thread only)
     static uintptr_t s_mesh = 0;
@@ -1070,30 +1093,35 @@ void CoopPoseCaptureArmBones()
         char miss[200] = {};
         size_t used = 0;
         for (int s = 0; s < 2; ++s) {
+            s_have[s] = 0;
             for (int j = 0; j < coop::kArmBones; ++j) {
                 char nm[40];
                 sprintf_s(nm, "%s%s", s ? "r_" : "l_", coop::kArmBoneSuffix[j]);
                 const int e = rx::SafeId(a.id, model, nm);
                 const char* back = e >= 0 ? rx::SafeName(a.name, model, e) : nullptr;
                 s_el[s][j] = (e >= 0 && back && _stricmp(back, nm) == 0) ? e : -1;
-                if (s_el[s][j] >= 0) { ++found[s]; }
+                if (s_el[s][j] >= 0) { ++found[s]; s_have[s] |= 1u << j; }
                 else if (used + 24 < sizeof(miss)) { used += _snprintf_s(miss + used, sizeof(miss) - used, _TRUNCATE, " %s", nm); }
             }
-            // the chain the stretch is taken out along: every bone's parent must be an earlier bone of the list
+            // the chain the stretch is taken out along: every bone's parent must be an earlier bone of the list. A bone this outfit does
+            // not have is left out (kNoBone) and its bit stays clear in the packet; the four core bones must be there.
+            const bool core = coop::BoneCoreOk(s_have[s]);
             s_par[s][0] = -1;
-            for (int j = 1; j < coop::kArmBones && found[s] == coop::kArmBones; ++j) {
+            for (int j = 1; j < coop::kArmBones && core; ++j) {
+                if (s_el[s][j] < 0) { s_par[s][j] = coopik::kNoBone; continue; }
                 const int pe = rx::SafeParent(a.parent, model, s_el[s][j]);
                 s_par[s][j] = -1;
                 for (int k = 0; k < j; ++k) { if (s_el[s][k] == pe) { s_par[s][j] = k; break; } }
                 if (s_par[s][j] < 0) { ++parBad[s]; }
             }
-            s_sideOk[s] = found[s] == coop::kArmBones && parBad[s] == 0;
+            s_sideOk[s] = core && parBad[s] == 0;
         }
         // [PROBE: COOPPOSE] gate=coop_pose  site=HEADSET  log-only=yes
         LOG("cooppose: [COOPPOSE] ARM BONES - sender model %p mesh %p: resolved L %d / %d R %d / %d%s%s, bones whose parent is not in the "
-            "list L %d R %d; a side is sent only when all %d resolve, the parents fit and every matrix is sane (logged once per model + mesh)",
+            "list L %d R %d -> sent L %s R %s; a side is sent when clavicle / upperarm / forearm / hand resolve, the parents fit and every "
+            "matrix is sane - a bone this outfit lacks is left out (logged once per model + mesh)",
             reinterpret_cast<void*>(model), reinterpret_cast<void*>(mesh), found[0], coop::kArmBones, found[1], coop::kArmBones,
-            used ? " - missing:" : "", used ? miss : "", parBad[0], parBad[1], coop::kArmBones);
+            used ? " - missing:" : "", used ? miss : "", parBad[0], parBad[1], s_sideOk[0] ? "yes" : "NO", s_sideOk[1] ? "yes" : "NO");
     }
     float q[2][coop::kArmBones][4] = {};   // [s][0] stays zero here: the clavicle is the solve's (CoopPosePublishElbow)
     bool ok[2] = {};
@@ -1105,6 +1133,7 @@ void CoopPoseCaptureArmBones()
         int bad = -1;
         bool read = true;
         for (int j = 1; j < coop::kArmBones && read; ++j) {
+            if (s_el[s][j] < 0) { continue; }   // not on this outfit
             if (!rx::SafeMtx(a.local, model, s_el[s][j], lm[j])) { read = false; bad = j; }
         }
         ok[s] = read && coopik::CleanArmLocals(lm, s_par[s], coop::kArmBones, q[s], &bad);
@@ -1125,6 +1154,7 @@ void CoopPoseCaptureArmBones()
     for (int s = 0; s < 2; ++s) {
         if (ok[s]) {
             std::memcpy(g_store.bone[s], q[s], sizeof(q[s]));
+            g_store.boneHave[s] = s_have[s];
             g_store.boneMs[s] = now ? now : 1;
         } else {
             g_store.boneMs[s] = 0;   // refused / unresolved: not sent from the next sample on
@@ -1328,7 +1358,7 @@ void CoopPoseApplyRemote(void* vis)
                 if (doChk && w >= 1.0f) {
                     float T[3];
                     coopik::TargetWorld(placeRoot, placeYaw, ps.head, ps.hand[s], T);
-                    rx::CheckArmFull(b, a, s, fk, wr, T, &hwErr[s], &h2t[s]);
+                    rx::CheckArmFull(b, a, s, rx::UsedBones(b, ps, s), fk, wr, T, &hwErr[s], &h2t[s]);
                 }
             }
         } else if (b.armOk[s]) {

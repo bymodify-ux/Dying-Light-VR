@@ -316,6 +316,8 @@ if(DLVR_SPAWN_PROBE)
 endif()
 # BETA LEAN (spec docs/superpowers/specs/2026-10-18-beta-leak-hardening-design.md section 6.1): compiles the periodic logs,
 # help text and arm capture out. BOTH DLLs; only this tree's CMakeLists has it. (Log lines are plain text since 2026-11-14.)
+# The option stands BEFORE its first use: set further down, a new build folder's first configure left DLVR_BETA_LEAN out.
+option(DLVR_BETA_BUILD "The BETA tree: build into build/Release only, never deploy" ON)
 if(DLVR_BETA_BUILD)
     target_compile_definitions(xinput1_3 PRIVATE DLVR_BETA_LEAN=1)
     target_compile_definitions(LibOVRRT64_1 PRIVATE DLVR_BETA_LEAN=1)
@@ -455,8 +457,7 @@ set_source_files_properties(${SRC_ROOT}/launcher/launcher_main.cpp ${SRC_ROOT}/l
 # CLAUDE.md's public-build section).
 # THE BETA TREE (src_beta/, cloned from src/ 2026-10-18 - Jay: "We need to make a clone of the source for this"). Its
 # builds are NEVER auto-deployed: DLVR_GAME_DIR is Jay's DEV install. tools/deploy_variant.py installs BETA or DEV on
-# demand. Only this copy of CMakeLists has the option; src/ deploys as before.
-option(DLVR_BETA_BUILD "The BETA tree: build into build/Release only, never deploy" ON)
+# demand. Only this copy of CMakeLists has the option (DLVR_BETA_BUILD, set above BETA LEAN); src/ deploys as before.
 if(DLVR_BETA_BUILD)
     message(STATUS "DLVR BETA tree: POST_BUILD deploy is OFF - use tools/deploy_variant.py beta")
 endif()

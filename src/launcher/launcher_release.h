@@ -133,7 +133,13 @@ inline InstallMatch MatchInstalled(const Release& r, const std::map<std::string,
     return haveRecord ? InstallMatch::Modified : InstallMatch::Foreign;
 }
 
-// dlvr\launcher_installed.txt. mode = "vr" | "flat"; store = setup::StoreTag's text.
+// How the game folder is set up. Flat = the mod's files out, the game's own back; FlatCoop = Flat + the shared Data3.pak and the
+// release's dlvr/flat_coop/ files, so a monitor player can join a VR player (2026-12-24, trace 20261224_1850).
+enum class Mode { Vr, Flat, FlatCoop, Unknown };
+
+inline const char* ModeWord(Mode m) { return m == Mode::FlatCoop ? "flatcoop" : (m == Mode::Flat ? "flat" : "vr"); }
+
+// dlvr\launcher_installed.txt. mode = ModeWord's text; store = setup::StoreTag's text.
 inline std::string ReleaseRecordText(const Release& r, const std::string& mode, const std::string& store)
 {
     return "release=" + r.name + "\r\nmode=" + mode + "\r\nstore=" + store + "\r\n";

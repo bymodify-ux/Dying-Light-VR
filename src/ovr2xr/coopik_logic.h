@@ -433,6 +433,45 @@ inline bool TorsoTurn(const float Whs[12], const float L[5][12], const float Ln[
     std::memcpy(hs1New, P, sizeof(P));
     return true;
 }
+// The torso turn must start from the GAME's pose. With both players in a menu the co-op world stops and the game does not pose the
+// partner again, while the receiver still runs every frame: reading the bones back then gives our own last turn, and turning that again
+// spun the body (co-op report 2026-12-24, trace 20261224_1510). So the four bones the turn writes are remembered with the game's locals
+// they came from. Bones: spine, spine1, spine2, neck.
+constexpr int   kTurnBones = 4;
+constexpr float kSameRot = 2e-5f, kSameM = 1e-3f;   // still our write: the engine stores the 12 floats as given; a rebuild from the
+                                                    // bone's world adds rounding only (rotation numbers / offset in metres)
+struct TurnMemo {
+    float game[kTurnBones][12] = {};
+    float wrote[kTurnBones][12] = {};
+    bool  have = false;
+};
+inline bool SameLocal(const float a[12], const float b[12])
+{
+    for (int i = 0; i < 12; ++i) {
+        if (!(std::fabs(a[i] - b[i]) <= (i % 4 == 3 ? kSameM : kSameRot))) { return false; }   // NaN = not the same
+    }
+    return true;
+}
+// Each bone that still holds what we wrote is put back to the game's local it came from (in `L` / `Ln`, as read this update); a bone the
+// game has posed again stays as read. Returns how many were put back.
+inline int UndoOwnTurn(const TurnMemo& m, float L[5][12], float Ln[12])
+{
+    if (!m.have) { return 0; }
+    int n = 0;
+    for (int i = 0; i < kTurnBones; ++i) {
+        float* cur = i < 3 ? L[i] : Ln;
+        if (SameLocal(cur, m.wrote[i])) { std::memcpy(cur, m.game[i], sizeof(m.game[i])); ++n; }
+    }
+    return n;
+}
+inline void RememberTurn(TurnMemo& m, const float L[5][12], const float Ln[12], const float nL[3][12], const float nNeck[12])
+{
+    for (int i = 0; i < kTurnBones; ++i) {
+        std::memcpy(m.game[i], i < 3 ? L[i] : Ln, sizeof(m.game[i]));
+        std::memcpy(m.wrote[i], i < 3 ? nL[i] : nNeck, sizeof(m.wrote[i]));
+    }
+    m.have = true;
+}
 // A local from a rotation (x y z w) and the translation of `keepT` (the game's own local - TPP rest translations == FPP, INV-736).
 inline void LocalFromQ(const float q[4], const float keepT[12], float out[12])
 {
@@ -502,8 +541,10 @@ inline bool PolarRotation(const float M[9], float R[9])
 // (< j; [0], the clavicle, is the chain's base - its own local is not read). The stretch of a bone is undone inside its children, so a
 // single local is not a clean rotation: the chain is composed below the clavicle, each bone's rotation taken out of the composed matrix,
 // and the locals rebuilt from those. q[1..n-1] = the clean local rotations (x y z w), q[0] untouched. False + *bad = the first bone whose
-// matrix is not a sane (rotation x stretch), or whose parent index is not usable.
+// matrix is not a sane (rotation x stretch), or whose parent index is not usable. parent[j] = kNoBone: this outfit has no bone j - it is
+// skipped and q[j] left untouched; a bone hanging off such a one is refused like any other bad parent.
 constexpr int kMaxChain = 32;
+constexpr int kNoBone = -2;
 inline bool CleanArmLocals(const float (*local)[12], const int* parent, int n, float (*q)[4], int* bad)
 {
     if (n < 1 || n > kMaxChain) { *bad = 0; return false; }
@@ -512,7 +553,8 @@ inline bool CleanArmLocals(const float (*local)[12], const int* parent, int n, f
     R[0][0] = R[0][4] = R[0][8] = 1.0f;
     for (int j = 1; j < n; ++j) {
         const int p = parent[j];
-        if (p < 0 || p >= j) { *bad = j; return false; }
+        if (p == kNoBone) { continue; }
+        if (p < 0 || p >= j || parent[p] == kNoBone) { *bad = j; return false; }
         float L[9];
         Rot34(local[j], L);
         for (int r = 0; r < 3; ++r) {
@@ -521,6 +563,7 @@ inline bool CleanArmLocals(const float (*local)[12], const int* parent, int n, f
         if (!PolarRotation(W[j], R[j])) { *bad = j; return false; }
     }
     for (int j = 1; j < n; ++j) {
+        if (parent[j] == kNoBone) { continue; }
         const float* P = R[parent[j]];
         float l[9];   // P^T x R
         for (int r = 0; r < 3; ++r) {

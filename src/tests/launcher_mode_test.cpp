@@ -84,7 +84,13 @@ static Release Rel()
                  "11111111111111111111111111111111  xinput1_3.dll\n"
                  "11111111111111111111111111111111  DW/Data3.pak\n"
                  "11111111111111111111111111111111  DW_DLC24/DataDLC24_2.pak\n"
-                 "11111111111111111111111111111111  dlvr/afw_keep_rift.txt\n",
+                 "11111111111111111111111111111111  dlvr/afw_keep_rift.txt\n"
+                 "11111111111111111111111111111111  DW/dlvr_vars.scr\n"
+                 "11111111111111111111111111111111  DW/dlvr_pp.mth\n"
+                 "11111111111111111111111111111111  dlvr/flat_coop/DW_DLC24/DataDLC24_2.pak\n"
+                 "11111111111111111111111111111111  dlvr/flat_coop/DW/dlvr_pp.mth\n"
+                 "11111111111111111111111111111111  dlvr/flat_coop/DW/dlvr_binds.scr\n"
+                 "11111111111111111111111111111111  dlvr/flat_coop/DW/dlvr_vars.scr\n",
                  "", &r, &why);
     return r;
 }
@@ -95,8 +101,25 @@ static FakeOps VrInstall()
     f.files = {{"libovrrt64_1.dll", "layer"}, {"xinput1_3.dll", "proxy"}, {"dw/data3.pak", "our data3"},
                {"dw_dlc24/datadlc24_2.pak", "hud pak"}, {"dlvr/afw_keep_rift.txt", "x"}, {"dw/dlvr_binds.scr", "binds"},
                {"dlvr/stock/dw/data3.pak", "stock data3"}, {"dlvr/ovr2xr.txt", "settings"}, {"dlvr/arm_fit.txt", "arms"},
-               {"dyinglightgame.exe", "game"}, {"dw/data0.pak", "data0"}};
+               {"dyinglightgame.exe", "game"}, {"dw/data0.pak", "data0"}, {"dw/dlvr_vars.scr", "vr vars"}, {"dw/dlvr_pp.mth", "vr mth"},
+               {"dw/dlvr_common_skills.xml", "skills"}, {"dlvr/flat_coop/dw_dlc24/datadlc24_2.pak", "stock-back pak"},
+               {"dlvr/flat_coop/dw/dlvr_pp.mth", "flat mth"}, {"dlvr/flat_coop/dw/dlvr_binds.scr", "flat binds"},
+               {"dlvr/flat_coop/dw/dlvr_vars.scr", "flat vars"}};
     return f;
+}
+
+static const char* kFlatRec = "release=R1\r\nmode=flat\r\nstore=STEAM\r\n";
+static const char* kCoopRec = "release=R1\r\nmode=flatcoop\r\nstore=STEAM\r\n";
+static const char* kVrRec = "release=R1\r\nmode=vr\r\nstore=STEAM\r\n";
+
+// The files under a folder of the fake game, relative to it (what the launcher's ListFiles gives).
+static std::vector<std::string> Under(const FakeOps& f, const std::string& dir)
+{
+    std::vector<std::string> v;
+    for (const auto& kv : f.files) {
+        if (kv.first.compare(0, dir.size(), dir) == 0) { v.push_back(kv.first.substr(dir.size())); }
+    }
+    return v;
 }
 
 static std::set<std::string> Present(const FakeOps& f)
@@ -134,12 +157,133 @@ int main()
         for (const auto& kv : f.files) {
             if (kv.first.compare(0, 14, "dlvr/flat_off/") == 0) { flat.insert(kv.first.substr(14)); }
         }
-        const auto b = PlanToVr(flat, Present(f), "release=R1\r\nmode=vr\r\nstore=STEAM\r\n");
+        const auto b = PlanToVr(flat, Present(f), true, "release=R1\r\nmode=vr\r\nstore=STEAM\r\n");
         CHECK(ExecuteWithRollback(b, f).ok);
         FakeOps want = VrInstall();
         for (const auto& kv : want.files) { CHECK(f.files[kv.first] == kv.second); }
         CHECK(f.files["dlvr/launcher_installed.txt"].find("mode=vr") != std::string::npos);
         for (const auto& kv : f.files) { CHECK(kv.first.compare(0, 14, "dlvr/flat_off/") != 0); }
+    }
+    {   // PathInMode: where a release file lies in each mode
+        struct Row { const char *rel, *vr, *flat, *coop; };
+        const Row rows[] = {
+            {"dlvr/flat_coop/DW/dlvr_vars.scr", "dlvr/flat_coop/DW/dlvr_vars.scr", "dlvr/flat_coop/DW/dlvr_vars.scr", "DW/dlvr_vars.scr"},
+            {"dlvr/afw_keep_rift.txt", "dlvr/afw_keep_rift.txt", "dlvr/afw_keep_rift.txt", "dlvr/afw_keep_rift.txt"},
+            {"DW/Data3.pak", "DW/Data3.pak", "dlvr/flat_off/DW/Data3.pak", "DW/Data3.pak"},
+            {"DW/dlvr_vars.scr", "DW/dlvr_vars.scr", "dlvr/flat_off/DW/dlvr_vars.scr", "dlvr/flat_off/DW/dlvr_vars.scr"},
+            {"xinput1_3.dll", "xinput1_3.dll", "dlvr/flat_off/xinput1_3.dll", "dlvr/flat_off/xinput1_3.dll"}};
+        for (const Row& w : rows) {
+            CHECK(PathInMode(w.rel, Mode::Vr) == w.vr);
+            CHECK(PathInMode(w.rel, Mode::Flat) == w.flat);
+            CHECK(PathInMode(w.rel, Mode::FlatCoop) == w.coop);
+        }
+    }
+    {   // Launch Flat (2026-12-24): VR -> flat -> flat co-op, and back; another mod's DataDLC24_2.pak is kept throughout
+        for (const bool foreign : {false, true}) {
+            FakeOps f = VrInstall();
+            if (foreign) { f.files["dlvr/stock/dw_dlc24/datadlc24_2.pak"] = "another mod"; }
+            const FakeOps start = f;
+            CHECK(ExecuteWithRollback(PlanToFlat(r, Present(f), Under(f, "dlvr/stock/"), "", kFlatRec), f).ok);
+            CHECK(!f.files.count("dw/dlvr_common_skills.xml") && f.files["dlvr/flat_off/dw/dlvr_common_skills.xml"] == "skills");
+            const FakeOps flat = f;
+            const auto in = PlanFlatToCoop(r, Present(f), kCoopRec);
+            CHECK(in.size() == (foreign ? 8u : 7u));   // stock Data3 out, ours in, four files in (+ the other mod's pak out), the record
+            // every single operation failing in turn: the folder is as before the switch
+            for (int n = 0; n < static_cast<int>(in.size()); ++n) {
+                FakeOps g = flat;
+                g.actions = 0;
+                g.failAt = n;
+                CHECK(!ExecuteWithRollback(in, g).ok && g.files == flat.files);
+            }
+            CHECK(ExecuteWithRollback(in, f).ok);
+            CHECK(f.files["dw/data3.pak"] == "our data3" && f.files["dlvr/stock/dw/data3.pak"] == "stock data3");
+            CHECK(f.files["dw_dlc24/datadlc24_2.pak"] == "stock-back pak" && f.files["dw/dlvr_vars.scr"] == "flat vars");
+            CHECK(f.files["dw/dlvr_pp.mth"] == "flat mth" && f.files["dw/dlvr_binds.scr"] == "flat binds");
+            CHECK(!f.files.count("libovrrt64_1.dll") && !f.files.count("xinput1_3.dll"));
+            CHECK(f.files["dlvr/flat_off/libovrrt64_1.dll"] == "layer" && f.files["dlvr/flat_off/dw/dlvr_vars.scr"] == "vr vars");
+            CHECK(f.files["dlvr/launcher_installed.txt"] == kCoopRec);
+            CHECK(!foreign || f.files["dlvr/stock/dw_dlc24/datadlc24_2.pak"] == "another mod");
+            // every release file is where PathInMode says
+            for (const auto& e : r.files) { CHECK(f.files.count(FakeOps::L(PathInMode(e.relPath, Mode::FlatCoop))) == 1); }
+            const FakeOps coop = f;
+            const auto out = PlanCoopToFlat(r, Present(f), Under(f, "dlvr/stock/"), kFlatRec);
+            for (int n = 0; n < static_cast<int>(out.size()); ++n) {
+                FakeOps g = coop;
+                g.actions = 0;
+                g.failAt = n;
+                CHECK(!ExecuteWithRollback(out, g).ok && g.files == coop.files);
+            }
+            CHECK(ExecuteWithRollback(out, f).ok && f.files == flat.files);   // the exact inverse
+            std::set<std::string> off;
+            for (const auto& p : Under(f, "dlvr/flat_off/")) { off.insert(p); }
+            CHECK(ExecuteWithRollback(PlanToVr(off, Present(f), false, kVrRec), f).ok);
+            f.files.erase("dlvr/launcher_installed.txt");
+            CHECK(f.files == start.files);
+        }
+    }
+    {   // the player's own video settings in flat, the VR ones in VR (Jay 2026-12-24); each mode keeps what was changed in it
+        const std::string scr = "<docs>/video.scr";
+        const std::string own = "ExtraGameFov(0)\r\n", vr = "ExtraGameFov(20)\r\nOculusEnabled()\r\n";
+        FakeOps f = VrInstall();
+        f.files[scr] = vr;
+        f.files["dlvr/launcher_video_flat.scr"] = own;
+        const FakeOps start = f;
+        const auto a = PlanToFlat(r, Present(f), Under(f, "dlvr/stock/"), f.files[scr], kFlatRec);
+        for (int n = 0; n < static_cast<int>(a.size()); ++n) {   // any step failing: both files as before
+            FakeOps g = start;
+            g.failAt = n;
+            CHECK(!ExecuteWithRollback(a, g).ok && g.files == start.files);
+        }
+        CHECK(ExecuteWithRollback(a, f).ok);
+        CHECK(f.files[scr] == own && f.files["dlvr/launcher_video_vr.scr"] == vr && !f.files.count("dlvr/launcher_video_flat.scr"));
+        f.files[scr] = "ExtraGameFov(5)\r\n";   // changed in the flat game
+        std::set<std::string> off;
+        for (const auto& p : Under(f, "dlvr/flat_off/")) { off.insert(p); }
+        const FakeOps flat = f;
+        const auto b = PlanToVr(off, Present(f), true, kVrRec);
+        for (int n = 0; n < static_cast<int>(b.size()); ++n) {
+            FakeOps g = flat;
+            g.actions = 0;
+            g.failAt = n;
+            CHECK(!ExecuteWithRollback(b, g).ok && g.files == flat.files);
+        }
+        CHECK(ExecuteWithRollback(b, f).ok);
+        CHECK(f.files[scr] == vr && f.files["dlvr/launcher_video_flat.scr"] == "ExtraGameFov(5)\r\n" && !f.files.count("dlvr/launcher_video_vr.scr"));
+        // installed before this version: nothing of the player's to put back - the VR line out, and the two are apart from then on
+        FakeOps o = start;
+        o.files.erase("dlvr/launcher_video_flat.scr");
+        CHECK(ExecuteWithRollback(PlanToFlat(r, Present(o), Under(o, "dlvr/stock/"), vr, kFlatRec), o).ok);
+        CHECK(o.files[scr] == "ExtraGameFov(20)\r\n" && o.files["dlvr/launcher_video_vr.scr"] == vr);
+        // video.scr missing (the game writes a new one): never a failed switch
+        FakeOps m = start;
+        m.files.erase(scr);
+        CHECK(ExecuteWithRollback(PlanToFlat(r, Present(m), Under(m, "dlvr/stock/"), "", kFlatRec), m).ok && m.files[scr] == own);
+        FakeOps w = flat;
+        w.actions = 0;
+        w.files.erase(scr);
+        CHECK(ExecuteWithRollback(PlanToVr(off, Present(w), false, kVrRec), w).ok && w.files[scr] == vr);
+    }
+    {   // a release without the flat files, or one of the five not on disk -> nothing planned; leaving skips what is missing
+        FakeOps f = VrInstall();
+        CHECK(ExecuteWithRollback(PlanToFlat(r, Present(f), Under(f, "dlvr/stock/"), "", kFlatRec), f).ok);
+        Release old = r;
+        old.files.resize(5);
+        CHECK(!HasFlatFiles(old) && HasFlatFiles(r));
+        CHECK(PlanFlatToCoop(old, Present(f), kCoopRec).empty());
+        for (const char* gone : {"dlvr/flat_off/dw/data3.pak", "dlvr/flat_coop/dw/dlvr_vars.scr"}) {
+            FakeOps g = f;
+            g.files.erase(gone);
+            CHECK(PlanFlatToCoop(r, Present(g), kCoopRec).empty());
+        }
+        CHECK(ExecuteWithRollback(PlanFlatToCoop(r, Present(f), kCoopRec), f).ok);
+        f.files.erase("dw/dlvr_vars.scr");
+        CHECK(ExecuteWithRollback(PlanCoopToFlat(r, Present(f), Under(f, "dlvr/stock/"), kFlatRec), f).ok);
+        CHECK(f.files["dw/data3.pak"] == "stock data3" && f.files["dlvr/flat_off/dw/data3.pak"] == "our data3");
+    }
+    {   // only the five files Launch Flat puts in play must be right: a damaged layer does not stop it
+        CHECK(FlatFilesDamaged(r, {"LibOVRRT64_1.dll", "DW/dlvr_vars.scr"}).empty());
+        CHECK(FlatFilesDamaged(r, {"LibOVRRT64_1.dll", "DW/Data3.pak"}) == std::vector<std::string>{"DW/Data3.pak"});
+        CHECK(FlatFilesDamaged(r, {"dlvr/flat_coop/DW/dlvr_pp.mth"}).size() == 1);
     }
     {   // a failure at action 3 of the switch: stops, the completed moves are reversed, the file and the OS error named
         FakeOps f = VrInstall();
