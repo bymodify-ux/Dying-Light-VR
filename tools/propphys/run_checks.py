@@ -5,11 +5,12 @@
 #   python tools/propphys/run_checks.py [--game "<Dying Light folder>"]
 # Exit 0 = all passed. Builds into a temp folder; never into the repo or the game folder.
 import glob, os, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
-GENERATORS = ["gen_propphys.py", "gen_spike_spots.py", "gen_spike_props.py", "gen_cart.py", "gen_grab.py", "gen_container.py", "gen_limbs.py", "gen_shapes.py", "gen_shapelist.py"]     # about two minutes
-TESTS = ["propphys_logic_test.cpp", "propcatalog_logic_test.cpp"]
+GENERATORS = ["gen_propphys.py", "gen_spike_spots.py", "gen_spike_props.py", "gen_cart.py", "gen_grab.py", "gen_container.py", "gen_limbs.py", "gen_shapes.py", "gen_shapelist.py", "table_health.py", "gen_coverage.py", "gen_cost.py", "gen_propsound.py", "gen_pilelayers.py"]     # each only reads; three at a time
+TESTS = ["propphys_logic_test.cpp", "propcatalog_logic_test.cpp", "propsound_pick_test.cpp", "pilelayer_logic_test.cpp"]
 
 def vcvars():
     pats = [r"C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Auxiliary\Build\vcvars64.bat",
@@ -20,9 +21,11 @@ def vcvars():
 def main():
     ok = True
     game = sys.argv[sys.argv.index("--game"):][:2] if "--game" in sys.argv else []
-    for g in GENERATORS:
-        print("== %s --check" % g, flush=True)
-        ok &= subprocess.run([sys.executable, "-I", os.path.join(HERE, g), "--check"] + game).returncode == 0
+    check = lambda g: subprocess.run([sys.executable, "-I", os.path.join(HERE, g), "--check"] + game, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    with ThreadPoolExecutor(3) as ex:
+        for g, r in zip(GENERATORS, ex.map(check, GENERATORS)):
+            print("== %s --check\n%s" % (g, r.stdout.rstrip()), flush=True)
+            ok &= r.returncode == 0
     print("== test_propdata.py")
     ok &= subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, "test_propdata.py")]).returncode == 0
     vc = vcvars()

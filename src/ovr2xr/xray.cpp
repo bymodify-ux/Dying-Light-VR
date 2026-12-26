@@ -10,6 +10,7 @@
 
 #include <windows.h>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 
 #include "bodygrab.h"
@@ -23,6 +24,7 @@ namespace dlvr {
 
 int FistXray = xray::kOften;
 bool ThrowXray = true;
+bool PropXray = true;
 
 namespace {
 
@@ -88,17 +90,28 @@ int SlowDown(uintptr_t player)
     } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
+// 0..99, xorshift: no CRT state shared with the game
+int Roll()
+{
+    static uint32_t s = static_cast<uint32_t>(GetTickCount64()) | 1u;
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return static_cast<int>(s % 100u);
+}
+
 }  // namespace
 
 bool XrayStrike(void* ai, void* player, const float at[3], const float blow[3], float mps, int by, const char** why)
 {
     static xray::State s_state;
     static int s_faults = 0;
-    static const char* const kBy[xray::kByN] = { "a punch", "a throw", "a kicked thing", "a live charge" };
+    static const char* const kBy[xray::kByN] = { "a punch", "a throw", "a kicked thing", "a live charge", "a thrown prop", "a swung prop", "a falling prop" };
     const char* dummy = nullptr;
     if (!why) { why = &dummy; }
     if (!ai || !player || !at || !blow) { *why = "no enemy / player / place"; return false; }
-    if (by == xray::kFist ? !FistXray : !ThrowXray) { *why = "switched off"; return false; }
+    if (by < 0 || by >= xray::kByN) { *why = "unknown kind"; return false; }
+    if (by == xray::kFist ? !FistXray : xray::ChanceOf(by) ? !PropXray : !ThrowXray) { *why = "switched off"; return false; }
     if (s_faults >= 3) { *why = "off after 3 faults"; return false; }
     const float l = std::sqrt(blow[0] * blow[0] + blow[1] * blow[1] + blow[2] * blow[2]);
     if (!(l > 1e-3f) || !std::isfinite(l) || !std::isfinite(at[0] + at[1] + at[2])) { *why = "no direction"; return false; }
@@ -109,7 +122,7 @@ bool XrayStrike(void* ai, void* player, const float at[3], const float blow[3], 
     char bone[48] = "?";
     if (!BodyGrabIsAi(ai) || BodyGrabStabPick(ai, at, &elem, &boneD, nullptr, bone, sizeof(bone)) != 1 || elem < 0) { *why = "no bone there"; return false; }
     if (boneD > 0.6f) { *why = "the place is not on this enemy"; return false; }
-    const xray::Out d = xray::Decide(s_state, by, mps, GetTickCount64(), FistXray);
+    const xray::Out d = xray::Decide(s_state, by, mps, GetTickCount64(), FistXray, Roll());
     if (!d.show) { *why = d.why; return false; }
     const float out[3] = { -blow[0] / l, -blow[1] / l, -blow[2] / l };
     const bool ok = CallMake(make, ai, elem, at, out, player);

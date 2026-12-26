@@ -122,6 +122,35 @@ inline Out Judge(const In& in, physdmg::StrikeCfg c)
     return o;
 }
 
+// HIT1: a contact is judged once, at the first update the weapon touches AND its speed is known. Met with an unknown speed it waits: zero is no speed.
+struct Once {
+    bool judged;
+    unsigned long long at, judgedAt;
+};
+inline bool JudgeNow(Once& o, bool touching, bool known, unsigned long long now)
+{
+    if (o.judged || !touching || !known) { return false; }
+    o.judged = true;
+    o.judgedAt = now;
+    return true;
+}
+
+// HIT2 (log only): a second blow inside one contact. The touching point moved out or stood nearly still with the hand back at the surface, then it comes
+// in again at blow speed while it touches. A blade that rests, leans or is pulled out never does; nor does a hand that shakes far beyond the body.
+constexpr float kStillMps = 0.5f, kStrokeMps = 2.5f, kBackAtM = 0.15f;
+constexpr unsigned long long kStrokeMs = 60;   // the first blow's own way in is over
+struct Again { bool armed; unsigned n; };
+// into = the hand's speed at that point into the surface; behindM = how far the weapon is held back; inFlesh = the blade is in it
+inline bool NewStroke(Again& a, const Once& o, bool known, bool touching, bool inFlesh, float into, float behindM, unsigned long long now)
+{
+    if (!o.judged || !known || inFlesh || now - o.judgedAt < kStrokeMs) { return false; }
+    if (into < kStillMps) { a.armed = a.armed || behindM < kBackAtM; return false; }
+    if (!a.armed || !touching || into < kStrokeMps) { return false; }
+    a.armed = false;
+    ++a.n;
+    return true;
+}
+
 // ---- the blade in the flesh ----
 // It goes in at the speed it came with and the cut takes its energy: v^2 = 2 E / m. let = how deep it may be now.
 struct Bite {

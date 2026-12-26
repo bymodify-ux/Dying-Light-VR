@@ -137,6 +137,26 @@ inline V3 Came(const Memory& k, const Motion& now, V3 p, V3 tipAxis, double t)
     return best;
 }
 
+// ---- PO1 (round 17): no work for still things ----
+// A bar goes into a thing only when the tip comes at it faster than floorMps along the bar (impale.cpp Fastest: against = (carrier's v at the tip -
+// the thing's v as it came) . axis, and only against > floorMps goes on). |against| <= |carrier's v| + |the thing's v|, so when that sum is at most the
+// floor nothing can pass, and the shape and line tests are skipped. Exact: it skips only what would have been refused.
+// The fastest the body's point p goes, of now and the moments Came looks at.
+inline float FastestAt(const Memory& k, const Motion& now, V3 p, double t)
+{
+    float s = Len(At(now, p));
+    for (int i = 0; i < 2; ++i) {
+        if (k.t[i] < 0.0 || t - k.t[i] > kRememberS) { continue; }
+        s = std::fmax(s, Len(At(k.m[i], p)));
+    }
+    return s;
+}
+inline bool TooSlow(float carrierMps, float bodyMps, float floorMps) { return !(carrierMps + bodyMps > floorMps); }
+// When the bundles of one update still cost more than this, the next update goes on with the bundle after the last one done (a bundle missed for an
+// update keeps its 70 ms memory, so what came at it fast is still known when it is looked at).
+constexpr double kBudgetUs = 1000.0;
+inline int NextTurn(int start, int done, int n, bool cut) { return cut && n > 0 && done > 0 ? (start + done) % n : 0; }
+
 // ---- R4: a rebar pulled out of its barrel ----
 // One hand cannot do it. Two must pull along the bar, off the barrel, with this much between them, for this long without letting up.
 constexpr float kBarGripM = 0.07f, kOutN = 560.0f, kOutS = 0.6f, kHandStretchM = 0.12f, kBarLoseM = 0.45f;

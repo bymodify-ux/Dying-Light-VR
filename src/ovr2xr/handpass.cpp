@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "balance_logic.h"
+#include "gripclaim_logic.h"   // WP2: one owner per grip press
 #include "boneblend.h"      // RigGripWorldRead, RigDrawnHolderRead, RigGamePlayerObject
 #include "controllers.h"    // GetControllerSqueeze, PulseController
 #include "fistswap.h"       // FistSwapHeldItem, FistSwapHandEmpty, FistSwapHandVelocity
@@ -14,14 +15,16 @@
 #include "heldkeep.h"       // HeldKeepWaits
 #include "heavyprop_logic.h" // ToolMassKg
 #include "heavyprop.h"      // HeavyPropToolParts
+#include "bodygrab.h"       // BodyGrabHandActive
+#include "looting.h"        // LootGripWaitingMask
 #include "lidhand.h"        // LidHandForceTake, LidHandCarrying
 #include "offhand.h"        // OffHandGripping
-#include "reload.h"         // ReloadHandRight
+#include "reload.h"         // ReloadHandRight, ReloadPullHeld
 #include "gravglove.h"      // GravGloveHandOn
 #include "regrip.h"         // RegripNear, RegripHandBusy
 #include "stabstick.h"      // StabStickLodged, StabStickHolds
 #include "twohand.h"        // HeldItemMoveHand, TwoHandGripping
-#include "vest.h"           // VestZoneOf, WeaponSlotDistances
+#include "vest.h"           // VestZoneOf, VestOwnsPress, WeaponSlotDistances
 #include "weaponbody.h"     // WeaponBodyKg
 #include "weaponcatch.h"    // WeaponHandLeft
 #include "../common/log.h"
@@ -63,21 +66,38 @@ struct Side {
     bool      done = false;           // this press has taken what it could
 };
 Side g_h[2];
+struct EaseIn { uintptr_t inv = 0; float rel[12] = {}; ULONGLONG at = 0; LONGLONG from = 0; } g_ease[2];   // HP4: a weapon on its way to this hand's main grip; rel = where it was, in the hand
 struct Loose { void* obj = nullptr; int id = -1, type = -1, n = 0, from = 0; ULONGLONG at = 0; float a[kParts][3] = {}, b[kParts][3] = {}; } g_loose;   // ends in its frame
 struct Steady { bool on = false, have = false; float local[3] = {}; } g_st;
-long g_lines = 0;
+long g_lines = 0, g_sqLines = 0;
 
 // pad <-> game
 volatile LONG   g_cand[2] = {}, g_claim[2] = {}, g_spent[2] = {}, g_keptV[2] = {}, g_deadV[2] = {}, g_steadyV = 0, g_typeV[2] = {};
-volatile LONG64 g_candMs[2] = {}, g_againMs[2] = {};
-volatile LONG   g_missV[2] = {};      // a grip that took nothing: the tick says how far off it was
+volatile LONG64 g_candMs[2] = {}, g_againMs[2] = {}, g_claimMs[2] = {};
+// HP1: how each squeeze of a hand ended for this file; the tick says it with the distances. end = SqueezeEnd (0 = said), 4 = the slide took it
+volatile LONG   g_onMm[2] = { -1, -1 };   // HP3: how far this empty hand is from the other hand's weapon while it could take it (mm, -1 = it could not)
+volatile LONG   g_sqEnd[2] = {}, g_sqTook[2] = {}, g_sqOwner[2] = {}, g_sqWait[2] = {};
+constexpr LONG  kSqSlide = 4;
 struct Pin { bool was = false, on = false; float local[3] = {}; } g_pin[2];   // the hand closed on the other hand's weapon
 struct Stop { handstop::State s; LONGLONG qpc = 0; bool said = false; } g_stop[2];
 DWORD g_thread = 0;
 
 const char* Name(int h) { return h ? "LEFT" : "RIGHT"; }
 
-bool Say() { return g_lines++ < 300; }
+bool Say() { return g_lines++ < 3000; }
+
+// Who has this grip before the hand-over does, as far as it can be asked (the pad thread, at a poll that reads it as owned).
+const char* const kOwners[] = { "nobody", "the vest", "the loot query", "looting or a body", "a carried item", "the two-handed grip", "a hand-over it just gave",
+                                "a holster, a lid, the reload or a prop" };
+int OwnerOf(int h)
+{
+    if (InterlockedCompareExchange(&g_spent[h], 0, 0)) { return 6; }
+    if (VestOwnsPress(h)) { return 1; }
+    if (LootGripWaitingMask() & (h ? 1u : 2u)) { return 2; }
+    if (BodyGrabHandActive(h ? 0 : 1)) { return 3; }
+    if (LidHandCarrying(h)) { return 4; }
+    return (h ? TwoHandGripping() : OffHandGripping()) ? 5 : 7;
+}
 
 bool HeldGun(int h) { return InterlockedCompareExchange(&g_typeV[h], 0, 0) >= 18; }
 
@@ -219,11 +239,24 @@ bool Pass(uintptr_t player, int from, int to, bool keep, const char* why)
         for (const Side::On& e : s.on_) { if (s.onN && e.at && GetTickCount64() - e.at < 400 && e.d < best) { best = e.d; for (int k = 0; k < 3; ++k) { p[k] = e.p[k]; } } }
         pulled = handstop::OnIt(s.solid, p, hp::Gun(type) ? 0.04f : 0.015f);
         off = balance::Len(p);
-        kept = off > hp::kGripM && off < 1.5f && hp::Keep(D, W, rel);
+        kept = hp::KeepsBody(type, off) && hp::Keep(D, W, rel);
         if (kept) { for (int r = 0; r < 3; ++r) { rel[4 * r + 3] = -(rel[4 * r] * p[0] + rel[4 * r + 1] * p[1] + rel[4 * r + 2] * p[2]); } }
         if (kept) { body = BodyOf(from, W, type); }
     }
+    EaseIn ease;
+    if (!kept && fresh && RigDrawnHolderRead(to, D) && hp::Keep(D, g_h[from].W, ease.rel) &&
+        ease.rel[3] * ease.rel[3] + ease.rel[7] * ease.rel[7] + ease.rel[11] * ease.rel[11] < hp::kEaseMaxM * hp::kEaseMaxM) {
+        ease.inv = inv;
+        ease.at = GetTickCount64();
+    }
+    const int clip = hp::Gun(type) ? ReloadClipOf(inv) : -1;
     const bool moved = HeldItemMoveHand(from, to);
+    if (moved && hp::Gun(type)) {   // HP5: the hold on its magazine is over; the rounds are the item's own, and it is the same item
+        const bool pull = ReloadCancelPull(inv);
+        const int after = ReloadClipOf(inv);
+        if (Say()) { LOG("[PASS] the gun's rounds %d before, %d after%s%s", clip, after, clip == after ? "" : " *** CHANGED ***", pull ? " | the hold on its magazine is cancelled" : ""); }
+    }
+    if (moved) { g_ease[to] = ease; g_ease[from] = EaseIn{}; }
     if (moved) {
         SetKept(from, 0, nullptr, -1);
         SetKept(to, kept ? inv : 0, rel, type);
@@ -235,7 +268,7 @@ bool Pass(uintptr_t player, int from, int to, bool keep, const char* why)
     }
     if (Say()) {
         LOG("[PASS] %s -> %s hand, item %p type %d (%s): %s", Name(from), Name(to), reinterpret_cast<void*>(inv), type, why,
-            !moved ? "*** the game refused, it stays where it was ***" : kept ? "kept where that hand holds it" : "at its main grip");
+            !moved ? "*** the game refused, it stays where it was ***" : kept ? "kept where that hand holds it" : ease.inv ? "at its main grip, eased in" : "at its main grip");
         if (moved && kept) {
             LOG("[HOLD] %s hand: a body hold %.2f m from the main grip (%.2f as drawn now%s)%s | %.1f kg, its balance point (%.2f %.2f %.2f) from that grip", Name(to), off, was, pulled ? ", brought onto it" : "",
                 hp::Gun(type) ? ", the trigger is dead there" : "", body.kg, body.com[0], body.com[1], body.com[2]);
@@ -275,7 +308,7 @@ bool HandPassTriggerDead(int hand) { return (hand == 0 || hand == 1) && Interloc
 
 bool HandPassHandOn(int hand)
 {
-    return (hand == 0 || hand == 1) && (InterlockedCompareExchange(&g_claim[hand], 0, 0) || (hand == 0 && InterlockedCompareExchange(&g_steadyV, 0, 0)));
+    return (hand == 0 || hand == 1) && (InterlockedCompareExchange(&g_claim[hand], 0, 0) || RegripClaimed(hand) || (hand == 0 && InterlockedCompareExchange(&g_steadyV, 0, 0)));
 }
 
 bool HandPassLeftHandBusy()
@@ -306,6 +339,25 @@ void HandPassPlace(int hand, uintptr_t inv, float w[12])
         }
         for (int r = 0; r < 3; ++r) { w[4 * r + 3] = W[4 * r + 3]; }
     }
+    EaseIn& e = g_ease[hand];
+    if (e.inv && inv == e.inv) {   // HP4: from where the other hand had it to this hand's grip
+        LARGE_INTEGER q, f;
+        QueryPerformanceCounter(&q);
+        QueryPerformanceFrequency(&f);
+        if (!e.from) { e.from = q.QuadPart; }
+        const float t = static_cast<float>(static_cast<double>(q.QuadPart - e.from) / static_cast<double>(f.QuadPart)) / hp::kEaseS;
+        float was[12], to[12], now[12];
+        if (t >= 1.0f || GetTickCount64() - e.at > 1500 || !RigDrawnHolderRead(hand, D) || !hp::Place(D, e.rel, was) || !hp::Ortho(w, to)) {
+            e = EaseIn{};
+        } else {
+            hp::Ease(was, to, t, now);
+            for (int c = 0; c < 3; ++c) {
+                const float l = std::sqrt(w[c] * w[c] + w[4 + c] * w[4 + c] + w[8 + c] * w[8 + c]);
+                for (int r = 0; r < 3; ++r) { w[4 * r + c] = now[4 * r + c] * l; }
+            }
+            for (int r = 0; r < 3; ++r) { w[4 * r + 3] = now[4 * r + 3]; }
+        }
+    }
     const float step[3] = { w[3] - s.W[3], w[7] - s.W[7], w[11] - s.W[11] };
     for (int k = 0; k < 12; ++k) { s.W[k] = w[k]; }
     s.inv = inv;
@@ -314,15 +366,71 @@ void HandPassPlace(int hand, uintptr_t inv, float w[12])
     Learn(hand, balance::Len(step));
 }
 
+namespace {
+// WP2: one decision for a press of `hand` at a body place (gripclaim_logic.h). Claims today: the place, the weapon in the other hand (HP3's
+// candidate distance, fresh within 250 ms). A contested press writes ONE line, winner and losers with their distances.
+bool PlaceGivesWay(int hand, int who, const char* place, float placeM)
+{
+    if (!(placeM >= 0.0f)) { return false; }
+    // the pouch is where a manual reload takes its magazine: while a reload step is under way the pouch's press is the reload's, never a hand pass
+    if (who == gripclaim::kPouch && ReloadWithholdsR2()) { return false; }
+    gripclaim::Claim c[3];
+    int n = 0;
+    c[n].who = who; c[n].kind = gripclaim::Kind::Place; c[n].m = placeM; c[n].label = place; ++n;
+    const ULONGLONG age = GetTickCount64() - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_candMs[hand], 0, 0));
+    const LONG mm = InterlockedCompareExchange(&g_onMm[hand], 0, 0);
+    if (WeaponHandPass && age < 250 && mm >= 0) { c[n].who = gripclaim::kHandPass; c[n].kind = gripclaim::Kind::Place; c[n].m = static_cast<float>(mm) / 1000.0f; ++n; }
+    const float doorM = who == gripclaim::kDoor ? -1.0f : LidHandDoorReach(hand);   // DH1: a door's handle under the hand
+    if (doorM >= 0.0f) { c[n].who = gripclaim::kDoor; c[n].kind = gripclaim::Kind::Place; c[n].m = doorM; ++n; }
+    if (!gripclaim::Contested(c, n)) { return false; }
+    const int win = gripclaim::Decide(c, n);
+    const bool gives = win >= 0 && c[win].who != who;
+    char line[320];
+    gripclaim::Line(c, n, win, line, sizeof(line));
+    static volatile LONG s_lines = 0;
+    if (InterlockedIncrement(&s_lines) <= 1000) {
+        // the weapon's: also HP3's ledger line ("[PASS] ...: the press is the weapon's")
+        const bool toDoor = gives && c[win].who == gripclaim::kDoor;
+        LOG("%s[GRIP] %s press at %s: %s%s", gives && !toDoor ? "[PASS] " : "", Name(hand), place, line,
+            toDoor ? ": the press is the door's" : gives ? ": the press is the weapon's" : "");
+    }
+    return gives;
+}
+}  // namespace
+
+bool GripPlaceGivesWay(int hand, int who, const char* place, float placeM, bool edge, bool down)
+{
+    static gripclaim::PressMemo s_memo[2][gripclaim::kWhoCount];
+    if (hand < 0 || hand > 1 || who < 0 || who >= gripclaim::kWhoCount) { return false; }
+    return s_memo[hand][who].Step(down, edge, [&] { return PlaceGivesWay(hand, who, place, placeM); });
+}
+
+bool HandPassKeepsPress(int hand, float slotM, const char* slot)
+{
+    if (hand < 0 || hand > 1) { return false; }
+    return PlaceGivesWay(hand, gripclaim::kVest, slot, slotM);   // HP3's callers ask at the press edge only: no memo
+}
+
+namespace {
+const char* HeldByOther(int hand)   // by which hold the other hand has this hand's weapon, null = it has not
+{
+    const int o = 1 - hand;
+    const LONG claim = InterlockedCompareExchange(&g_claim[o], 0, 0);
+    return hand == 0 && TwoHandGripping() ? "its support hand keeps it"
+                    : hand == 1 && OffHandGripping() ? "the right hand on its shaft keeps it"
+                    : hand == 1 && InterlockedCompareExchange(&g_steadyV, 0, 0) ? "the right hand under it keeps it"
+                    : claim == kOnIt ? "the other hand is on it" : RegripHandBusy(o) || RegripClaimed(o) ? "the other hand grips its body"
+                    : hand == 0 && ReloadPullHeld() ? "the other hand has closed on its magazine, which is still in" : nullptr;   // HP5
+}
+}  // namespace
+
+bool HandPassOtherHolds(int hand) { return WeaponHandPass && (hand == 0 || hand == 1) && !WeaponHandLeft() && HeldByOther(hand); }
+
 bool HandPassOnLetGo(int hand)
 {
     if (!WeaponHandPass || hand < 0 || hand > 1 || WeaponHandLeft()) { return false; }
     const int o = 1 - hand;
-    const LONG claim = InterlockedCompareExchange(&g_claim[o], 0, 0);
-    const char* how = hand == 0 && TwoHandGripping() ? "its support hand keeps it"
-                    : hand == 1 && OffHandGripping() ? "the right hand on its shaft keeps it"
-                    : hand == 1 && InterlockedCompareExchange(&g_steadyV, 0, 0) ? "the right hand under it keeps it"
-                    : claim == kOnIt ? "the other hand is on it" : RegripHandBusy(o) ? "the other hand grips its body" : nullptr;
+    const char* how = HeldByOther(hand);
     if (!how || StabStickLodged(hand)) { return false; }
     int why = -1;
     const uintptr_t player = RigGamePlayerObject(&why);
@@ -355,6 +463,7 @@ float HandPassSteadyRadius()   // a one-handed gun is steadied on its barrel; fu
 {
     int why = -1, type = -1;
     const uintptr_t player = WeaponHandPass ? RigGamePlayerObject(&why) : 0;
+    if (!HandPassKept(1) && WeaponHandPass && HandPassPressAgain(0)) { return hp::kStaysOffM; }   // HP2: the left hand has just taken the trigger back
     return HandPassKept(1) ? 0.0f : player && why == 0 && FistSwapHeldItem(player, 1, &type) && type == 18 ? 0.10f : 0.22f;
 }
 
@@ -383,6 +492,7 @@ void HandPassSteady(bool on, const float leftHand[3], const float bore[3])
 bool HandPassPin(int side, float pos[3])
 {
     float O[12];
+    if (LidHandDoorPin(side, pos)) { return true; }   // DH1: closed on a door's handle
     if ((side == 0 || side == 1) && g_pin[side].on) {   // M6: closed on the other hand's weapon
         const Side& s = g_h[1 - side];
         if (!s.inv || GetTickCount64() - s.at > 200 || !hp::Ortho(s.W, O)) { return false; }
@@ -438,9 +548,24 @@ void HandPassTick(uintptr_t player)
         if (s.keptInv && s.keptInv != inv && now - s.keptAt > kLagMs && !HeldKeepWaits(h, s.keptInv)) { SetKept(h, 0, nullptr, -1); }
         if (h == 1 && g_st.on && !(inv && hp::Gun(type))) { HandPassSteady(false, nullptr, nullptr); }   // the left gun is gone
         const LONG claim = InterlockedCompareExchange(&g_claim[o], 0, 0);
-        if (!claim) { e.done = false; }
-        LONG c = kNone;
+        if (!claim && !RegripClaimed(o)) { e.done = false; }
+        LONG c = kNone, onMm = -1;
         float gA[3], gB[3], cw[9];
+        // HP1: every squeeze of an empty hand while the other one holds a weapon is told, once
+        const LONG end = InterlockedExchange(&g_sqEnd[o], 0);
+        if (end && inv && hp::Passes(type) && FistSwapHandEmpty(player, o) && g_sqLines < 5000) {
+            ++g_sqLines;
+            const LONG took = InterlockedCompareExchange(&g_sqTook[o], 0, 0), who = InterlockedCompareExchange(&g_sqOwner[o], 0, 0);
+            const bool seen = RigGripWorldRead(o, gB, cw, nullptr), fresh = s.inv == inv && now - s.at < 200;
+            const float o3[3] = { s.W[3], s.W[7], s.W[11] };
+            LOG("[PASS] SQUEEZE %s hand: %s%s | held back %ld ms by %s | the %s hand's weapon type %d%s: %.2f m to its line, %.2f m to its grip, drawn %s%s",
+                Name(o), end == kSqSlide ? "on it (it slides the weapon)" : took == kTake ? "takes it" : took == kOnIt ? "on it" : took == kLoose ? "takes the weapon let go" : "missed - ",
+                end == kSqSlide || took ? "" : end == static_cast<LONG>(hp::SqueezeEnd::Owned) ? "the grip stayed another's" : end == static_cast<LONG>(hp::SqueezeEnd::Opened) ? "opened before it was free"
+                    : !live ? "the hand-over is off" : LidHandCarrying(o) ? "the hand carries something" : StabStickLodged(h) ? "the weapon is stuck in a body" : !seen ? "no hand pose" : "out of reach",
+                InterlockedCompareExchange(&g_sqWait[o], 0, 0), kOwners[who >= 0 && who < 8 ? who : 7], Name(h), type, s.keptInv == inv ? " (kept off its grip)" : "",
+                seen ? LineDist(h, gB) : -1.0f, seen && fresh ? hp::SegDist(gB, o3, o3) : -1.0f, fresh ? "now" : "*** NOT lately ***",
+                g_sqLines == 5000 ? " | the last such line" : "");
+        }
         if (live && FistSwapHandEmpty(player, o) && !LidHandCarrying(o) && RigGripWorldRead(o, gB, cw, nullptr)) {
             float v[2][3] = {}, rv = 0.0f;
             FistSwapHandVelocity(h, v[0]);
@@ -455,8 +580,9 @@ void HandPassTick(uintptr_t player)
                 const bool slides = RegripNear(o) || RegripHandBusy(o) || (h == 1 && g_st.on);
                 const hp::Press p = hp::Decide(type, s.keptInv == inv, slides, line, grip, zone);
                 c = p == hp::Press::Take ? kTake : p == hp::Press::OnIt ? kOnIt : kNone;
+                if (c != kNone) { onMm = static_cast<LONG>(1000.0f * (s.keptInv == inv ? std::fmin(line, grip) : line)); }
                 const bool pulledOff = RegripHandBusy(o) && !hp::TwoHanded(type) && line > hp::kPullOffM && line < 0.6f;
-                if (!e.done && ((claim == kTake && c == kTake) || pulledOff)) {
+                if (!e.done && ((claim == kTake && (c == kTake || now - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_claimMs[o], 0, 0)) < 200)) || pulledOff)) {
                     e.done = true;
                     Pass(player, h, o, false, pulledOff ? "pulled out of the hand" : s.keptInv ? "the free hand takes the main grip" : "taken by the other hand");
                     c = kNone;
@@ -464,7 +590,7 @@ void HandPassTick(uintptr_t player)
             }
             if (c == kNone && loose[o] <= zone) {
                 c = kLoose;
-                if (claim == kLoose && !e.done) {
+                if ((claim == kLoose || claim == kTake) && !e.done) {
                     e.done = true;
                     LidHandForceTake(o, g_loose.obj);
                     if (Say()) { LOG("[PASS] %s hand takes item type %d the %s hand let go %llu ms ago, %.2f m from its line", Name(o), g_loose.type, Name(g_loose.from), now - g_loose.at, loose[o]); }
@@ -490,12 +616,6 @@ void HandPassTick(uintptr_t player)
             if (balance::Len(at) > 0.25f) { pin.on = false; }   // pulled away: it has slipped off
             pin.was = true;
         } else { pin.was = pin.on = false; }
-        if (InterlockedExchange(&g_missV[o], 0) && live && inv && hp::Passes(type) && RigGripWorldRead(o, gB, cw, nullptr)) {
-            const float line = LineDist(h, gB), o3[3] = { s.W[3], s.W[7], s.W[11] }, grip = hp::SegDist(gB, o3, o3);
-            if (line < 0.5f && Say()) {
-                LOG("[PASS] %s hand closed and took nothing: the %s hand's weapon (type %d%s) is %.2f m away, its grip %.2f m", Name(o), Name(h), type, s.keptInv == inv ? ", kept off its grip" : "", line, grip);
-            }
-        }
         // W3: a second hand closed on a weapon kept off its grip steers it from there
         const bool steer = live && s.keptInv && s.keptInv == inv && claim == kOnIt;
         if (steer != s.steer) {
@@ -505,6 +625,7 @@ void HandPassTick(uintptr_t player)
             if (s.steer == steer && Say()) { LOG("[HOLD] %s hand %s", Name(o), steer ? "on it too: two body holds steer it" : "off it: one body hold"); }
         }
         InterlockedExchange(&g_cand[o], c);
+        InterlockedExchange(&g_onMm[o], onMm);
         InterlockedExchange64(&g_candMs[o], static_cast<LONG64>(now));
     }
 }
@@ -521,22 +642,34 @@ int WeaponHandHold(int hand)
 
 void HandPassPoll(bool leftOwned, bool rightOwned, bool& withholdL1, bool& withholdR1)
 {
-    static bool s_down[2] = {};
+    static hp::Squeeze s_sq[2];
+    static ULONGLONG s_at[2] = {};
     for (int h = 0; h < 2; ++h) {
         float sq = 0.0f;
-        const bool held = s_down[h];
+        const bool held = s_sq[h].press.down;
         const bool down = GetControllerSqueeze(h ? kLeftHand : kRightHand, sq) && sq >= (held ? 0.35f : 0.6f);
-        const bool owned = (h ? leftOwned : rightOwned) || RegripHandBusy(h);
+        const bool slides = RegripClaimed(h);   // RegripPoll ran just before: what the slide took stays its
+        const bool owned = (h ? leftOwned : rightOwned) || slides || RegripHandBusy(h) || InterlockedCompareExchange(&g_spent[h], 0, 0);
+        const ULONGLONG now = GetTickCount64();
         if (!down) {
             InterlockedExchange(&g_claim[h], kNone);
             InterlockedExchange(&g_spent[h], 0);
             HandPassPressUsed(h);
-        } else if (!held && !owned && WeaponHandPass) {
-            const ULONGLONG age = GetTickCount64() - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_candMs[h], 0, 0));
-            if (age < 250) { InterlockedExchange(&g_claim[h], InterlockedCompareExchange(&g_cand[h], 0, 0)); }
-            if (!InterlockedCompareExchange(&g_claim[h], 0, 0)) { InterlockedExchange(&g_missV[h], 1); }
         }
-        s_down[h] = down;
+        if (down && !held) { s_at[h] = now; InterlockedExchange(&g_sqOwner[h], 0); InterlockedExchange(&g_sqWait[h], 0); }
+        if (s_sq[h].open || (down && !held)) {
+            if (owned && down) { InterlockedExchange(&g_sqOwner[h], OwnerOf(h)); InterlockedExchange(&g_sqWait[h], static_cast<LONG>(now - s_at[h])); }
+        }
+        const bool fresh = now - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_candMs[h], 0, 0)) < 250;
+        int took = kNone;
+        const bool slid = slides && (s_sq[h].open || !held);
+        const hp::SqueezeEnd end = hp::SqueezeStep(s_sq[h], down, owned, WeaponHandPass && fresh ? InterlockedCompareExchange(&g_cand[h], 0, 0) : kNone, now, &took);
+        if (end == hp::SqueezeEnd::Free && took) { InterlockedExchange64(&g_claimMs[h], static_cast<LONG64>(now)); InterlockedExchange(&g_claim[h], took); }
+        if (slid) { s_sq[h].open = s_sq[h].press.open = false; }
+        if (slid || end != hp::SqueezeEnd::None) {
+            InterlockedExchange(&g_sqTook[h], took);
+            InterlockedExchange(&g_sqEnd[h], slid ? kSqSlide : static_cast<LONG>(end));
+        }
         if (InterlockedCompareExchange(&g_claim[h], 0, 0) || InterlockedCompareExchange(&g_spent[h], 0, 0)) { if (h) { withholdL1 = true; } else { withholdR1 = true; } }
     }
 }

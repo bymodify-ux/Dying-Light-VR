@@ -10,9 +10,10 @@
 //     (SetLinearVel is servoed away by the walk - RUN CL13, climbing.cpp:2516);
 //   - the gates: the switch, the local player, no co-op peer (Jay: single-player only - climbing's gate), no climb holding the player;
 //   - the triggers: unchanged (Jay: "we're not changing LT/RT") - LT throws (the game's) and HOLDS the rope; RT pulls while a rope holds.
-// Every game address is Steam-only and checked on use: the install refuses unless climbing's exact-build guard passes (SHA of OUR
-// engine e9fbfc2c / gamedll 97046bba); the code patch, the leave-group call and the walk vfuncs are each byte-checked first
-// (2026-12-02: all MATCH the fork's bytes - ENGINE_ARCHITECTURE, the grapple section).
+// Every game address is checked on use: the install refuses unless climbing's exact-build guard passes (SHA of OUR Steam engine
+// e9fbfc2c / gamedll 97046bba, or of the Epic pair - trace 20261221_1053, which also gave every rva here an EGL row, read through
+// buildrva::Gd / Eng once at Install); the code patch, the leave-group call and the walk vfuncs are each byte-checked first
+// (2026-12-02: all MATCH the fork's bytes - ENGINE_ARCHITECTURE, the grapple section; 2026-12-21: equal at the EGL addresses too).
 #include "grapplerope.h"
 
 #include "grapplerope_logic.h"
@@ -31,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "../common/buildrva.h"   // the EGL rvas on the Epic build (trace 20261221_1053)
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -91,6 +93,10 @@ volatile LONG       g_inst = 0;        // 0 not tried, 1 live, -1 refused (named
 int                 g_instTries = 0;   // climbing's guard can be busy (a try-lock): retried for a while before refusing
 volatile uintptr_t  g_gd = 0;
 uintptr_t           g_en = 0;
+// trace 20261221_1053: the loaded build's addresses, resolved once in Install BEFORE g_gd is published (every reader tests g_gd first)
+uintptr_t           g_rGameDi = 0;     // g_gd + Gd(kGameDiRva)
+uintptr_t           g_rRopeVt = 0;     // g_gd + Gd(kRopeCtlVtRva)
+uintptr_t           g_rWalkVtRva = 0;  // Eng(kWalkFullVtRva) - compared against fvt - g_en
 PhysicsBindFn       g_bind = nullptr;
 WorldPosFn          g_worldPos = nullptr;
 LeaveGroupFn        g_leave = nullptr;
@@ -176,14 +182,14 @@ uintptr_t LocalPlayer()
 {
     const uintptr_t gd = g_gd;
     uintptr_t gdi = 0, a = 0, b = 0, p = 0;
-    if (gd && RdQ(gd + kGameDiRva, &gdi) && gdi && RdQ(gdi + 1344, &a) && a && RdQ(a + 184, &b) && b && RdQ(b + 88, &p)) { return p; }
+    if (gd && RdQ(g_rGameDi, &gdi) && gdi && RdQ(gdi + 1344, &a) && a && RdQ(a + 184, &b) && b && RdQ(b + 88, &p)) { return p; }
     return 0;
 }
 
 uintptr_t RopeCtl(uintptr_t player)
 {
     uintptr_t ctl = 0, vt = 0;
-    if (!player || !RdQ(player + kRopeCtlSlot, &ctl) || !ctl || !RdQ(ctl, &vt) || vt != g_gd + kRopeCtlVtRva) { return 0; }
+    if (!player || !RdQ(player + kRopeCtlSlot, &ctl) || !ctl || !RdQ(ctl, &vt) || vt != g_rRopeVt) { return 0; }
     return ctl;
 }
 
@@ -236,7 +242,7 @@ uintptr_t WalkIface(uintptr_t player, const char** why)
         void* iface = reinterpret_cast<GetterFn>(getter)(bind);
         if (!iface) { *why = "no walk body yet"; return 0; }
         uintptr_t fvt = 0;
-        if (!RdQ(reinterpret_cast<uintptr_t>(iface) - kWalkIfaceToFull, &fvt) || fvt - g_en != kWalkFullVtRva) {
+        if (!RdQ(reinterpret_cast<uintptr_t>(iface) - kWalkIfaceToFull, &fvt) || fvt - g_en != g_rWalkVtRva) {
             *why = "the walk object is not CODEPhysicsWalkFly - REFUSED";
             return 0;
         }
@@ -361,22 +367,27 @@ bool Install()
         g_en = reinterpret_cast<uintptr_t>(en);
         g_bind = reinterpret_cast<PhysicsBindFn>(GetProcAddress(en, kPhysicsBindExport));
         g_worldPos = reinterpret_cast<WorldPosFn>(GetProcAddress(en, kWorldPosExport));
-        g_gd = reinterpret_cast<uintptr_t>(gd);
+        // trace 20261221_1053: the loaded build's addresses (Steam unchanged; EGL rows on Epic), written before g_gd is published
+        const uintptr_t gdb = reinterpret_cast<uintptr_t>(gd);
+        g_rGameDi = gdb + buildrva::Gd(kGameDiRva);
+        g_rRopeVt = gdb + buildrva::Gd(kRopeCtlVtRva);
+        g_rWalkVtRva = buildrva::Eng(kWalkFullVtRva);
+        g_gd = gdb;
     }
     if (!ClimbNativeBuildSupported()) {
         if (++g_instTries < 600) { return false; }   // climbing's guard is a try-lock: ~10 s of walk calls before it is a refusal
         InterlockedExchange(&g_inst, -1);
         // [PROBE: GRAPPLEROPE] gate=grapple_rope_swing (install)  site=FLAT  log-only=no
-        LOG("[GRAPPLEROPE] REFUSED - not the exact verified Steam engine / gamedll (climbing's SHA guard, see its [CLIMB] READY / "
+        LOG("[GRAPPLEROPE] REFUSED - not an exact verified Steam or Epic engine / gamedll (climbing's SHA guard, see its [CLIMB] READY / "
             "REFUSED line): the grappling hook stays the game's this launch");
         return false;
     }
     const char* why = nullptr;
     if (!g_bind || !g_worldPos) { why = "the engine does not export PhysicsBind / GetWorldPosition"; }
-    const uintptr_t leaveAt = g_gd + kLeaveGroupRva;
+    const uintptr_t leaveAt = g_gd + buildrva::Gd(kLeaveGroupRva);
     const bool leaveOk = BytesMatch(leaveAt, kLeaveGroupBytes, sizeof(kLeaveGroupBytes));
     if (!why && !leaveOk) { why = "the leave-group call's bytes do NOT match"; }
-    const uintptr_t endAt = g_gd + kEndJccRva;
+    const uintptr_t endAt = g_gd + buildrva::Gd(kEndJccRva);
     const bool endBytes = BytesMatch(endAt, kEndJcc, sizeof(kEndJcc));
     const bool endFits = (endAt & 7) <= 2;
     const char* lookWhy = nullptr;
@@ -384,10 +395,10 @@ bool Install()
         g_leave = reinterpret_cast<LeaveGroupFn>(leaveAt);
         g_endAt = endBytes && endFits ? endAt : 0;
         g_ray = reinterpret_cast<RayFn>(GetProcAddress(reinterpret_cast<HMODULE>(g_en), kRaytraceExport));   // F1 (optional)
-        void** slot = reinterpret_cast<void**>(g_gd + kRopeCtlVtRva + 8 * kLookSlot);
+        void** slot = reinterpret_cast<void**>(g_rRopeVt + 8 * kLookSlot);
         uintptr_t cur = 0;
         DWORD old = 0;
-        if (!RdQ(reinterpret_cast<uintptr_t>(slot), &cur) || cur != g_gd + kLookFnRva) {
+        if (!RdQ(reinterpret_cast<uintptr_t>(slot), &cur) || cur != g_gd + buildrva::Gd(kLookFnRva)) {
             lookWhy = "*** slot 28 does not hold the expected getter +D7E160 - the rope's look stays the game's ***";
         } else if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) {
             lookWhy = "*** VirtualProtect on the vtable slot failed - the rope's look stays the game's ***";

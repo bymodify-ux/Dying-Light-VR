@@ -260,6 +260,18 @@ public:
         if (slideSettle_ > 0) { --slideSettle_; }
         return o;
     }
+    // WEAPONS HP5: the gun goes to the hand that has closed on its magazine, which is still in: that hold ends as if it had never begun. No event, no
+    // refill, no rack asked for; the closed grip is not a new grab. The mag is drawn at its seat for a moment, as after a SnapBack. False = out already.
+    bool CancelPull()
+    {
+        if (step_ != Step::Pulling) { return false; }
+        step_ = Step::Idle;
+        settle_ = kSettleUpdates;
+        gripWas_ = true;
+        return true;
+    }
+    // ... and a gun that comes into the hand: a grip closed before it came grabs nothing on it.
+    void Arrive(bool gripDown) { CancelPull(); gripWas_ = gripDown; }
     Step step() const { return step_; }
     bool firedEmpty() const { return firedEmpty_; }
 

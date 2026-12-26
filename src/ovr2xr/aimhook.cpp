@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "../common/buildrva.h"   // the aim family's EGL rvas on the Epic build (tier 2)
+#include "armwatch_logic.h"       // WEAPONS WP6: the watcher re-arms only new threads, all of them every 5 s
 #include "../common/iathook.h"
 #include "../common/log.h"
 #include "boneblend.h"    // PatchGameBytes - fire_move_penalty_off's 2-byte patch, threads suspended for the write
@@ -1253,26 +1254,100 @@ bool ArmThread(DWORD tid, uintptr_t addr, bool on, int slot)
     return ok;
 }
 
-int ArmAll(uintptr_t addr, bool on, int slot)
+// WEAPONS WP6 (round 17b, armwatch_logic.h): this process's threads only (NtGetNextThread, as boneblend.cpp's SuspendOthersFast - the toolhelp
+// snapshot lists every thread of the PC, 4263 on Jay's), and a thread is known by (id, creation time). Toolhelp stays the fallback.
+using NtGetNextThreadFn = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+unsigned long long CreatedOf(HANDLE h)
 {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) {
-        return 0;
+    FILETIME c{}, e{}, k{}, u{};
+    if (!GetThreadTimes(h, &c, &e, &k, &u)) { return 0; }
+    return (static_cast<unsigned long long>(c.dwHighDateTime) << 32) | c.dwLowDateTime;
+}
+template <class F>
+void ForEachOwnThread(F f)
+{
+    static const auto next = reinterpret_cast<NtGetNextThreadFn>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtGetNextThread"));
+    if (next) {
+        HANDLE cur = nullptr, nxt = nullptr;
+        while (next(GetCurrentProcess(), cur, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &nxt) == 0) {
+            if (cur) { CloseHandle(cur); }
+            cur = nxt;
+            f(GetThreadId(nxt), CreatedOf(nxt));
+        }
+        if (cur) { CloseHandle(cur); }
+        return;
     }
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) { return; }
     THREADENTRY32 te{};
     te.dwSize = sizeof(te);
     const DWORD pid = GetCurrentProcessId();
-    int n = 0;
     if (Thread32First(snap, &te)) {
         do {
-            if (te.th32OwnerProcessID == pid && ArmThread(te.th32ThreadID, addr, on, slot)) {
-                ++n;
+            if (te.th32OwnerProcessID == pid) {
+                unsigned long long created = 0;
+                if (HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID)) { created = CreatedOf(h); CloseHandle(h); }
+                f(te.th32ThreadID, created);
             }
             te.dwSize = sizeof(te);
         } while (Thread32Next(snap, &te));
     }
     CloseHandle(snap);
+}
+SRWLOCK g_armLock = SRWLOCK_INIT;            // ArmAll runs from the install, the watcher and the uninstall
+armwatch::Armed<512> g_armedSet[2];          // slot 2 -> [0], slot 3 -> [1]
+volatile LONG64 g_wPasses = 0, g_wFull = 0, g_wSeen = 0, g_wArmed = 0, g_wSkipped = 0, g_wFailed = 0, g_wTicks = 0;
+
+// full = arm every thread (the install, every armwatch::kFullMs, the disarm); else only the threads this slot has not armed yet.
+// Returns the threads armed (or disarmed) by this pass.
+int ArmAll(uintptr_t addr, bool on, int slot, bool full = true)
+{
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    AcquireSRWLockExclusive(&g_armLock);
+    armwatch::Armed<512>& was = g_armedSet[slot == 3 ? 1 : 0];
+    static armwatch::Pass<512> p;   // under g_armLock (8 KB: not on the stack)
+    p = armwatch::Pass<512>{};
+    p.full = full || !on;
+    ForEachOwnThread([&](DWORD tid, unsigned long long created) {
+        armwatch::Key k;
+        k.tid = tid;
+        k.created = created;
+        const bool want = created == 0 || p.Want(was, k);   // no creation time: never trusted as known
+        const bool ok = want && ArmThread(tid, addr, on, slot);
+        p.Done(k, want, ok);
+    });
+    if (on) { was = p.next; } else { was = armwatch::Armed<512>{}; }
+    const int n = static_cast<int>(p.armed);
+    InterlockedIncrement64(&g_wPasses);
+    if (p.full) { InterlockedIncrement64(&g_wFull); }
+    InterlockedAdd64(&g_wSeen, p.seen);
+    InterlockedAdd64(&g_wArmed, p.armed);
+    InterlockedAdd64(&g_wSkipped, p.skipped);
+    InterlockedAdd64(&g_wFailed, p.failed);
+    ReleaseSRWLockExclusive(&g_armLock);
+    QueryPerformanceCounter(&t1);
+    InterlockedAdd64(&g_wTicks, t1.QuadPart - t0.QuadPart);
     return n;
+}
+
+// The watcher's minute: passes, threads suspended to arm them, threads left alone, the time spent. Watcher thread only.
+void SayWatch(ULONGLONG now)
+{
+    static ULONGLONG s_at = 0;
+    static int s_lines = 0;
+    if (!s_at) { s_at = now; return; }
+    if (now - s_at < 60000 || s_lines >= 120) { return; }
+    ++s_lines;
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    const double ms = static_cast<double>(InterlockedExchange64(&g_wTicks, 0)) * 1000.0 / static_cast<double>(f.QuadPart);
+    // [PROBE: AIMHOOK] gate=aim hook installed  site=HEADSET  log-only=yes
+    LOG("aimhook: [AIMHOOK] WATCH %.0f s: %lld pass(es), %lld full | threads seen %lld, suspended to arm %lld (failed %lld), left alone (armed "
+        "already) %lld | %.1f ms spent", static_cast<double>(now - s_at) / 1000.0, InterlockedExchange64(&g_wPasses, 0),
+        InterlockedExchange64(&g_wFull, 0), InterlockedExchange64(&g_wSeen, 0), InterlockedExchange64(&g_wArmed, 0),
+        InterlockedExchange64(&g_wFailed, 0), InterlockedExchange64(&g_wSkipped, 0), ms);
+    s_at = now;
 }
 
 struct SelfArmArgs {
@@ -1317,9 +1392,15 @@ volatile LONG g_watcherRunning = 0;
 
 DWORD WINAPI WatcherThread(LPVOID)
 {
+    ULONGLONG lastFull = GetTickCount64();   // the install's pass was full
     while (g_active && !g_expired) {
-        ArmAll(g_addr, true, 2);
-        ArmAll(g_addr2, true, 3);
+        // WEAPONS WP6: new threads every 250 ms (the CreateThread hook arms most at birth), every thread again every 5 s
+        const ULONGLONG now = GetTickCount64();
+        const bool full = armwatch::FullDue(now, lastFull);
+        if (full) { lastFull = now; }
+        ArmAll(g_addr, true, 2, full);
+        ArmAll(g_addr2, true, 3, full);
+        SayWatch(now);
         Sleep(250);
     }
     InterlockedExchange(&g_watcherRunning, 0);

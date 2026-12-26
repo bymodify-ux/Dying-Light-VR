@@ -7,6 +7,8 @@
 
 #include "bodygrab.h"        // BodyGrabHandActive - no two-handed hold while the right hand holds a body
 #include "handpass.h"    // M4: the kept hold
+#include "handpass_logic.h"   // HP2: Stays
+#include "quietlog_logic.h"   // WEAPONS WP3: the presses that are no news, said once a minute
 #include "boneblend.h"       // ItemPlaceFromController, RigHandGripPose
 #include "controllers.h"
 #include "reload.h"          // ReloadPumpStroke - the pin target slides with a manual pump's stroke (pump plan Task 4)
@@ -20,6 +22,7 @@
 #include <cstdio>    // fopen_s - [TWOHANDREC]
 #include <cstring>
 
+#include "costw.h"
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -1385,6 +1388,7 @@ void TwoHandNoteHeld(uintptr_t item)
 
 bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
 {
+    COSTW("TwoHandPoll");
     if (!RigTwoHandGrip) {
         LetGo("rig_two_hand_grip was switched OFF");
         return false;
@@ -1542,7 +1546,7 @@ bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
         const twohand::V3 fwd = twohand::QRotate(ToPose(ra).q, twohand::V3{ 0.0f, 0.0f, -1.0f });
         z = twohand::GunZone(ToPose(rg).p, fwd, ToPose(lg).p, RigTwoHandGunMin, RigTwoHandGunMax, RigTwoHandGunRadius);
     }
-    in.inZone = z.in;
+    in.inZone = in.kind == Kind::Firearm && pinZone ? handpass::Stays(z.in, in.again, z.off) : z.in;   // HP2: the hand that kept the gun stays its support
     // Near-grab hint (Jay): a faint pulse when the left hand ENTERS the zone around a two-handed gun, not while gripping.
     static bool s_wasIn = false;
     if (z.in && !s_wasIn && (in.kind == Kind::Firearm || pistol || (melee && RigTwoHandMelee)) && g_machine.state() == State::Free &&
@@ -1613,6 +1617,19 @@ bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
         // machine's one busy input - the line names the RELOAD as the owner, and it is NOT sent as L1 (ReloadPadPoll withholds it).
         // reloadOwnsL is set only while the reload owns the press; a holster press keeps its own text. COST: per press only.
         const bool byReload = st.refusedPress && reloadOwnsL;
+        // WEAPONS WP3: a press refused with no two-handed weapon in the other hand is counted, said once a minute (quietlog_logic.h)
+        static quietlog::Quiet<2> s_quiet;   // [0] the press went on as L1 / R1, [1] a holster had taken it
+        const ULONGLONG nowMs = GetTickCount64();
+        if (!quietlog::TwoHandPressNews(st.grab, byReload, in.kind == twohand::Kind::None)) {
+            s_quiet.Count(holsterBusyL ? 1 : 0);
+            if (s_quiet.Due(nowMs)) {
+                // [PROBE: TWOHAND] gate=rig_two_hand_grip  site=HEADSET  log-only=yes
+                LOG("twohand: [TWOHAND] SUMMARY %.0f s: %ld press(es) with no two-handed weapon in the other hand - %ld went on as the game's "
+                    "button, %ld a holster had taken (no line each)", static_cast<double>(nowMs - s_quiet.since) / 1000.0, s_quiet.Total(),
+                    s_quiet.n[0], s_quiet.n[1]);
+                s_quiet.Reset(nowMs);
+            }
+        } else {
         // [PROBE: TWOHAND] gate=rig_two_hand_grip  site=HEADSET  log-only=yes
         LOG("twohand: [TWOHAND] PRESS %s%s - %s | right item %s | left hand along %.3f m off %.3f m (%s zone; holderl r "
             "%.3f | AIM ray %.3f..%.3f r %.3f) | poses r%d l%d aim%d | busy (holster or reload) %d, reload owns %d. grabs %ld refused %ld | "
@@ -1630,6 +1647,7 @@ bool TwoHandPoll(bool vrGripOn, bool holsterBusyL, bool reloadOwnsL)
             InterlockedCompareExchange(&g_zoneDrawnUsed, 0, 0) ? "DRAWN palm" : "controller",
             !melee ? "-" : (InterlockedCompareExchange(&g_meleeReady, 0, 0) ? "READY" : g_meleeRefuse),
             z.along, static_cast<float>(InterlockedCompareExchange(&g_meleeTopUm, 0, 0)) * 1.0e-6f);
+        }
     }
     if (st.release || st.cancelled) {
         if (st.release) { ++g_releases; } else { ++g_cancels; }

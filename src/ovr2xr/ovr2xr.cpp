@@ -70,6 +70,7 @@
 #include "physdmg.h"     // physical damage (physical_damage)
 #include "dlxhost.h"     // DLX plugin host (dlx_plugins, dlx_native_spike)
 #include "physbridge.h"  // physics_system - the physics plugin switch
+#include "propsound.h"
 #include "xray.h"
 #include "pushgrab.h"
 #include "handcoll.h"
@@ -81,6 +82,7 @@
 #include "looting.h"    // loot by hand (spec 2026-10-23-loot-by-hand-design): LootPoll / LootPadByte, the loot_* settings
 #include "lidhand.h"    // hand-open lids (spec 2026-11-18-hand-open-lids-design): LidHandPoll, the lid_* settings
 #include "switchhand.h" // switch_use_by_hand (test 7: the school keys)
+#include "gravglove.h"  // gravity gloves (spec 2026-12-21-gravity-gloves-design): the gravity_gloves setting
 #include "promptquad.h" // the in-world prompt (trace 20261123_1356): the inworld_prompts setting
 #include "throwmarks.h" // the Multithrow marks at depth (trace 20261210_1400; always on, 20261210_1440): ui_throwmark_size
 #include "objmarks.h"   // the quest objective markers at depth (trace 20261210_1600): ui_objmark_always / ui_objmark_size
@@ -125,6 +127,7 @@
 #include "uipanel.h"
 #include "deskmirror.h"   // the desktop window's picture: view 1's (the right eye's) image, one eye (trace 20261114_1030_desktop_mirror_single_eye)
 #include "loadscreen.h"
+#include "pace_logic.h"
 #include "watchwrite.h"   // WatchExecSayOrphans - the U-26 orphan-trap count on the 600-frame line
 #include "settings.h"
 #include "snap_logic.h"
@@ -1864,6 +1867,12 @@ const Setting kSettings[] = {
            "holsters are mirrored: weapon switch at the left shoulder and item swap at the left hip for the left hand, heal and torch "
            "on the right for the right hand. A two-handed melee weapon, the crossbow and the bow stay in the right hand, and while you "
            "hold one the holsters are as for Right. Right: as before. Changes take effect at once.", kLeftRight),
+    // trace 20261220_2010 (Jay 2026-12-20: "Separate option for it"; GitHub issue 64). controllers.cpp PadSwapPoll.
+    S_BOOL("swap_sticks_buttons", dlvr::SwapSticksButtons, "Swap Sticks & Buttons", "VR Comfort",
+           "For left-handed players. ON: the right stick moves you and its click sprints, the left stick turns you, and A / B trade "
+           "places with X / Y. Grips and triggers stay where they are. Menus keep the normal layout. Works with either Dominant Hand. "
+           "The Controls tab then shows the buttons you press. Buttons you moved there yourself are swapped too. On SteamVR the menu "
+           "shortcut X + Y becomes A + B while playing. Changes take effect at once."),
     S_ENUM("grapple_aim_hand", dlvr::GrappleAimHand, "Grapple aiming hand", "VR Comfort",
            "The hand that aims the grappling hook: its icon and where the hook flies. Left: the left hand always aims it, weapon out "
            "or not. Right: with a gun or bow out, the weapon aims it (grapple_aim_from_gun). Changes take effect at once.", kLeftRight),
@@ -1910,8 +1919,10 @@ const Setting kSettings[] = {
     S_BOOL("physical_crouch_slide", dlvr::PhysicalCrouchSlide, "Physical crouch: slide while sprinting", "VR Comfort",
            "With physical crouch on: crouching for real while you sprint makes your character slide. Off: a real crouch waits "
            "until the sprint ends. Live."),
-    S_BOOL("comfort_cutscene_pitch", CutscenePitch, "Flatscreen Cutscene Animations", "VR Comfort",
-           "Keeps the camera pitch true to the original cutscenes - WARNING MAY CAUSE MOTION SICKNESS"),
+    // Jay 2026-12-21: replaces comfort_cutscene_pitch ("Flatscreen Cutscene Animations", retired - setup kRetiredKeys).
+    S_BOOL("cutscene_screen", dlvr::CutsceneScreen, "Cutscenes on a screen", "VR Comfort",
+           "Cutscenes play on a big flat screen in front of you instead of moving your view. Off: cutscenes play in VR as before. "
+           "Live."),
     S_BOOL("rig_cutscene_standdown", RigCutsceneStanddown, "Cutscene arms from the game", "VR Comfort",
            "In cutscenes and conversations, your arms, hands and fingers play the scene's own animation instead of following your "
            "controllers. Your view still follows your head. Off: you keep hand control in scenes. Live."),
@@ -2146,8 +2157,10 @@ const Setting kSettings[] = {
            "Both hands on a weapon stuck in a zombie that pulls away drag you after it, 1.5 m/s at most. Off if it makes you sick."),
     S_BOOL("door_grip_open", dlvr::DoorGripOpen, "Grip a door handle to open it", "VR Comfort",
            "Closing your empty hand at a door's handle opens or closes it the game's own way, on any controller. Locked doors stay locked."),
+    S_BOOL("door_push_open", dlvr::DoorPushOpen, "Push a door open", "VR Comfort",
+           "Pushing your open hand, or the weapon in it, into a closed door near its handle opens it. Needs the door handle setting. Locked doors stay locked."),
     S_BOOL("uv_lamp_beam_hand", dlvr::UvLampBeamHand, "UV lamp beam follows the lamp hand", "VR Comfort",
-           "While the UV lamp is in your hand, its beam tilts up and down with the hand instead of your head."),
+           "While the UV lamp is in your hand, the light comes out of the lamp and shines where it points."),
     S_BOOL("switch_use_by_hand", dlvr::SwitchUseByHand, "Grip uses switches and quest items", "VR Comfort",
            "Closing your hand inside a switch or a quest spot with no handle (the school keys) uses it the game's own way, on any controller."),
     S_BOOL("pile_guard", dlvr::PileGuard, "Stacked furniture stays put", "VR Comfort",
@@ -2376,6 +2389,12 @@ const Setting kSettings[] = {
            "On foot capture_button saves what the headset shows, with a text of the hands, enemies and props, to DyingLightVR_Screenshots. Where it has a job: hold it 0.5 s. DEFAULT OFF."),
     S_BOOL("throw_xray", dlvr::ThrowXray, "X-ray on thrown and kicked hits", "VR Comfort",
            "What you throw or kick into an enemy, and a live charge that touches one, shows the game's bone-breaking x-ray. DEFAULT ON."),
+    S_BOOL("prop_xray", dlvr::PropXray, "X-ray on prop hits", "VR Comfort",
+           "A prop you throw, swing or drop on an enemy has a chance to show the bones break, in slow motion. The harder the hit, the likelier. DEFAULT ON."),
+    S_BOOL("prop_sounds", dlvr::PropSounds, "Props make a sound", "VR Comfort",
+           "Things you throw, kick or drop sound like what they are made of when they hit. DEFAULT ON."),
+    S_BOOL("prop_noise", dlvr::PropNoise, "Enemies hear props", "VR Comfort",
+           "Enemies near a prop that lands hard hear it and may come to look. DEFAULT ON."),
     S_BOOL("weapon_flight", dlvr::WeaponFlight, "Thrown and kicked weapons hit", "VR Comfort",
            "Every weapon and item that is thrown or kicked hits with its weight and speed, then sticks or comes off. Off = only a thrown blade sticks."),
     S_BOOL("prop_kick", dlvr::PropKick, "Kicks move things", "VR Comfort",
@@ -2388,10 +2407,14 @@ const Setting kSettings[] = {
            "A grenade or weapon lying frozen on the ground is woken before a kick sends it. DEFAULT ON."),
     S_BOOL("kick_window", dlvr::KickWindow, "Kick what you just dropped", "VR Comfort",
            "A grenade or weapon you let go of without a throw is the kick's target for 2 s, anywhere near your feet. DEFAULT ON."),
+    S_BOOL("prop_stack_loose", dlvr::PropStackLoose, "Blocks fall when you take the one below", "VR Comfort",
+           "Take a concrete block out of a stack and the blocks that stood on it fall. DEFAULT ON."),
     S_BOOL("prop_swap_calm", dlvr::PropSwapCalm, "Props stay calm when their shape changes", "VR Comfort",
            "A prop gets its detailed shape only where that does not push into its neighbours, and an untouched prop cannot fly off. DEFAULT ON."),
     S_BOOL("blind_probe", dlvr::BlindProbe, "Blind zombie probe (log)", "VR Comfort",
            "Logs what asks whether a bucketed zombie can see you ([BLIND]). Log only. DEFAULT ON."),
+    S_FLOAT("hit_jolt_scale", dlvr::HitJoltScale, 0.0f, 1.0f, "Camera: shake from enemy hits", "VR Comfort",
+            "How much of the sudden jolt an enemy's hit gives your view is kept. 1 = the game's own, 0.25 by default."),
     S_BOOL("hitcam_probe", dlvr::HitCamProbe, "Hit camera probe (log)", "VR Comfort",
            "Logs what an enemy hit does to the view ([HITCAM]). Log only. DEFAULT ON."),
     S_BOOL("prop_shape_fit", dlvr::PropShapeFit, "Objects have their true shape", "VR Comfort",
@@ -2442,8 +2465,8 @@ const Setting kSettings[] = {
            "go with one leaves it where the other holds it."),
     S_BOOL("gravity_gloves", dlvr::GravityGloves, "Gravity gloves", "VR Comfort",
            "Point an open palm at a weapon on the ground for a moment: a halo rings it. Grip, yank, let go, and catch it. Rests with the arms down and near enemies."),
-    S_BOOL("cutscene_screen", dlvr::CutsceneScreen, "Cutscenes on a screen", "VR Comfort",
-           "Cutscenes play on a big screen in front of you instead of moving your view."),
+    S_BOOL("gravity_glove_loot", dlvr::GravityGloveLoot, "Gravity gloves pull loot", "VR Comfort",
+           "The gravity gloves also pull items out of an open chest or trunk, and pickups lying about (medkits, parts). Needs lids by hand."),
     S_BOOL("gravity_glove_halo", dlvr::GravityGloveHalo, "Gravity glove halo", "VR Comfort",
            "A light halo around the weapon the gravity gloves point at, instead of the weapon's own flash."),
     S_BOOL("gravity_glove_arc", dlvr::GravityGloveArc, "Gravity glove arc", "VR Comfort",
@@ -2681,6 +2704,14 @@ const Setting kSettings[] = {
            "swinging forward at the throw release speed or faster: the game's own melee throw (the trigger no longer throws). "
            "A slower let-go cancels. Needs VR melee throw on. A grip held with a weapon readies the throw, so the "
            "VR swing does not hit while it is held. HEADSET only. LOCKED ON."),
+    // group "VR Comfort" = the only one whose rows BETA draws and whose text it keeps (trace 20261223_1410)
+    S_BOOL("gun_throw_enable", dlvr::GunThrowEnable, "Throw guns", "VR Comfort",
+           "With a gun in your hand, squeeze the grip and let go while swinging forward or up to throw it. Turn this off to stop "
+           "throwing guns by accident. Off also stops tossing a gun from one hand to the other. Melee weapons and grenades "
+           "are not affected."),
+    S_BOOL("death_lose_hand_weapon", dlvr::DeathLoseHandWeapon, "Lose the weapon in your hand when you die", "VR Comfort",
+           "On: when you die, the weapon in each hand leaves the inventory (it falls where you died). Holstered weapons and the rest of "
+           "the inventory are kept. Off (default): nothing is lost."),
     S_BOOL("throwable_hand_enable", dlvr::ThrowableHandEnable, "Throw grenades by hand", "Controller Bindings",
            "spec 2026-10-14-throwables-design (Build A). With a throwable selected: LT at the LEFT HIP readies it (the "
            "mod holds L2 for you), squeeze RT, swing and let go of RT to throw along your hand. LT at the hip again, a "
@@ -2955,11 +2986,13 @@ const Setting kSettings[] = {
            "A torch at the left collarbone: pull the trigger at it with an empty hand to take the UV lamp, lit while the trigger is held. "
            "Let go and it goes back dark; the grapple comes back as the quick item. Needs the chest vest. DEFAULT ON."),
     S_BOOL("uv_lamp_probe", dlvr::UvLampProbe, "UV lamp probe (log)", "VR Comfort",
-           "Logs where the game's UV light is while it is on ([UVLAMP] PROBE). DEFAULT ON for test 4."),
+           "Logs where the game's UV light is while it is on ([UVLAMP] PROBE). Off: it has answered its question."),
     S_BOOL("uv_lamp_move_try", dlvr::UvLampMoveTry, "UV lamp probe: move try", "VR Comfort",
            "The probe puts the UV light on the hand for one second per switch-on (at most 6 times) and logs whether it stays there."),
     S_BOOL("uv_lamp_in_hand", dlvr::UvLampInHand, "UV lamp in your hand", "VR Comfort",
-           "On: the trigger at your left collarbone takes the UV lamp into your hand and its beam tilts with it. Off: the lamp stays on your collarbone and shines where you look, like a headlamp."),
+           "On: the trigger at your left collarbone takes the UV lamp into your hand and it shines where you point it. Off: the lamp stays on your collarbone and shines where you look, like a headlamp."),
+    S_BOOL("uv_lamp_wrap", dlvr::UvLampWrap, "UV lamp held like a torch", "VR Comfort",
+           "On (default): you hold the lamp like a torch, the fingers wrapped round its barrel; the lens tilt setting has no effect. Off: the closed fist of before."),
     S_BOOL("uv_lamp_flip", dlvr::UvLampFlip, "UV lamp model end for end", "VR Comfort", "Turns the torch model round if its lens faces the hand."),
     S_BOOL("door_probe", dlvr::DoorProbe, "Door probe (log)", "VR Comfort",
            "Logs the game's doors near the player and the other triggers it lists ([DOORPROBE]): class, mesh, state, the door and "
@@ -2968,6 +3001,8 @@ const Setting kSettings[] = {
            "Grabbing a closed container's door or lid opens it for the game at once (its loot is made then); the hand keeps moving the "
            "door all the way and the loot can be taken once the door is open past the open point. Off = the game's open fires at the "
            "open point and the door swings open by itself. DEFAULT ON."),
+    S_FLOAT("uv_lamp_tilt_deg", dlvr::UvLampTilt, 0.0f, 90.0f, "UV lamp: tilt in the hand (deg)", "VR Comfort",
+            "0 = straight out of the top of your fist, like a knife. 90 = straight ahead, along your fingers."),
     S_FLOAT("uv_lamp_reach_m", dlvr::UvLampReach, 0.05f, 0.20f, "UV lamp reach (m)", "VR Comfort", "How close the hand must be to take the lamp."),
     S_FLOAT("uv_lamp_dx", dlvr::UvLampOff[0], -0.5f, 0.5f, "UV lamp slot X", "VR Comfort", "Hand-placed offset from the left collarbone."),
     S_FLOAT("uv_lamp_dy", dlvr::UvLampOff[1], -0.5f, 0.5f, "UV lamp slot Y", "VR Comfort", "Hand-placed offset from the left collarbone."),
@@ -9433,8 +9468,31 @@ double HcAngleDeg(const XrQuaternionf& a, const XrQuaternionf& b)
     return 2.0 * acos(d) * 180.0 / 3.14159265358979;
 }
 
+// [PACE] (pace_logic.h): one line a minute, always: for how many refreshes each picture was shown. COST: a few compares a frame.
+void PaceFrame(Session* s)
+{
+    static ::dlvr::pace::Minute s_m;
+    static XrTime s_disp = 0;
+    static ULONGLONG s_next = 0;
+    const XrTime disp = s->frameState.predictedDisplayTime;
+    if (s_disp > 0 && disp > s_disp) { s_m.Add(static_cast<double>(disp - s_disp) / 1e6, s->frameState.predictedDisplayPeriod / 1e6); }
+    s_disp = disp;
+    const ULONGLONG now = GetTickCount64();
+    if (!s_next) { s_next = now + 60000; }
+    if (now < s_next) { return; }
+    s_next = now + 60000;
+    if (s_m.n) {
+        // [PROBE: PACE] gate=none (always on)  site=HEADSET  log-only=yes
+        LOG("[PACE] %u pictures, %.0f a second on a %.0f Hz headset | shown for 1 refresh %.0f %%, 2 %.0f %%, 3 %.0f %%, more %.0f %% | %u changes -> %s",
+            s_m.n, s_m.Fps(), s_m.Hz(), s_m.Share(1), s_m.Share(2), s_m.Share(3), s_m.Share(4), s_m.changes,
+            s_m.Uneven() ? "UNEVEN: seen as a jerky world; a lower refresh rate that the game can hold is smoother" : "even");
+    }
+    s_m.Next();
+}
+
 void HiccupFrame(Session* s, double endMs, bool haveDecl, const XrQuaternionf& decl)
 {
+    if (s) { PaceFrame(s); }
     if (!DiagHiccup || !s) { return; }
     using namespace hiccup;
     const double periodMs = s->frameState.predictedDisplayPeriod / 1e6;
@@ -10255,26 +10313,6 @@ ovr_GetTrackingState(ovrSession session, double absTime, ovrBool latencyMarker)
     // pitch and roll can be cancelled without writing a single byte into engine
     // memory. Nothing to race with the renderer, nothing to corrupt.
     XrPosef head = s->headPose;
-    // cutscene_screen (Jay 2026-12-18): while the cutscene is on the room-fixed screen the engine is told a STILL, LEVEL head - the real
-    // position and facing at the cutscene's start, no pitch or roll - so it draws the cutscene's own camera and the screen does not
-    // swing with the head. Everything below (neck pivot, decouple strip, camhook's cutscene turn) then sees a head that does not move.
-    {
-        static bool s_held = false;
-        static XrPosef s_hold{};
-        if (::dlvr::CutsceneScreenNow() && s->posesValid) {
-            if (!s_held) {
-                s_held = true;
-                s_hold = s->headPose;
-                const float hq[4] = { s_hold.orientation.x, s_hold.orientation.y, s_hold.orientation.z, s_hold.orientation.w };
-                float yq[4];
-                CamYawOnly(hq, 0, yq);
-                s_hold.orientation = XrQuaternionf{ yq[0], yq[1], yq[2], yq[3] };
-            }
-            head = s_hold;
-        } else {
-            s_held = false;
-        }
-    }
     // HEAD NECK PIVOT (SPEC-HEAD-NECK-PIVOT-2026-10-01): POSITION only, from the RAW orientation - before the decouple
     // strip, horizon lock and the scanner probe, which change only the orientation we report.
     // [LOADBEARING: HEAD-NECK-PIVOT] with head_neck_pivot on, this is the position C08100 puts HSPINE1 at (INV-306) -
@@ -10351,6 +10389,30 @@ ovr_GetTrackingState(ovrSession session, double absTime, ovrBool latencyMarker)
     // crouch, the regular crouch's body and view. y only, after the neck pivot (the same neck point physcrouch learns from).
     // [LOADBEARING: physical_crouch_enable] the head height the engine is given while crouched
     head.position.y += ::dlvr::PhysCrouchReportLiftY(head.position.y);
+    // THE CUTSCENE SCREEN (cutscene_screen; trace docs/traces/20261221_1521_cutscene_screen.md): while the cutscene is on its
+    // room-fixed flat screen the engine is told a STILL, LEVEL head - this call's head on the hold's first call (AFTER the neck pivot,
+    // the position fold and the crouch lift, so the reported POSITION is still too), its orientation reduced to yaw about OpenXR +Y
+    // (CamYawOnly upAxis 0, as the strip below). Everything after it - the strip, the stripped yaw camhook's cutscene root turn reads,
+    // the pitch / roll camhook puts on the view - sees a head that does not move, so the cutscene's own camera is drawn. The rig,
+    // hands and holsters read the RAW head (GetHeadPose), unchanged. Off / no cutscene: one volatile read.
+    // [LOADBEARING: CUTSCREEN-HOLD] without it the picture on the screen swings with the head.
+    {
+        static bool s_held = false;   // under the frame lock (Guard above), as every other static of this call
+        static XrPosef s_hold{};
+        if (::dlvr::loadscreen::HoldHead() && s->posesValid) {
+            if (!s_held) {
+                s_held = true;
+                s_hold = head;
+                const float hq[4] = { head.orientation.x, head.orientation.y, head.orientation.z, head.orientation.w };
+                float yq[4];
+                CamYawOnly(hq, 0, yq);   // OpenXR is Y-up: yaw about +Y
+                s_hold.orientation = XrQuaternionf{ yq[0], yq[1], yq[2], yq[3] };
+            }
+            head = s_hold;
+        } else {
+            s_held = false;
+        }
+    }
     // C1 (SPEC-HEAD-YAW-DECOUPLE): strip the head's yaw from what the ENGINE is told, so its look -
     // and with it the character's facing, movement and the game's shot direction - turns only by
     // the stick (INV-257/258: the HMD yaw delta and the stick are separate addends). camhook's C2
@@ -14321,6 +14383,14 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         SnapLockpickRunning(&lockController, &lockBlocks);
     const bool physicalBlocked = gameMenu || lockpicking || dlvr::OverlayVisible() || dlvr::CalibScreenActive();
     dlvr::PadLayoutPoll();
+    // Swap Sticks & Buttons (upstream 1.2.5, trace 20261220_2010): before the stick and face-button reads below. The normal layout in every menu: in-game,
+    // main (published state 1), a pause dialog, the mod menu, the calibration screen. The sprint click above is read before this - the
+    // mapping changes only with no click down, so that order cannot split a press. COST: a few volatile / cached reads.
+    {
+        unsigned menuAge = 0;
+        const bool mainMenu = dlvr::uipin::PublishedMenuState(&menuAge) == 1 && menuAge <= 250;
+        dlvr::PadSwapPoll(gameMenu || mainMenu || dlvr::uipin::GamePausedForMenu() || dlvr::OverlayVisible() || dlvr::CalibScreenActive());
+    }
     // "Picture and video button" (capture_button): any button but B is asked here, once a poll, and what it still does for the game is in capSend
     const bool capOn = (dlvr::ShotButton || dlvr::VideoButton) && BOnFoot(physicalBlocked);
     int capPick = dlvr::CaptureButton;
@@ -14346,8 +14416,8 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         return static_cast<unsigned char>(128 + static_cast<int>(std::clamp(v, -1.0f, 1.0f) * 127.0f));
     };
     unsigned containerGripMask = 0;
-    if (dlvr::LidHandHandInZone(1)) containerGripMask |= 1u << dlvr::kLeftHand;
-    if (dlvr::LidHandHandInZone(0)) containerGripMask |= 1u << dlvr::kRightHand;
+    if (dlvr::LidHandHandInZone(1) || dlvr::LidHandDoorAtHandle(1)) containerGripMask |= 1u << dlvr::kLeftHand;   // DH1: nor at a door's handle
+    if (dlvr::LidHandHandInZone(0) || dlvr::LidHandDoorAtHandle(0)) containerGripMask |= 1u << dlvr::kRightHand;
     const auto verticalClimb = dlvr::VerticalClimbPoll(physicalBlocked, containerGripMask);
     const unsigned climbGripMask = dlvr::ClimbPadPoll(physicalBlocked, containerGripMask | verticalClimb.consumed);
     const unsigned physicalGripMask = climbGripMask | verticalClimb.consumed;
@@ -14841,6 +14911,10 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         }
         // The arrow wheel keeps X (Square 0x8000, the vr_face_buttons bit) down 150 ms past the player's release. OR'd, as always.
         if (!gameMenu && dlvr::HolsterWheelHoldsX()) {
+            *reinterpret_cast<uint32_t*>(p) |= 0x8000u;
+        }
+        // SD1: a grip at a door into a scene is the game's own X (lidhand's DoorHandTick asked for it)
+        if (!gameMenu && dlvr::LidHandUseTap()) {
             *reinterpret_cast<uint32_t*>(p) |= 0x8000u;
         }
     }

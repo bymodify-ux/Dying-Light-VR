@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "../common/binds_logic.h"
+#include "padswap_logic.h"   // Swap Sticks & Buttons: the mirrored names (trace 20261220_2010)
 
 namespace dlvr::bindcapture {
 
@@ -130,14 +131,25 @@ inline Result Poll(State* st, int action, const Ctl& now, bool backspace, binds:
     return Result::Waiting;
 }
 
-// The plain name a slot shows on the tab.
-inline void SlotName(const binds::Slot& s, char* out, size_t cch)
+// Swap Sticks & Buttons (padswap_logic.h): the same controls as the game sees them in play - sticks, clicks and A/B - X/Y traded, grips,
+// triggers and the menu button as they are. Its own inverse.
+inline Ctl Mirrored(const Ctl& c)
+{
+    Ctl m = c;
+    m.lx = c.rx; m.ly = c.ry; m.rx = c.lx; m.ry = c.ly;
+    m.l3 = c.r3; m.r3 = c.l3;
+    m.a = c.x; m.x = c.a; m.b = c.y; m.y = c.b;
+    return m;
+}
+
+// The plain name a slot shows on the tab. mirrored = Swap Sticks & Buttons is on: the control the player presses for it.
+inline void SlotName(const binds::Slot& s, char* out, size_t cch, bool mirrored = false)
 {
     if (!s.bound) {
         std::snprintf(out, cch, "Unbound");
         return;
     }
-    const char* in = binds::gen::kInputs[s.input];
+    const char* in = mirrored ? padswap::MirrorInput(binds::gen::kInputs[s.input]) : binds::gen::kInputs[s.input];
     // minus = the reverse=true half of a stick axis; both = the whole axis (half=false - the buggy's steering lines, :254-255)
     struct N { const char* input; const char* plain; const char* minus; const char* both; };
     static const N kNames[] = {

@@ -115,11 +115,6 @@ char g_reject[128] = "";
 }  // namespace
 
 bool CamHookWriteView = false;
-// [DEP: comfort_cutscene_pitch] required-for=INV-620 (c) ADDENDUM 2 - in a cutscene every levelled camera keeps the cutscene camera's own
-//      pitch under the head's (the bunk shot looks up at the bunk). Menu "Flatscreen Cutscene Animations" (VR Comfort; Jay 2026-10-25:
-//      "We'll do it as 1, with a toggle in VR Comfort for it"). (CutscenePitch) tree=LOADBEARING when on. LIVE (read per copy).
-//      DEFAULT ON: Jay's option 1 after the run ("That worked") - OFF = the level-pitch cutscene of the earlier build (head pitch only).
-bool CutscenePitch = true;
 bool CamHookKeepHead = true;
 int CamHookHeadPitchAxis = 0;
 int CamHookHeadRollAxis = 2;
@@ -500,7 +495,7 @@ static bool CinRootYaw(float* yawRad, XrQuaternionf* sy)
 // yaw from a proper split (cinyaw::SplitYawPitchRoll, exact near +-90 deg where YawOnly is not). Roll is NOT kept (horizon level).
 float         g_cinAnimPitch = 0.0f;      // radians, about CamHookHeadPitchAxis
 volatile LONG g_cinAnimPitchOk = 0;       // 1 once a root copy latched it this cutscene
-volatile LONG g_cinPitchCopies = 0, g_cinSplitRefused = 0;
+volatile LONG g_cinSplitRefused = 0;   // (g_cinPitchCopies retired 2026-12-21 with comfort_cutscene_pitch - the pitch is latched, not applied)
 inline bool CinPitchOn() { return g_cinActive != 0 && TurnRootIsCutscene(TurnRoot()); }
 // The arriving camera's yaw and pitch in camhook's own axes (up, CamHookHeadPitchAxis, CamHookHeadRollAxis). False = the axes are not
 // distinct (a settings mistake) - counted, and the copy keeps YawOnly. COST: one 3x3 build, one asin, two atan2.
@@ -9146,6 +9141,7 @@ bool TakeOffer()
         static_cast<unsigned long long>(now - static_cast<ULONGLONG>(g_offerSince)));
     return true;
 }
+volatile LONG g_everCaptured = 0;   // 1 after the first capture of the launch (upstream 1.2.5's name; ours keeps its own offer above)
 void Wait(DWORD ms)     // a Sleep that ends when the body is there
 {
     for (DWORD t = 0; t < ms && !g_done && !TakeOffer(); t += 50) { Sleep(50); }
@@ -9256,8 +9252,8 @@ DWORD WINAPI Thread(LPVOID)
         LOG("boneprobe: attempt %d/%d - CorrectItemPosition hits: %d distinct (entity,hand) pair(s)",
             attempt, maxAttempts, n);
         if (n == 0) {
-            LOG("boneprobe:   no hits - is a weapon actually equipped? CorrectItemPosition "
-                "only runs for a held item.");
+            // INV-409: the call runs for both hands on every update of the player's body, item or not.
+            LOG("boneprobe:   no hits - the player's body is not being updated (a load, a cutscene, dead, or no level).");
             Wait(4000);
             continue;
         }
@@ -9379,12 +9375,13 @@ DWORD WINAPI Thread(LPVOID)
     }
 
     if (g_done) {
+        InterlockedExchange(&g_everCaptured, 1);
         LOG("boneprobe: DONE - skeleton dumped, probe disarmed. Set diag_bone_dump=0.");
     } else {
         LOG("boneprobe: gave up after %d attempts (~%d s from process start) without a "
             "usable skeleton. >>> THIS IS A WINDOW THAT CLOSED, NOT A VERDICT ON THE "
-            "RIG. <<< The probe needs a HELD ITEM - CorrectItemPosition only runs for "
-            "one - and the window is measured from PROCESS START, not from gameplay. "
+            "RIG. <<< The probe needs the player's body to be UPDATING (a level, alive, no "
+            "cutscene) and the window is measured from PROCESS START, not from gameplay. "
             "If the level load outlasts it, nothing downstream can ever arm: no model, "
             "no [SHOULDER] latch, no rig. Raise bone_dump_attempts.",
             maxAttempts, maxAttempts * 6);
@@ -11864,14 +11861,13 @@ void CamHookCutsceneTick()
         const LONG noTag = InterlockedExchange(&g_cinDeclNoTag, 0);
         const LONG noYaw = InterlockedExchange(&g_cinDeclNoYaw, 0);
         const LONG rel = InterlockedExchange(&g_cinRelFix, 0);
-        const LONG pc = InterlockedExchange(&g_cinPitchCopies, 0);
         const LONG sr = InterlockedExchange(&g_cinSplitRefused, 0);
         // [PROBE: CINYAW] gate=none (always on)  site=HEADSET  log-only=yes
         LOG("camhook: [CINYAW] 1 s #%ld | root %p | root copies given the head turn %ld (last %+.2f deg) | submits declared with the head "
             "yaw %ld, no tagged capture %ld, tagged capture without the turn %ld | mapping fixed on the root anchor %ld | no root %ld | "
-            "cutscene pitch %+.2f deg (%s) kept on %ld copies, split refused (axes) %ld",
+            "cutscene pitch %+.2f deg (%s; not applied - comfort_cutscene_pitch retired), split refused (axes) %ld",
             s_secs, reinterpret_cast<void*>(root), adds, g_cinAddedDeg, ok, noTag, noYaw, rel, s_noRoot,
-            g_cinAnimPitch * 57.2957795f, g_cinAnimPitchOk ? "latched" : "NOT latched", pc, sr);
+            g_cinAnimPitch * 57.2957795f, g_cinAnimPitchOk ? "latched" : "NOT latched", sr);
         s_noRoot = 0;
     }
 }
@@ -12078,6 +12074,7 @@ void BoneProbeDropModel()
 {
     boneprobe::g_model  = nullptr;
     boneprobe::g_entity = 0;
+    boneprobe::g_offerVis = 0;   // a new vis at a reused address starts its settle again
 }
 
 // ---- Texture-streaming budget (2026-09-05; rewritten 2026-10-16 for F1, INV-580) ----
@@ -13862,15 +13859,9 @@ void LevelCamera(uintptr_t obj)
                     want[0] = withYaw[0]; want[1] = withYaw[1]; want[2] = withYaw[2]; want[3] = withYaw[3];
                 }
             }
-            // ADDENDUM 2: the cutscene camera's own pitch (latched at the root), after the yaw (and the root's head turn) and before
-            // the head's pitch / roll - so downstream copies get the same pitch REPLACED, never the head's pitch stacked on it.
-            if (cinPitch && g_cinAnimPitchOk && CutscenePitch) {   // comfort_cutscene_pitch: OFF = level (head pitch only)
-                float pa[4], t2[4];
-                AxisQuat(CamHookHeadPitchAxis, g_cinAnimPitch, pa);
-                QuatMul(want, pa, t2);
-                want[0] = t2[0]; want[1] = t2[1]; want[2] = t2[2]; want[3] = t2[3];
-                InterlockedIncrement(&g_cinPitchCopies);
-            }
+            // ADDENDUM 2's cutscene camera PITCH was applied here under comfort_cutscene_pitch - RETIRED 2026-12-21 (Jay: replaced by
+            // cutscene_screen; trace docs/traces/20261221_1521_cutscene_screen.md). Cutscenes in VR are level (head pitch only), which is
+            // exactly what the toggle's OFF gave. The split (cinPitch above) still supplies the cutscene's YAW.
             QuatMul(want, rp, tmp);
             QuatMul(tmp, rr, out);
             want[0] = out[0]; want[1] = out[1];

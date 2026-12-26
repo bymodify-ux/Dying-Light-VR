@@ -21,6 +21,7 @@ bool RegripHandBusy(int hand);   // this (empty) hand is pulling a weapon throug
 // Any thread (handpass.cpp). What the hand does with its weapon: 1 = it is at a holster, the satchel or a vest spot (or that is not known), 2 = the
 // other hand holds the weapon too, 4 = it holds it elsewhere than at the main grip.
 int WeaponHandHold(int hand);
+bool RegripClaimed(int hand);    // any thread: this (empty) hand's grip is the slide's, from the poll that took it
 bool RegripNear(int hand);       // any thread: this (empty) hand is on the body of the other hand's melee weapon - its grip slides it
 
 }  // namespace dlvr

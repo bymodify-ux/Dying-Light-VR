@@ -1,5 +1,6 @@
 // physhold.cpp - safe hands and the one hold (physhold.h).
 #include "physhold.h"
+#include "costp.h"   // PERF-P
 #include "cart.h"              // R5
 
 #include <windows.h>
@@ -180,7 +181,7 @@ void SafeTick(uintptr_t player, ULONGLONG now)
     }
     for (Safe& s : g_safe) {
         if (!s.obj) { continue; }
-        if (!BodyGrabObjectAlive(s.obj, s.id)) { s = Safe{}; continue; }
+        if (!PhysAlive(s.obj, s.id, physguard::kHoldKept)) { s = Safe{}; continue; }
         const bool held = PropSafeHands && (s.obj == g_held[0].obj || s.obj == g_held[1].obj || Carried(s, now) || HeadWorn(s.obj));
         if (s.at && now - s.at < (held ? 200u : 50u)) { continue; }   // both lists again: the physics' own dies with it, the game's runs out after 1 s
         s.at = now;
@@ -307,6 +308,7 @@ struct Carry {
     bool  limb = false;
     bool  calm = false;        // K2: two hands, one turn
     hold::Calm still;
+    hold::Follow one;          // PX3: one hand, without its tremble
     V3    mid, midVel;         // the middle of the two places, and how fast it moves
     int   back = 0;            // K3: the joint by which the player's body pushes it
     float backMost = 0.0f;     // this second's, N
@@ -402,6 +404,7 @@ void Solve(Carry& c, const float pos[3], Q bq, double t)
         c.hands = n;
         c.two = hold::TwoHands{};
         c.still = hold::Calm{};
+        c.one = hold::Follow{};
         for (int i = 0; i < n; ++i) {
             g[i]->rel = hold::MulQ(hold::Conj(g[i]->turn), bq);
             g[i]->lead = heavy::Sub(heavy::Add(ToV(pos), hold::Rot(bq, g[i]->local)), g[i]->palm);
@@ -420,9 +423,11 @@ void Solve(Carry& c, const float pos[3], Q bq, double t)
             if (PropCalmHold) { hold::TwoHandsRebase(c.two, palms, ask, turns); }
         }
     }
+    const bool steady = PropCalmHold && n == 1;
+    if (steady) { hold::FollowStep(c.one, g[0]->palm, ask, c.dt); ask = c.one.turn; }
     c.calm = PropCalmHold && n == 2 && heavy::Len(heavy::Sub(g[1]->local, g[0]->local)) >= hold::kLineMinM;
     V3 palm[2], local[2];
-    for (int i = 0; i < n; ++i) { palm[i] = heavy::Add(g[i]->palm, heavy::Mul(g[i]->lead, hold::Reel(static_cast<float>(t - g[i]->leadAt)))); local[i] = g[i]->local; }
+    for (int i = 0; i < n; ++i) { palm[i] = heavy::Add(steady ? c.one.at : g[i]->palm, heavy::Mul(g[i]->lead, hold::Reel(static_cast<float>(t - g[i]->leadAt)))); local[i] = g[i]->local; }
     if (PropCalmHold && n == 2) {   // what still hands tremble is not asked for
         const V3 mid = heavy::Mul(heavy::Add(palm[0], palm[1]), 0.5f);
         hold::CalmStep(c.still, mid, ask, c.dt);
@@ -579,11 +584,12 @@ bool HoldSurfacePoint(uintptr_t player, void* obj, const float palm[3], float re
 
 void HoldSafetyTick(uintptr_t player)
 {
+    COSTP("hold (all of it)");
     const ULONGLONG now = GetTickCount64();
     for (int h = 0; h < 2; ++h) {
         g_mayStrike[h] = hold::MayStrike(g_closing[h], BodyGrabSqueezeOf(h ? 0 : 1), now);
-        if (g_held[h].obj && !BodyGrabObjectAlive(g_held[h].obj, g_held[h].id)) { g_held[h] = Held{}; }
-        if (g_last[h].obj && !BodyGrabObjectAlive(g_last[h].obj, g_last[h].id)) { g_last[h] = Held{}; }
+        if (g_held[h].obj && !PhysAlive(g_held[h].obj, g_held[h].id, physguard::kHoldKept)) { g_held[h] = Held{}; }
+        if (g_last[h].obj && !PhysAlive(g_last[h].obj, g_last[h].id, physguard::kHoldKept)) { g_last[h] = Held{}; }
     }
     if (!player) { HeadWearTick(0); return; }
     PropOpenTick(player);

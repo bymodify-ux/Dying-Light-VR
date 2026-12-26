@@ -51,6 +51,15 @@ class Names(unittest.TestCase):
         self.assertEqual([r["class"] for r in WL.read("classes") if r["kind"] == "unknown"], [])
 
 class Positions(unittest.TestCase):
+    def test_block_stacks(self):
+        """blocks.py: a lone block, a pillar of three, and one block across two"""
+        import blocks
+        I = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        b = lambda x, y: RK.Box((x, y, 0), I, (1, 1, 1), (0, 0, 0), (.2, .1, .1), ("m", "s"))
+        kind, layer, dense = blocks.stacks([b(0, 0), b(9, 0), b(9, .2), b(9, .4), b(20, 0), b(20.4, 0), b(20.2, .2)])
+        self.assertEqual(kind, ["free", "hangs", "hangs", "free", "partly", "partly", "free"])
+        self.assertEqual(layer, [1, 1, 2, 3, 1, 1, 2]); self.assertEqual(dense, [1, 3, 3, 3, 3, 3, 3])
+
     def test_overlap(self):
         I = ((1, 0, 0), (0, 1, 0), (0, 0, 1)); s = math.sqrt(.5); R = ((s, 0, s), (0, 1, 0), (-s, 0, s))
         b = lambda x, ax=I: RK.Box((x, 0, 0), ax, (1, 1, 1), (0, 0, 0), (.5, .5, .5), ("m", "s"))

@@ -2,6 +2,7 @@
 #include "impact_logic.h"
 
 #include <cstdio>
+#include <initializer_list>
 
 using namespace dlvr::impact;
 static int failures = 0, checks = 0;
@@ -102,7 +103,14 @@ static void heavy_bodies_hurt_slowly()   // Round C: a drum the player rolls hur
     CHECK(!Evaluate(c, H(200.0f, 2.0f, false)).counts);     // rolling on its own: PLANCK's world floor
     CHECK(!Evaluate(c, H(30.0f, 2.0f, true)).counts);       // a light body still needs a throw's speed
     CHECK(Near(MinSpeed(c, 200.0f, true), 1.2f, 1e-4f));
-    CHECK(Near(MinSpeed(c, 30.0f, true), c.fallMinMps, 1e-4f));   // P1: 10 kg+ counts from a 0.8 m drop
+    CHECK(Near(MinSpeed(c, 11.0f, true), c.fallMinMps, 1e-4f));   // P1: 10 kg+ counts from a 0.8 m drop
+    CHECK(Near(MinSpeed(c, 30.0f, true), c.throwHeavyMinMps, 1e-4f));   // P13: thrown, 12 kg+ from what one hand can give it
+    CHECK(Near(MinSpeed(c, 30.0f, false), c.fallMinMps, 1e-4f));        // on its own: as before
+    for (const float kg : { 16.0f, 23.5f }) {   // the two concrete blocks, one hand, flat ground
+        Hit b; b.mass = kg; b.speed = 25.0f * 3.0f / (3.0f + kg); b.player = true;
+        const Result br = Evaluate(c, b);
+        CHECK(br.counts && br.damage > 5.0f && br.knock == Knock::Stagger);
+    }
     CHECK(Near(MinSpeed(c, 2.0f, true), c.playerMinMps, 1e-4f));   // a light throw keeps PLANCK's floor
     CHECK(Near(MinSpeed(c, 2.0f, false), c.worldMinMps, 1e-4f));
     // PROPS' request: a 16 kg cinder block dropped 2 m (6.26 m/s, 313 J) counts whoever set it moving - a zombie knocking it counts too
@@ -238,8 +246,63 @@ static void a_limb_is_a_club()
     CHECK(Evaluate(c, h).knock == Knock::None);
 }
 
+void environment_kills()
+{
+    CHECK(EnvKill(8.0f, 6.0f, false) == Env::HighDrop);      // a chair off three storeys
+    CHECK(EnvKill(2.6f, 6.0f, false) == Env::None);          // the same chair off a shed
+    CHECK(EnvKill(2.6f, 20.0f, false) == Env::HeavyDrop);    // a barrel off a one-storey roof
+    CHECK(EnvKill(2.6f, 10.5f, false) == Env::HeavyDrop);    // a plastic one too
+    CHECK(EnvKill(0.0f, 20.0f, false) == Env::None);         // the barrel thrown on flat ground
+    CHECK(EnvKill(0.0f, 16.0f, true) == Env::Concrete);      // a concrete block on flat ground
+    CHECK(EnvKill(0.0f, 2.0f, true) == Env::None);           // a chunk is an ordinary throw
+    CHECK(EnvKill(9.0f, 0.3f, false) == Env::None);          // a can off a tower
+    FallRef f;
+    f.Step(10.0f, 0.0f, true, 0.02f);
+    for (int i = 0; i < 20; ++i) { f.Step(10.0f + 0.1f * i, 4.0f, false, 0.02f); }   // thrown upward: the height it left the hand counts
+    CHECK(f.Fall(2.0f) == 8.0f);
+    for (int i = 0; i < 40; ++i) { f.Step(9.0f - 0.1f * i, -6.0f, false, 0.02f); }   // falling does not move it
+    CHECK(f.Fall(2.0f) == 8.0f);
+    f.Step(5.0f, -0.5f, false, 0.02f);                                               // one slowed update (the hit itself) does not either
+    CHECK(f.Fall(2.0f) == 8.0f);
+    for (int i = 0; i < 10; ++i) { f.Step(5.0f, 0.0f, false, 0.02f); }               // it came to rest on a ledge: that is the new start
+    CHECK(f.Fall(2.0f) == 3.0f);
+    CHECK(f.Fall(6.0f) == 0.0f);
+}
+
+void xray_of_a_prop()
+{
+    const char* why = "";
+    XrayAsk a;
+    a.players = true; a.kg = 2.3f;
+    CHECK(XrayOf(a, &why) == XrayAs::Thrown);                 // a brick, thrown
+    a.above = true; a.fallM = 1.0f;
+    CHECK(XrayOf(a, &why) == XrayAs::Thrown);                 // thrown down from chest height
+    a.fallM = 3.0f;
+    CHECK(XrayOf(a, &why) == XrayAs::Fell);                   // off a roof
+    a.above = false;
+    CHECK(XrayOf(a, &why) == XrayAs::Thrown);                 // from a roof, but flat into it
+    a.held = true;
+    CHECK(XrayOf(a, &why) == XrayAs::Swung);
+    a.held = false; a.blasted = true;
+    CHECK(XrayOf(a, &why) == XrayAs::No);                     // the player touched it, then a blast took it
+    a.blasted = false; a.players = false;
+    CHECK(XrayOf(a, &why) == XrayAs::No);
+    a.players = true; a.kg = 0.8f;
+    CHECK(XrayOf(a, &why) == XrayAs::No);                     // a carton, from any height
+    a.kg = NAN;
+    CHECK(XrayOf(a, &why) == XrayAs::No);
+    const float v = std::sqrt(2.0f * 9.81f * kXrayFallM);     // the floor is the slowest drop with a chance (xray_logic.h kDropChance.from)
+    CHECK(v > 5.8f && v < 6.1f);
+    Touches t;
+    t.Note(7, 1.0);
+    t.Forget(7);
+    CHECK(!t.Recent(7, 1.0, 5.0));
+}
+
 int main()
 {
+    xray_of_a_prop();
+    environment_kills();
     tossed_can_does_nothing();
     brick_throw_damages_and_staggers();
     heavy_slam_knocks_down_and_caps();

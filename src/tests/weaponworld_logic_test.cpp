@@ -218,6 +218,71 @@ int main()
         ms += 14; MotionNote(m, ms, At(9, 0, 0));
         CHECK(!PointVel(m, tip, v) && v[0] == 0.0f);
     }
+    // HIT1 (test 13): a hard swing, or a run and a swing, is motion; a tracking jump, a teleport, a snap turn and a snapped hand are not
+    {
+        const float tip[3] = { 0, 0.5f, 0 };
+        float v[3];
+        // own / carry = m/s in the room / by the player (along x), dt ms an update. Is the speed known at every update after the start, and right?
+        auto run = [&](float own, float carry, double dt, float* worst) {
+            Motion m{};
+            double ms = 0.0;
+            bool all = true;
+            *worst = 0.0f;
+            for (int i = 0; i < 60; ++i, ms += dt) {
+                const float t = static_cast<float>(ms / 1000.0);
+                Frame f{ true, { carry * t, 1.6f, 0 }, std::cos(0.7f), std::sin(0.7f), { 0.1f, 1.5f, 0.2f } };
+                const float g[3] = { (carry + own) * t, 1.2f, 0 };
+                MotionNote(m, ms, At(g[0], 1.2f, 0), g, &f);
+                if (ms <= 250.0) { continue; }
+                const bool ok = PointVel(m, tip, v);
+                all = all && ok;
+                if (ok) { *worst = std::fmax(*worst, std::fabs(v[0] - std::fmin(kTopMps, own + carry))); }
+            }
+            return all;
+        };
+        float off = 0.0f;
+        for (double dt : { 11.1, 16.7, 22.2, 30.0, 33.0 }) {
+            for (float own : { 2.0f, 8.0f, 12.0f, 18.0f, 24.0f }) {
+                for (float carry : { 0.0f, 5.0f, 10.0f }) { const bool ok = run(own, carry, dt, &off); CHECK(ok && off < 0.05f); }
+            }
+        }
+        CHECK(!run(32.0f, 0.0f, 22.2, &off));      // faster than an arm: the tracking
+        CHECK(!run(0.0f, 20.0f, 22.2, &off));      // faster than the player goes
+        // single steps, 22 ms, out of a 5 m/s swing. who: what moves
+        auto step = [&](float own, float carry, float turn, float drawn, bool frame, int* quiet) {
+            Motion m{};
+            double ms = 0.0;
+            float x = 0.0f, a = 0.0f;
+            for (int i = 0; i < 12; ++i, ms += 22.0) { x = 0.11f * i; const Frame f{ true, { 0, 1.6f, 0.4f }, 1, 0, { 0, 1.6f, 0 } }; const float g[3] = { x, 1.2f, 0 }; MotionNote(m, ms, At(x, 1.2f, 0), g, &f); }
+            CHECK(PointVel(m, tip, v));
+            *quiet = 0;
+            for (int i = 0; i < 12; ++i, ms += 22.0) {
+                if (!i) { x += own; a = carry; }
+                const Frame f{ frame, { a, 1.6f, 0.4f }, std::cos(turn), std::sin(turn), { 0, 1.6f, 0 } };
+                const float r[3] = { x, -0.4f, -0.4f }, g[3] = { a + r[0] * f.c + r[2] * f.s, 1.2f, 0.4f - r[0] * f.s + r[2] * f.c };
+                MotionNote(m, ms, At(g[0] + drawn, 1.2f, g[2]), g, &f);
+                if (PointVel(m, tip, v)) { CHECK(Len(v) <= kTopMps + 0.01f); } else { ++*quiet; }
+            }
+            return m.why;
+        };
+        int q = 0;
+        step(0.294f, 0, 0, 0, true, &q);                CHECK(q == 0);                        // swing #115: 294 mm in 16 - 22 ms
+        step(0.18f, 0.12f, 0, 0, true, &q);             CHECK(q == 0);                        // 8 m/s while running
+        CHECK(step(0.748f, 0, 0, 0, true, &q) == Lost::Jump && q >= 6);                       // swing #121: 39 m/s
+        CHECK(step(1.5f, 0, 0, 0, true, &q) == Lost::Jump && q >= 6);
+        CHECK(step(0.05f, 2.0f, 0, 0, true, &q) == Lost::Carried && q >= 6);                  // a teleport
+        CHECK(step(0.05f, 0, 0.785f, 0, true, &q) == Lost::Carried && q >= 6);                // a 45 deg snap turn
+        CHECK(step(0.0f, 0, 0, 0.3f, true, &q) == Lost::Snap && q >= 6);                      // only the drawn hand
+        CHECK(step(0.3f, 0, 0, 0, false, &q) == Lost::Unsplit && q >= 6);                     // the player's movement not readable: as before
+        // why, for the log
+        Motion m{};
+        MotionNote(m, 0.0, At(0, 0, 0));
+        CHECK(MotionWhy(m) == Lost::Start);
+        for (int i = 1; i < 12; ++i) { MotionNote(m, 22.0 * i, At(0, 0, 0)); }
+        CHECK(MotionWhy(m) == Lost::None);
+        MotionNote(m, 600.0, At(0, 0, 0));
+        CHECK(MotionWhy(m) == Lost::Gap && m.lossMs > 300.0f);
+    }
     // L3: every melee weapon, swung at any speed and any frame rate, meets the head it goes through
     {
         int swings = 0, missed = 0;

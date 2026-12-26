@@ -16,6 +16,7 @@
 #include <cstring>
 
 #include "headwear.h"   // HeadWearAtHand
+#include "xpwatch.h"
 #include "pushgrab.h"
 #include "physdmg.h"       // PhysicalArmKg
 #include "pushgrab_logic.h"
@@ -333,6 +334,7 @@ int SessionSolo(uintptr_t* vt, int* flag)
 {
     *vt = 0;
     *flag = -1;
+    if (!g_gdBase) { return -1; }   // V1.2, 2026-12-19 12:35:37: asked by the gravity gloves before the base was known - a caught fault
     __try {
         const uintptr_t gdi = *reinterpret_cast<const uintptr_t*>(g_gdBase + DLVR_PG_GD_RVA(kGameDiRva));
         if (!gdi) { return -1; }
@@ -1289,6 +1291,7 @@ bool PushGrabImpactHit(void* ai, void* player, float damage, const float origin[
     if (!item) { *why = "Special_CollisionDamage is not resolved"; return false; }
     uintptr_t meleeCtl = 0;
     if (!ReadPtr(reinterpret_cast<uintptr_t>(player) + kMeleeCtlOff, &meleeCtl) || !meleeCtl) { *why = "the melee controller is unreadable"; return false; }
+    XpWatchNoteOurHit(ai);   // before the call: the death and its XP happen inside it
     if (!CallHit(reinterpret_cast<void*>(meleeCtl), ai, item, origin, damage)) { *why = "the hit faulted"; return false; }
     *why = "sent";
     return true;

@@ -27,6 +27,29 @@ inline int NearestZone(const float distancesSquared[], const float radii[], int 
     return best;
 }
 
+// WEAPONS HO1 (round 19, test 16's 300 presses): which slot a grip press at the body means. A press that can DO something there (an empty hand at a
+// full slot, a weapon in the hand at a free one) reaches a little further than one that can not: the misses that were meant lay 0.1 - 5.5 cm outside.
+// 7 cm would have taken a climb grip (16:23:42, 6.8 cm outside). First the plain radii as before; only when they give nothing, or a slot the press can
+// do nothing at, the longer reach. reach = the slot was found by it.
+constexpr float kPressSlackM = 0.06f;
+constexpr float kPressSlackSmallM = 0.04f;   // the chest and belt pistols: the vest's own places are close by
+struct PressPick { int slot = -1; bool reach = false; };
+inline PressPick PickForPress(const float distancesSquared[], const float radii[], const bool occupied[], bool handHolds, int count)
+{
+    PressPick p;
+    p.slot = NearestZone(distancesSquared, radii, count);
+    if (p.slot >= 0 && occupied[p.slot] != handHolds) { return p; }
+    float best = 0.0f;
+    int found = -1;
+    for (int i = 0; i < count; ++i) {
+        const float r = radii[i] + (i < 4 ? kPressSlackM : kPressSlackSmallM);
+        if (occupied[i] == handHolds || !(distancesSquared[i] <= r * r)) { continue; }
+        if (found < 0 || distancesSquared[i] < best) { found = i; best = distancesSquared[i]; }
+    }
+    if (found >= 0) { p.slot = found; p.reach = true; }
+    return p;
+}
+
 inline void ModelTransform(const float position[3], const float degrees[3], float out[12])
 {
     constexpr float radians = 0.01745329251994329577f;

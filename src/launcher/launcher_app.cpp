@@ -118,11 +118,6 @@ std::string Stamp()
     return b;
 }
 
-std::string Target(const std::string& rel, bool flat)
-{
-    return (flat && detail::LowerPath(rel).compare(0, 5, "dlvr/") != 0) ? std::string(kFlatDir) + rel : rel;
-}
-
 }  // namespace
 
 std::string AaLabel(const setup::AaOption& o)
@@ -303,11 +298,11 @@ void LauncherApp::Refresh()
     std::string why;
     haveInstalled_ = !rec.empty() && ParseRelease(ReadText(s_.game / L"dlvr" / L"launcher_release.txt"), "", &installed_, &why);
     s_.installedName = haveInstalled_ ? installed_.name : "";
-    const bool flat = v.mode == Mode::Flat;
+    v.flatFiles = haveInstalled_ && HasFlatFiles(installed_);
     if (haveInstalled_) {
         std::map<std::string, std::string> disk;
         for (const auto& f : installed_.files) {
-            const std::string h = Md5File(s_.game / fs::u8path(Target(f.relPath, flat)));
+            const std::string h = Md5File(s_.game / fs::u8path(PathInMode(f.relPath, v.mode)));
             if (!h.empty()) { disk[detail::LowerPath(f.relPath)] = h; }
         }
         v.match = MatchInstalled(installed_, disk, true, &s_.differing);
@@ -321,7 +316,7 @@ void LauncherApp::Refresh()
     if (schemaText.empty() && !releaseDir_.empty()) { schemaText = ReadText(fs::path(releaseDir_) / L"settings_schema.json"); }
     std::string md5;
     s_.schemaOk = !schemaText.empty() && ParseSchema(schemaText, &s_.schema, &md5, &why);
-    const std::string layer = Md5File(s_.game / fs::u8path(Target("LibOVRRT64_1.dll", flat)));
+    const std::string layer = Md5File(s_.game / fs::u8path(PathInMode("LibOVRRT64_1.dll", v.mode)));
     s_.schemaMatchesLayer = s_.schemaOk && SchemaMatches(md5, layer);
     s_.ovr2xr = detected_.ovr2xrText;
     setup::AaOption onDisk{};   // dlss 0..4 / fsr 0..3 (setup::ReadOnDisk took 0..3 only - Ultra Performance read as "none")
@@ -334,7 +329,7 @@ void LauncherApp::Refresh()
 
 std::string LauncherApp::RecordText(const Release& r, Mode m) const
 {
-    return ReleaseRecordText(r, m == Mode::Flat ? "flat" : "vr", setup::StoreTag(s_.store));
+    return ReleaseRecordText(r, ModeWord(m), setup::StoreTag(s_.store));
 }
 
 bool LauncherApp::Stage(std::string* why)
@@ -430,6 +425,7 @@ Result LauncherApp::Install()
     in.vcNeeded = setup::VersionLess(have, bundled);
     Log("vc runtime: installed " + setup::VerText(have) + ", bundled " + setup::VerText(bundled) + (in.vcNeeded ? " -> install" : " -> fine"));
     in.recordText = RecordText(release_, Mode::Vr);
+    in.videoScrText = ReadText(VideoScrPath());
     std::string refusal;
     std::vector<LAction> plan = PlanLauncherInstall(in, &refusal);
     if (!refusal.empty()) { Log("install refused: " + refusal); return {false, refusal}; }
@@ -444,6 +440,7 @@ Result LauncherApp::Update()
     if (!CanWrite(s_.view)) { return {false, "Close Dying Light (DyingLightGame.exe) first."}; }
     std::string why;
     if (!Stage(&why)) { return {false, "Update refused: " + why}; }
+    if (const Result left = LeaveCoop(); !left.ok) { return left; }
     UpdateInputs in;
     in.from = installed_;
     in.to = release_;
@@ -471,6 +468,7 @@ Result LauncherApp::Repair()
     if (!CanWrite(s_.view)) { return {false, "Close Dying Light (DyingLightGame.exe) first."}; }
     std::string why;
     if (!Stage(&why)) { return {false, "Repair refused: " + why}; }
+    if (const Result left = LeaveCoop(); !left.ok) { return left; }
     const auto plan = PlanRepair(installed_, s_.differing, s_.view.mode == Mode::Flat);
     if (plan.empty()) { return {true, "Every file is correct - nothing to repair."}; }
     return RunPlan(plan, "Repair", true);
@@ -479,6 +477,7 @@ Result LauncherApp::Repair()
 Result LauncherApp::Uninstall()
 {
     if (!s_.view.haveGame || s_.view.gameRunning) { return {false, "Close Dying Light (DyingLightGame.exe) first."}; }
+    if (const Result left = LeaveCoop(); !left.ok) { return left; }
     std::set<std::string> stock;
     for (const auto& f : ListFiles(s_.game / L"dlvr" / L"stock")) { stock.insert(detail::LowerPath(f)); }
     const Release& r = haveInstalled_ ? installed_ : release_;
@@ -498,6 +497,7 @@ Result LauncherApp::RollBack()
     Release prev;
     std::string why;
     if (!ParseRelease(ReadText(s_.game / L"dlvr" / L"previous" / L"release.txt"), "", &prev, &why)) { return {false, "Roll back: " + why}; }
+    if (const Result left = LeaveCoop(); !left.ok) { return left; }
     std::set<std::string> present;
     for (const auto& f : ListFiles(s_.game / L"dlvr" / L"previous")) { present.insert(detail::LowerPath(std::string(kPreviousDir) + f)); }
     std::vector<LAction> plan = PlanRollback(prev, installed_, present, s_.view.mode == Mode::Flat, RecordText(prev, s_.view.mode));
@@ -510,20 +510,44 @@ Result LauncherApp::ToFlat()
     if (!haveInstalled_ && detected_.modPresent) {
         return {false, "The mod here was installed by an older installer - the launcher cannot switch it off. Uninstall it first."};
     }
-    if (s_.view.mode == Mode::Flat || !haveInstalled_) { return {true, "The mod is off."}; }
+    const bool withFriend = HasFlatFiles(installed_);   // an older release has no flat files: the mod is only switched off
+    if (!haveInstalled_ || (s_.view.mode == Mode::Flat && !withFriend)) { return {true, "The mod is off."}; }
+    if (withFriend) {
+        const auto bad = FlatFilesDamaged(installed_, s_.differing);
+        if (!bad.empty()) {
+            return {false, "Some files of the mod are damaged or missing (" + bad[0] + (bad.size() > 1 ? " and " + std::to_string(bad.size() - 1) + " more" : "") +
+                               "). Press " + InstallButtonLabel(s_.view) + " first."};
+        }
+    }
+    if (s_.view.mode == Mode::FlatCoop) { return {true, "VR is off."}; }
     if (!CanWrite(s_.view)) { return {false, "Close Dying Light (DyingLightGame.exe) first."}; }
-    std::vector<std::string> stock = ListFiles(s_.game / L"dlvr" / L"stock");
-    const std::string scr = ReadText(VideoScrPath());
-    return RunPlan(PlanToFlat(installed_, detected_.present, stock, scr, RecordText(installed_, Mode::Flat)), "Switch to flat", false);
+    if (s_.view.mode != Mode::Flat) {
+        std::vector<std::string> stock = ListFiles(s_.game / L"dlvr" / L"stock");
+        const std::string scr = ReadText(VideoScrPath());
+        const Result off = RunPlan(PlanToFlat(installed_, detected_.present, stock, scr, RecordText(installed_, Mode::Flat)), "Switch to flat", false);
+        if (!off.ok || !withFriend) { return off; }
+    }
+    const auto plan = PlanFlatToCoop(installed_, detected_.present, RecordText(installed_, Mode::FlatCoop));
+    if (plan.empty()) { return {false, "A file Launch Flat needs is missing. Press " + std::string(InstallButtonLabel(s_.view)) + " first."}; }
+    return RunPlan(plan, "Set up flat play", false);
+}
+
+// Flat co-op -> flat, before anything that knows only VR and flat: Launch in VR, Update, Repair, Roll back, Uninstall.
+Result LauncherApp::LeaveCoop()
+{
+    if (s_.view.mode != Mode::FlatCoop) { return {true, ""}; }
+    const Release& r = haveInstalled_ ? installed_ : release_;
+    return RunPlan(PlanCoopToFlat(r, detected_.present, ListFiles(s_.game / L"dlvr" / L"stock"), RecordText(r, Mode::Flat)), "Leave flat play", false);
 }
 
 Result LauncherApp::ToVr()
 {
-    if (s_.view.mode != Mode::Flat) { return {true, "The mod is on."}; }
+    if (s_.view.mode == Mode::Vr) { return {true, "The mod is on."}; }
     if (!CanWrite(s_.view)) { return {false, "Close Dying Light (DyingLightGame.exe) first."}; }
+    if (const Result left = LeaveCoop(); !left.ok) { return left; }
     std::set<std::string> flat;
     for (const auto& f : ListFiles(s_.game / L"dlvr" / L"flat_off")) { flat.insert(f); }
-    return RunPlan(PlanToVr(flat, detected_.present, RecordText(installed_, Mode::Vr)), "Switch to VR", false);
+    return RunPlan(PlanToVr(flat, detected_.present, !ReadText(VideoScrPath()).empty(), RecordText(installed_, Mode::Vr)), "Switch to VR", false);
 }
 
 Result LauncherApp::Launch()

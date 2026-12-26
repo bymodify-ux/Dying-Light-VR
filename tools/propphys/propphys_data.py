@@ -105,7 +105,7 @@ CLUTTER_FAMILIES = ["tyre", "chair_wood", "chair_folding", "chair_plastic", "cha
                     "basket", "toolbox", "cooler_box", "jerry_can_steel_full",
                     # c1: where the corrected meshes went. The list is FROZEN (clutter/approved.tsv): this only decides what gen_propphys.py proposes
                     "drum_wood_empty", "drum_wood_lying", "barrel_wood_broken", "rope_coil", "gas_can_plastic_full", "bucket_wood", "produce_heap",
-                    "toolbox_plastic", "carton_stack", "dvd_case", "bin_lid", "bin_steel", "steel_flap", "bin_office", "table_top_board",
+                    "toolbox_plastic", "carton_stack", "chair_timber", "table_low", "dvd_case", "bin_lid", "bin_steel", "steel_flap", "bin_office", "table_top_board",
                     "table_leg_steel", "office_panel_metal", "table_school", "chair_upholstered", "stool_steel", "steel_grille",
                     # i2: where the meshes went whose size rule had hit its stop
                     "box_cardboard_small", "box_cardboard_big", "carton_crushed", "cardboard_flat", "cardboard_pile", "crate_wood_small", "crate_plank_closed",
@@ -131,7 +131,8 @@ for _why, _pairs in (
      "dvd_movie_closed:dvd_d dvd_movie_closed:dvd_e dvd_movie_closed:dvd_f dvd_movie_closed:mothers_day_quest dvd_movie_open:default"),
 ):
     for _p in _pairs.split(): CLUTTER_RULED_OUT[tuple(_p.split(":"))] = _why
-CLUTTER_KEEP = {("operation_table_a", "default"): "80 kg: it can be shoved (MAIN, c4)"}      # on the list although its family is not a clutter family
+CLUTTER_KEEP = {("operation_table_a", "default"): "80 kg: it can be shoved (MAIN, c4)",
+                ("brick_a", "default"): "Jay, test 15: the concrete block; only The Following's list has it (P14)"}      # on the list although its family is not a clutter family
 # shot | player | vehicle | melee | explosion | ai (not spawn: that would swap every copy at level load)
 CLUTTER_REASON = 1 | 2 | 4 | 16 | 32 | 128
 # GAME CLASSES THAT KEEP THE ENGINE'S MASS (plan P0.3; test 29: an ExplodingObject gas cylinder written to 140 kg flew off its own blast at
@@ -158,6 +159,7 @@ SOURCES = {
     "drum_hdpe":    "55 gal HDPE drum 20.4-28 lb empty (Labelmaster 20.4 lb, Greif via US Plastic 21.05 lb, Uline S-9945 22-25 lb, Eagle 23.5 lb)",
     "propane20":    "20 lb propane cylinder: tare 16.5-18.5 lb, full 34-38 lb (pickhvac.com propane tank weight; learnmetrics; NIST SP 2200-01 on tare)",
     "cmu8":         "8x8x16 cored concrete block 28-38 lb (Lowe's listing min 38 lb; engineerfix.com 28-36 lb dry); solid 50-55 lb",
+    "cmu12":        "12x8x16 hollow concrete block 52 lb / 23.5 kg (gambrick.com); about 50 lb normal weight, 27 lb lightweight (masonrymagazine.com 2024-01-31)",
     "cone28":       "28 in traffic cone 7 lb standard, 10 lb highway (Mutual Industries 17721-28-7; Safety Sign 19163 / 19164)",
     "pallet":       "48x40 GMA wooden pallet 39-42 lb (Uline H-1218 42 lb, H-1260 40 lb, H-750 40 lb)",
     "signpost":     "U-channel sign post 1.12-2 lb/ft (Compliance Signs CS313682; 10 ft NMC P10GV 20 lb); 30 in aluminium sign ~6-7 lb",
@@ -439,8 +441,12 @@ fam("dumpster", "~ 2 yd steel dumpster", ["dumpster", "skip", "waste_container"]
 fam("block_cmu", "8x8x16 cored concrete block (cinder block)", ["cinder", "cinderblock", "cinder_block", "concrete_block",
                                                                 "cmu", "block_concrete", "pallet_brick"], 16.0, [
     P("body", "concrete", flags=()),
-], refVol=0.0149, flags=("stackable",), breaks="concrete chunks", source="cmu8", conf="measured",
-   note="dropped 2 m: 16 kg x 9.81 x 2 = 314 J at the bottom")
+], flags=("stackable",), breaks="concrete chunks", source="cmu8", conf="measured",
+   note="dropped 2 m: 16 kg x 9.81 x 2 = 314 J at the bottom. No size scaling (P13): the game's block is 0.20 x 0.20 x 0.42 m, one real size. "
+        "The token pallet_brick stood for the blocks of a pallet, but '#' ends no word, so dlc_pallet_brick#02 .. #23 matched a wooden pallet: pinned below")
+fam("block_cmu_12", "12x8x16 hollow concrete block", [], 23.5, [P("body", "concrete")], flags=("stackable",), breaks="concrete chunks", source="cmu12",
+    conf="measured", note="the block the game lets the player carry, drawn 0.54 x 0.35 x 0.20 m: a third bigger than any real one, so it has the real "
+    "one's weight, as the oversized drums have; by its drawn concrete (25.7 L) it would be near 55 kg")
 fam("brick", "clay brick", ["brick", "destro_brick", "bricks"], 2.3, [P("body", "ceramic")], refVol=0.0016, flags=("stackable",),
     breaks="brick halves", source="brick", conf="catalogue")
 fam("jersey_barrier", "10 ft concrete Jersey barrier", ["barricade_concrete_block", "jersey", "jersey_barrier",
@@ -1060,6 +1066,26 @@ fam("steel_grille", "~ flat steel grille / gate panel", ["hotel_crate"], 40.0, [
 fam("roof_glazing", "~ steel-framed roof glazing unit", ["roof_glazing"], 150.0, [
     P("frame", "steel_mild", share=0.4), P("panel", "glass", share=0.6, flags=("breakable", "hazard"))], cls="fixed", flags=("breakable",),
     breaks="glass shards (hazard)", conf="estimate")
+# P12 (Jay 2026-12-20: yes to the corrections): nine meshes that had the weight of a much smaller or bigger thing of their name
+fam("fence_half", "~ half a wooden fence section (2.2 m)", [], 12.5, [P("panel", "wood_soft", flags=("pierceable",))], cls="breakable", shape="panel",
+    flags=("pierceable", "breakable", "flammable"), breaks="planks", conf="estimate", note="half of fence_piece's 25 kg")
+fam("glass_wall", "~ glass wall panel, 2.4 x 2.6 m", [], 150.0, [P("panel", "glass", flags=("breakable", "hazard", "sharp"))], cls="fixed", shape="panel",
+    flags=("breakable",), breaks="glass shards (hazard)", conf="estimate",
+    note="6.1 m2 of 10 mm glass at 25 kg/m2 (engineeringtoolbox.com float glass weight) = 153 kg; the thickness is the guess")
+fam("hay_bale_round", "~ big round hay bale, 2.1 m across, 1.2 m wide", [], 500.0, [P("body", "straw", flags=("pierceable",))], cls="heavy", shape="cylinder",
+    roll="y", flags=("pierceable", "flammable", "rolls"), conf="estimate",
+    note="4.2 m3; a 5 x 4 ft bale weighs 245 kg (Teagasc, Bale size) = 112 kg/m3: 460 kg, denser hay more")
+fam("hay_bale_pile", "~ a pile of hay bales in one mesh", [], 138.0, [P("body", "straw", flags=("pierceable",))], cls="heavy",
+    flags=("pierceable", "flammable"), conf="estimate", note="six bales of hay_bale_small's 23 kg")
+fam("lamp_globe", "~ big hanging globe lamp, 1.1 m across", [], 8.0, [
+    P("shade", "polymer", (0, 0, 0, 1, 0.95, 1), 0.85, ("breakable",)), P("post", "steel_sheet", (0.35, 0.95, 0.35, 0.65, 1, 0.65), 0.15, (), "its mount")],
+    shape="sphere", flags=("breakable",), conf="estimate")
+fam("chair_timber", "~ heavy timber chair with spikes", [], 20.0, [P("frame", "wood_hard", flags=("handle", "pierceable"))],
+    flags=("handle", "pierceable", "flammable"), conf="estimate")
+fam("table_low", "~ small low wooden table", [], 8.0, [P("top", "wood_hard", (0, 0.89, 0, 1, 1, 1), 0.85, ("handle", "pierceable")),
+    P("leg", "wood_hard", (0, 0, 0, 1, 0.89, 1), 0.15, ("handle",))], com=(0.5, 0.85, 0.5), flags=("handle", "pierceable", "flammable"), conf="estimate")
+fam("magazine_stacks", "~ a row of magazine stacks", [], 30.0, [P("body", "paper", flags=("pierceable",))], flags=("pierceable", "flammable"), conf="estimate",
+    note="13 stacks, 42 L of drawn paper at about 0.7 kg/L")
 fam("awning_large", "~ large shop awning (4-5 m)", ["awning_large"], 25.0, [P("panel", "cloth", share=0.4, flags=("pierceable",)), P("frame", "steel_mild", share=0.6)],
     cls="fixed", shape="panel", flags=("pierceable", "flammable", "breakable"), conf="estimate")
 fam("museum_case_covered", "~ museum cabinet under a cloth", ["cabinet_blanket"], 80.0, [
@@ -1163,3 +1189,18 @@ pin("awning_large", "size", "sunblind_b sunblind_c")
 pin("pram_frame", "drawn shape: the frame and wheels of kid_cart_b, no cot", "kid_cart_c")
 pin("pram_cot", "drawn shape: a cot alone, no wheels", "kid_cart_d")
 pin("farm_cart_wood", "surface Wood; 3.37 x 0.36 x 1.75 m, its wheels are medi_cart_wheel_a", "medi_cart_small_a")
+# P12 (Jay 2026-12-20)
+pin("fence_half", "half of dlc_fence_old_c", "dlc_fence_old_c_half_a")
+pin("roof_glazing", "size 3.3 x 3.3 m, glass in a frame", "museum_glass_floor stadium_glass")
+pin("glass_wall", "size 2.4 x 2.6 m, 3 cm thick, no frame", "museum_glass_wall_a")
+pin("hay_bale_round", "drawn round, 2.1 m across", "dlc_wl_hay_bale")
+pin("hay_bale_pile", "drawn as a pile of bales", "hay_cube_pile_a")
+pin("lamp_globe", "drawn as a globe 1.1 m across", "office_hanging_lamp")
+pin("chair_timber", "drawn in heavy timber, 1.6 m tall", "furniture_chair_torture_a")
+pin("table_low", "size 0.75 x 0.48 x 0.55 m", "furniture_mk_table")
+pin("magazine_stacks", "size 0.44 x 0.41 x 0.32 m, materials magazine_stacks_a and _b: 13 stacks side by side (0.3 kg before P11, 5 before P12)", "magazine_shelf_a")
+# P13 (Jay 2026-12-20: a proper concrete block)
+pin("block_cmu", "0.20 x 0.20 x 0.42 m = 8 x 8 x 16 in; texture brick_a_dif: grey concrete with nine core slots; surface Stone", "brick_a dlc_destro_brick")
+pin("block_cmu_12", "0.54 x 0.35 x 0.20 m, drawn with open cells, the same texture; the game's 'Carriable Brick'", "brick_ho brick_hq")
+pin("block_cmu", "the single blocks a broken dlc_pallet_brick leaves: each is brick_a's 16.3 L, its material bricks_a (#01 is the wooden pallet)",
+    " ".join("dlc_pallet_brick#%02d" % i for i in range(2, 24)))

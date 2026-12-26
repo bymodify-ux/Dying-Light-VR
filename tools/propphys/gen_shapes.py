@@ -25,10 +25,10 @@ GRIP = 0.075                         # m: a hand closes round a bar up to this t
 
 # One line per box or group: (what, kind, pieces, clip, options). pieces = numbers in MG.pieces' order (biggest first); clip = {axis: (low, high)} keeps
 # only that stretch of them. kinds: "box" = the tightest turned box; "disc" = n boxes crossed into a 2n-cornered plate (n, share of the radius);
-# "ring" = n boxes round a tyre's hole. trim = the box's faces go in by this much (m) along its thin sides, for a bent or a round part;
+# "ring" = n boxes round a tyre's hole; "tube" = staves round any axis (tube()). trim = the box's faces go in by this much (m) along its thin sides, for a bent or a round part;
 # cut = the same by name of the axis, for a part that tapers. reach = {axis: (from, to)}: the box runs from here to there.
 SHAPES = {
-    "tire_a": [("tyre", "ring", [0], {}, dict(n=12))],
+    "tire_a": [("tyre", "ring", [0], {}, dict(n=10))],      # PR2: 12 -> 10, worst 15.0 -> 17.0 mm, hole and roll kept (gen_cost.py: the costliest pile)
     "tire_b": [("tyre %d" % k, "ring", [k], {}, o) for k, o in enumerate((dict(n=12, trim=0.018, out=-0.2), dict(n=12), dict(n=12, trim=0.018, out=-0.2)))],
     "slums_chair_a": [("seat", "box", [0, 11, 12], {"y": (0.414, 0.5)}, dict(cut={"z": 0.018}))]
         + [("back leg", "box", [k], {}, dict(cut={"x": 0.013, "z": 0.012})) for k in (1, 2)] + [("back rung", "box", [k], {}, dict(trim=0.006)) for k in (3, 4, 5)]
@@ -259,6 +259,20 @@ def drum(S, o):
             plate((x0, (y0 + y1) / 2, z0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), r * (1 + math.cos(math.pi / (2 * n))) / 2, (y1 - y0) / 2, n))]
     return out
 
+def tube(o):
+    """n staves round an axis (o["axis"], z when it is not said): at = where that axis stands on the next two axes (x: y and z; y: z and x; z: x and y),
+    r = (inner, outer), z = (from, to) along it; to = the radii at the far end, for a barrel's belly; only = the staves that are there, stave j at
+    first + 360 j / n degrees from the first of the two axes"""
+    k = "xyz".index(o.get("axis", "z")); e, f, g = (tuple(float(a == (k + i) % 3) for a in range(3)) for i in (1, 2, 0))
+    n, (z0, z1), near = o["n"], o["z"], o["r"]; far, out = o.get("to", near), []
+    for j in o["only"] if "only" in o else range(n):
+        t = math.radians(o.get("first", 0.0)) + 2 * math.pi * j / n
+        a = add(tuple(x * math.cos(t) for x in e), f, math.sin(t)); side = cross(g, a)
+        p, q = (add(add(add((0.0, 0.0, 0.0), e, o["at"][0]), f, o["at"][1]), add(tuple(x * sum(r) / 2 for x in a), g, z)) for r, z in ((near, z0), (far, z1)))
+        u = norm(add(q, p, -1)); m = cross(side, u)               # u runs along the stave, m out of it
+        out.append((tuple((x + y) / 2 for x, y in zip(p, q)), [m, side, u], [(near[1] - near[0] + far[1] - far[0]) / 4, (near[1] + far[1]) / 2 * math.tan(math.pi / n), math.dist(p, q) / 2]))
+    return out
+
 def local(box, p): return [dot(add(p, box[0], -1), u) for u in box[1]]
 def outside(box, p):
     """how far a point lies out of a box (0 = in it)"""
@@ -333,11 +347,8 @@ def shapes(V, T, spec):
         if kind == "bent":                           # a bent bar or plank in n straight stretches
             out += [(what, tidy(tight(s))) for s in bent(S, o["n"])]
             continue
-        if kind == "tube":                           # n staves round the z axis: at (x, y), r = (inner, outer), z = (from, to)
-            (x0, y0), n, (r0, r1), (z0, z1) = o["at"], o["n"], o["r"], o["z"]
-            for j in range(n):
-                t = 2 * math.pi * j / n; a = (math.cos(t), math.sin(t), 0.0); c = add((x0, y0, (z0 + z1) / 2), a, (r0 + r1) / 2)
-                out.append((what, tidy((c, [a, (-a[1], a[0], 0.0), (0.0, 0.0, 1.0)], [(r1 - r0) / 2, r1 * math.tan(math.pi / n), (z1 - z0) / 2]))))
+        if kind == "tube":
+            out += [(what, tidy(b)) for b in tube(o)]
             continue
         boxes, hole = fit(kind, S, o, {tuple(round(x, 4) for x in p) for k in pieces for p in solid[k][0]})
         if hole: holes.append((what,) + hole)
@@ -595,6 +606,18 @@ def flat(boxes, S, dark, tol):
     return best and best[1]
 def middle(S): return tuple(sum(p[k] for p, _ in S) / len(S) for k in (0, 2))
 
+def rolls(boxes, S, axis):
+    """(bump, proud) in metres of a barrel that rolls round its axis ("x", "y", "z"): bump = how far its middle must rise to tip over the widest flat of the
+    boxes' outline, proud = how far that outline stands out past the drawn one, the worst way round. A true round has 0 and 0"""
+    k = "xyz".index(axis); e, f = (k + 1) % 3, (k + 2) % 3
+    lo, hi = ([g(p[a] for p, _ in S) for a in (e, f)] for g in (min, max)); m = [(a + b) / 2 for a, b in zip(lo, hi)]
+    Q = hull([(p[e] - m[0], p[f] - m[1]) for p in corners(boxes)]); D = hull([(p[e] - m[0], p[f] - m[1]) for p, _ in S]); bump = proud = 0.0
+    for a, b in zip(Q, Q[1:] + Q[:1]):
+        d = abs(a[0] * b[1] - a[1] * b[0]) / max(1e-9, math.dist(a, b)); bump = max(bump, max(math.hypot(*a), math.hypot(*b)) - d)
+    for t in range(360):
+        c, s = math.cos(math.radians(t)), math.sin(math.radians(t)); far = lambda H: max(x * c + y * s for x, y in H); proud = max(proud, far(Q) - far(D))
+    return bump, proud
+
 def closed(V, T):
     """f(point) = it lies in a hollow that nothing from outside reaches: a box's face in there is never touched"""
     used = {i for t in T for i in t}
@@ -626,7 +649,7 @@ def one(arg):
             got = [(w, x) for (w, _), x in zip(got, settle([x for _, x in got], S, holes))]
             a, b = measure([x for _, x in got], S, holes)
             holes = [(w, c, n_, min([r] + [gap(x, c, n_) for q, x in got if q == w]), h) for w, c, n_, r, h in holes]
-        return m, got, a, b, [(h, free_way(V, T, h, holes)) for h in holes], None, (0.0, 0.0)
+        return m, got, a, b, [(h, free_way(V, T, h, holes)) for h in holes], None, (0.0, 0.0), None
     o = SP.SPEC.get(m, {}); v, t = asked(V, T, o)
     B = [x for _, x in fit_]; S = sample(v, t); C = Cloud(S); dark = closed(v, t)
     a = max(((min(outside(b, p) for b in B), p) for p, _ in S), key=lambda x: x[0])
@@ -636,7 +659,7 @@ def one(arg):
     elif "body" in o: w = opening(V, T, o)
     if w: w["mouth"] = mouth(B, w); w["leaks"] = "body" in o and "seam" not in o and leaks(B, w)
     y, lean = rest(corners(B), middle(S))
-    return m, [("", x) for x in B], a, b, [], w, (y - min(p[1] for p, _ in S), lean)
+    return m, [("", x) for x in B], a, b, [], w, (y - min(p[1] for p, _ in S), lean), rolls(B, S, o["rolls"]) if "rolls" in o else None
 
 def twins(parts, meshes):
     """{mesh: the first one that is drawn with the very same points}"""
@@ -667,7 +690,10 @@ def main():
     fq = lambda v: ("%.4f" % (v + 0.0)).replace("-0.0000", "0.0000") + "f"
     rows, rings, opens, sums, bad = [], [], [], [], []
     for m in names:
-        _, got, a, b, holes, w, foot = res[m]
+        _, got, a, b, holes, w, foot, roll = res[m]
+        if roll:
+            if only or "-v" in sys.argv: print("%-30s rolls round %s: a bump of %.0f mm, %.0f mm proud of the round" % (m, SP.SPEC[m]["rolls"], 1000 * roll[0], 1000 * roll[1]))
+            if roll[1] > SP.SPEC[m].get("proud", FIT): bad.append(m); print("%-30s does not roll: a flat stands %.0f mm out past the round" % (m, 1000 * roll[1]))
         if (abs(foot[0]) > 0.010 or foot[1] > 1.5) and "lies" not in SP.SPEC.get(m, {}): bad.append(m); print("%-30s does not stand: %.0f mm off the floor, %.1f degrees" % (m, 1000 * foot[0], foot[1]))
         if "-v" in sys.argv or max(a[0], b[0]) > FIT:
             print("%-30s %2d boxes | drawn out of them %.1f mm at (%.3f %.3f %.3f) | their surface off the drawn %.1f mm at (%.3f %.3f %.3f), box %d" % ((m, len(got), 1000 * a[0]) + a[1] + (1000 * b[0],) + b[1] + (b[2],)))
@@ -694,6 +720,7 @@ def main():
     o += ["//   %-30s %2d boxes, %2.0f / %2.0f mm" % (m, n, math.ceil(1000 * a), math.ceil(1000 * b)) for m, n, a, b in sums]
     for why in sorted({d["why"] for d in SP.SPEC.values() if d.get("skip")}): o += ["// Left out: %s: %s." % (why, ", ".join(m for m, d in SP.SPEC.items() if d.get("skip") and d["why"] == why))]
     o += ["// Wider than %.0f mm: %s, at most %.0f mm: %s." % (1000 * FIT, m, 1000 * d["tol"], d["loose"]) for m, d in SP.SPEC.items() if "tol" in d]
+    o += ["// Rolls: %s. How far the middle rises over its widest flat, and how far its outline stands out past the drawn round, mm." % ", ".join("%s %.0f / %.0f" % (m, 1000 * res[m][7][0], 1000 * res[m][7][1]) for m in names if res[m][7])]
     o += ["// A thing 3 cm thick can slip out between the boxes of %s: %s. Of no other container: each was tried with a ball that wide." % (m, d["seam"]) for m, d in SP.SPEC.items() if "seam" in d]
     o += ["constexpr int kShapeMostBoxes = %d;       // of one mesh" % max(n for _, n, _, _ in sums),
           "struct ShapeBox { const char* mesh; float c[3], q[4], half[3], gripM; const char* what; };", "const ShapeBox kShapeBoxes[] = {"]

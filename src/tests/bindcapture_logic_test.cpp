@@ -152,6 +152,35 @@ int main()
             CHECK(std::strncmp(buf, "EJoy", 4) != 0);
         }
     }
+    // Swap Sticks & Buttons (trace 20261220_2010): the tab names and takes the PHYSICAL control
+    {
+        char buf[64];
+        SlotName(binds::Slot{ true, binds::FindInput("EJoy__BUTTON_A"), false, false, false }, buf, sizeof(buf), true);
+        CHECK(std::strcmp(buf, "X") == 0);
+        SlotName(binds::Slot{ true, binds::FindInput("EJoy__AXIS_X"), true, true, true }, buf, sizeof(buf), true);
+        CHECK(std::strcmp(buf, "Right stick left") == 0);
+        SlotName(binds::Slot{ true, binds::FindInput("EJoy__BUTTON_LEFTSHOULDER"), false, false, false }, buf, sizeof(buf), true);
+        CHECK(std::strcmp(buf, "Left grip") == 0);
+        // press X on the left controller -> the bind that control drives in play (A), and the slot then reads "X"
+        State st;
+        Begin(&st, Mirrored(Idle()));
+        binds::Slot s{};
+        Ctl c = Idle();
+        c.x = true;
+        CHECK(Poll(&st, kick, Mirrored(c), false, &s) == Result::Captured);
+        CHECK(s.input == binds::FindInput("EJoy__BUTTON_A"));
+        SlotName(s, buf, sizeof(buf), true);
+        CHECK(std::strcmp(buf, "X") == 0);
+        // every mirrored field, and the ones that stay
+        Ctl all = Idle();
+        all.lx = 0.1f; all.ly = 0.2f; all.rx = 0.3f; all.ry = 0.4f;
+        all.a = true; all.y = true; all.l3 = true; all.menu = true;
+        all.lgrip = 0.5f; all.rt = 0.6f;
+        const Ctl m = Mirrored(all);
+        CHECK(m.lx == 0.3f && m.ly == 0.4f && m.rx == 0.1f && m.ry == 0.2f);
+        CHECK(m.x && !m.a && m.b && !m.y && m.r3 && !m.l3 && m.menu);
+        CHECK(m.lgrip == 0.5f && m.rgrip == 0.0f && m.rt == 0.6f && m.lt == 0.0f);
+    }
 
     std::printf("%s - %d failure(s)\n", g_fail ? "FAILED" : "PASSED", g_fail);
     return g_fail;

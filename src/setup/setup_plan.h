@@ -357,7 +357,7 @@ inline std::vector<Action> PlanRemove(const DetectedState& s)
     static const char* kModFiles[] = {"LibOVRRT64_1.dll", "xinput1_3.dll", "nvngx_dlss.dll",
                                       "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll",
                                       "amd_fidelityfx_license.md", "DW/Data3.pak", "DW/dlvr_pp.mth",
-                                      "DW_DLC24/DataDLC24_2.pak"};
+                                      "DW_DLC24/DataDLC24_2.pak", "DW/dlvr_vars.scr"};
     std::vector<Action> out;
     out.push_back({ActKind::Delete, kRecordPath, "", ""});   // first: an interrupted remove never reads as Installed
     for (const char* f : kModFiles) {

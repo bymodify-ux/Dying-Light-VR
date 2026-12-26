@@ -40,7 +40,95 @@ int main()
         const V3 pf[2] = { { 3, 0, -3 }, { 0, 0, -3 } };
         CHECK(PileChoice(pf, s3, 2, 1) == 1);   // the far thing scores better, what glows is held by the magnet only: it stays
     }
+    // GV2b: the three switches of test 15 (2.36, 2.36, 3.66 m) are lost locks now; inside a pile it still switches; an unknown distance as before
+    CHECK(FarSwitch(2.36f) && FarSwitch(3.66f) && FarSwitch(kPileM) && !FarSwitch(kPileM - 0.01f) && !FarSwitch(0.3f) && !FarSwitch(-1.0f));
+    {   // ... and the new thing waits its own time: not at the look that lost the old one, nor 120 ms on, but at 150 (low) / 220 ms
+        const unsigned long long lost = 5000;
+        CHECK(lost - lost < DwellMs(true) && lost + 120 - lost < DwellMs(true) && ScanDue(150, true, true, 150) && 150 >= DwellMs(true) && 150 < DwellMs(false));
+    }
+    // GV3: the margin between the arm down and up
+    {
+        const V3 eye = { 0, 1.7f, 0 };
+        CHECK(ArmDown(eye, { 0.3f, 0.95f, 0 }, true) && !ArmDown(eye, { 0.3f, 0.95f, 0 }, false) && ArmDown(eye, { 0.2f, 1.02f, 0 }, true) && !ArmDown(eye, { 0.2f, 1.08f, 0 }, true));
+        CHECK(!ArmDown(eye, { 0.1f, 1.0f, -0.5f }, true));      // reaching out and down at the floor: up at once
+        int flips = 0, one = 0;
+        bool rests = false, was1 = false;
+        for (int i = 0; i < 400; ++i) {                         // a hanging arm that swings 3 cm about the limit
+            const V3 p = { 0.26f + 0.03f * std::sin(i * 0.7f), 0.9f, 0 };
+            const bool d = ArmDown(eye, p, rests), d1 = ArmDown(eye, p);
+            flips += d != rests; one += d1 != was1;
+            rests = d; was1 = d1;
+        }
+        CHECK(flips == 1 && one > 50);
+    }
+    // GV3: an enemy beside, in front of the palm, at the hand. The hand at 1.1 m points down ahead at a weapon 1.3 m away on the floor
+    {
+        const V3 h = { 0.2f, 1.1f, -0.4f }, aim = Norm({ 0, -1.0f, -0.9f }), thing = { 0.2f, 0.0f, -1.3f };
+        const float far_ = Len(Sub(thing, h));
+        CHECK(Score(h, aim, thing, false) >= 0.0f);
+        const V3 beside = { 1.0f, 1.2f, 0 }, behind = { 0, 1.2f, 0.9f };
+        for (V3 foe : { beside, behind }) { CHECK(!HandAtFoe(h, foe) && !FoeFirst(h, aim, foe, far_) && !FoeEndsHold(h, aim, foe, 1.0f, far_)); }
+        const V3 front = { 0.2f, 1.2f, -1.1f }, level = { 0, 0, -1 };
+        CHECK(!HandAtFoe(h, front) && FoeFirst(h, level, front, 2.0f) && FoeEndsHold(h, level, front, 1.1f, 2.0f));   // the palm at him: his
+        CHECK(!FoeFirst(h, aim, front, far_));                  // the palm down at the weapon by his feet: the weapon's
+        CHECK(!FoeEndsHold(h, level, { 0.2f, 1.2f, -2.4f }, 2.4f, 3.0f));   // farther than 1.2 m: as before, the hold stays
+        const V3 at = { 0.3f, 1.2f, -0.8f };
+        CHECK(HandAtFoe(h, at) && FoeEndsHold(h, aim, at, 0.85f, far_));     // the hand at him, wherever the palm looks
+        CHECK(HandAtFoe({ 0.3f, 1.75f, -0.6f }, at) && !HandAtFoe({ 0.3f, 2.3f, -0.6f }, at));
+    }
     CHECK(FoeFirst(hand, { 0, 0, -1 }, { 0, 1, -2 }, 4.0f) && !FoeFirst(hand, { 0, 0, -1 }, { 0, 1, -5 }, 4.0f) && !FoeFirst(hand, { 0, 0, -1 }, { 2, 1, -1 }, 4.0f));
+
+    // GV2: the wider cone is for things lower than the palm, and only to find them
+    {
+        const V3 ahead = { 0, 0, -1 }, aim = Norm({ 0, -1, -1 });
+        const auto at = [&](float deg, float d) {   // deg off the aim, sideways: lower than the palm
+            const float r = deg / 57.29578f;
+            return Add(hand, Mul(Add(Mul(aim, std::cos(r)), { std::sin(r), 0, 0 }), d));
+        };
+        CHECK(Score(hand, aim, at(40, 1), false) >= 0.0f && Score(hand, aim, at(44, 1), false) < 0.0f);
+        CHECK(Score(hand, aim, at(23, 4.5f), false) >= 0.0f && Score(hand, aim, at(26, 4.5f), false) < 0.0f);
+        const V3 level = { std::sin(40 / 57.29578f), 1.0f, -std::cos(40 / 57.29578f) };
+        CHECK(Score(hand, ahead, level, false) < 0.0f);                                        // at the palm's height: the old 34
+        CHECK(Score(hand, aim, at(57, 1), true) >= 0.0f && Score(hand, aim, at(59, 1), true) < 0.0f);   // the magnet is the old one, 34 + 24
+        CHECK(DwellMs(true) == 150 && DwellMs(false) == 220);
+        CHECK(!ScanDue(0, true, true, 400) && !ScanDue(30, true, true, 149) && ScanDue(30, true, true, 150) && !ScanDue(30, true, false, 300) && !ScanDue(119, false, true, 300) && ScanDue(120, false, false, 0));
+        // shown after: asked every 15 ms, found at 0 - the low one at 150, the other at the second round after 220
+        for (bool low : { true, false }) {
+            unsigned long long scan = 0, shown = 0;
+            for (unsigned long long t = 15; !shown; t += 15) { if (ScanDue(t - scan, true, low, t)) { scan = t; if (t >= DwellMs(low)) { shown = t; } } }
+            CHECK(shown == (low ? 150u : 240u));
+        }
+    }
+    {   // five things in the cone, what glows is in by the magnet only: it stays in the list, and nothing outside its pile takes over
+        int x[6];
+        Cand b[4];
+        int n = 0;
+        Put(b, n, 4, &x[5], { &x[5], 1030.0f, { 5, 0, 0 } });
+        for (int i = 0; i < 5; ++i) { Put(b, n, 4, &x[5], { &x[i], 20.0f - i, { 0.1f * i, 0, 0 } }); }
+        CHECK(n == 4 && b[0].o == &x[4] && b[1].o == &x[3] && b[2].o == &x[2] && b[3].o == &x[5]);
+        V3 p[4]; float sc[4];
+        for (int i = 0; i < 4; ++i) { p[i] = b[i].p; sc[i] = b[i].s; }
+        CHECK(PileChoice(p, sc, 4, 3) == 3);
+        n = 0;
+        for (int i = 0; i < 5; ++i) { Put(b, n, 4, &x[5], { &x[i], 1.0f + i, {} }); }
+        CHECK(n == 4 && b[3].o == &x[3]);                                                      // not yet glowing things: the four best
+        Put(b, n, 4, &x[5], { &x[5], 1030.0f, {} });                                           // what glows comes last: it goes in all the same
+        CHECK(n == 4 && b[3].o == &x[5] && b[2].o == &x[2]);
+    }
+    // GV1: whose press
+    CHECK(BeforeSatchel(true, false) && !BeforeSatchel(true, true) && !BeforeSatchel(false, false) && !BeforeSatchel(false, true));
+    {
+        PouchPress p;
+        CHECK(!p.Step(false, false, -1) && p.Step(false, true, -1));                 // locked on, the hand open
+        CHECK(p.Step(true, true, -1) && p.Step(true, false, -1) && p.Step(true, false, 18));   // its press: the lock runs out in the middle of the squeeze, still not the pouch's
+        CHECK(!p.Step(false, false, -1) && !p.Step(true, false, -1));                // the next one is
+        CHECK(!p.Step(true, true, -1) && !p.Step(true, true, -1) && p.Step(false, true, -1));  // began before the lock: the pouch's until the grip opens
+        PouchPress g;
+        CHECK(!g.Step(false, true, 18) && !g.Step(true, true, 18) && !g.Step(true, true, -1)); // a gun in the other hand: the pouch first
+        CHECK(IsGun(18) && !IsGun(12) && !IsGun(-1) && !IsGun(40));
+    }
+    CHECK(Fresh(true, 1000, 1399) && !Fresh(true, 1000, 1400) && !Fresh(false, 1000, 1001));
+    CHECK(EndWhy(0, true) != EndWhy(2, true) && EndWhy(2, true) != EndWhy(2, false) && EndWhy(0, false) && EndWhy(2, false));
 
     // yank or punch. The thing lies ahead (-Z), the player is at +Z from it
     const V3 back = { 0, 0, 1 };
@@ -87,6 +175,44 @@ int main()
     CHECK(Len(k.Vel()) < 0.01f);
 
     CHECK(Wanted(12, "wn_axe_a.msh") && Wanted(18, "wn_pistol_a.msh") && Wanted(25, "wn_grenade_c.msh") && !Wanted(40, "medkit.msh") && !Wanted(5, "wn_ammo_box.msh"));
+    // GL1: the mag's and the loot's score
+    CHECK(CandScore(3.0f, -1.0f) == 3.0f && CandScore(3.0f, 2.0f) == 3.0f);   // in the cone: as it is
+    CHECK(CandScore(-1.0f, 2.0f) == 1002.0f);                                // by the magnet only: behind everything in the cone
+    CHECK(CandScore(-1.0f, -1.0f) < 0.0f);
+    CHECK(CandScore(0.0f, -1.0f) == 0.0f);
+    CHECK(kTakeOverMs > 250);                                                 // longer than lidhand's flight
+    // GL2: the loot's identity
+    CHECK(SameLoot(-1, false, 0, false) && SameLoot(-1, true, 7, true));     // no id kept: the kind check alone, as before
+    CHECK(SameLoot(7, true, 7, false));
+    CHECK(!SameLoot(7, true, 8, false));                                       // freed and reused by another item
+    CHECK(!SameLoot(7, true, 7, true));                                        // being destroyed
+    CHECK(!SameLoot(7, false, 7, false));                                      // the read faulted: not proven the same
+    // HP6: only a slot that holds something, inside its plain radius; the own shoulder reaches 5 cm further
+    CHECK(AtFullSlot(0.10f, 0.13f, true) && !AtFullSlot(0.10f, 0.13f, false) && !AtFullSlot(0.15f, 0.13f, true) && !AtFullSlot(-1.0f, 0.13f, true));
+    CHECK(SlotReachM(1, 0, 0.13f) > 0.17f && SlotReachM(0, 1, 0.13f) > 0.17f && SlotReachM(0, 0, 0.13f) == 0.13f && SlotReachM(2, 1, 0.13f) == 0.13f);
+    // HP6: the failed check agrees with the score everywhere, and a thing at 6.7 m stays to the magnet's own 40 degrees though the search ball ends at 25
+    {
+        const V3 o = {}, w = { 0, 0, -1 };
+        int bad = 0;
+        for (float d = 0.1f; d < 9.0f; d += 0.13f) {
+            for (float a = 0.0f; a < 180.0f; a += 1.7f) {
+                const V3 p = { d * std::sin(a / 57.29578f), 0, -d * std::cos(a / 57.29578f) };
+                bad += (MagnetFail(o, w, p) == Fail::None) != (Score(o, w, p, true) >= 0.0f);
+            }
+        }
+        CHECK(bad == 0);
+        const auto at = [](float d, float a) { return V3{ d * std::sin(a / 57.29578f), 0, -d * std::cos(a / 57.29578f) }; };
+        const V3 mid = Mul(w, 3.4f), p = at(6.7f, 30.0f);
+        CHECK(Len(Sub(p, mid)) > 3.9f && MagnetFail(o, w, p) == Fail::None);
+        CHECK(MagnetFail(o, w, at(6.7f, 45.0f)) == Fail::Angle && MagnetFail(o, w, at(8.2f, 0.0f)) == Fail::Far && MagnetFail(o, w, at(0.3f, 0.0f)) == Fail::Near);
+    }
+    // HP6: a miss is waited out, up to kGapMs; never an enemy, a thing that is gone or one in reach. A press in the gap still counts.
+    CHECK(GapKeeps(Fail::Angle, 0) && GapKeeps(Fail::Far, 240) && GapKeeps(Fail::Behind, 349) && !GapKeeps(Fail::Angle, 350));
+    CHECK(!GapKeeps(Fail::Foe, 0) && !GapKeeps(Fail::Gone, 0) && !GapKeeps(Fail::Near, 0) && kGapMs < kCandMs);
+    {   // looks every 120 ms: two that miss are bridged, the third ends it
+        unsigned long long ok = 0;
+        CHECK(GapKeeps(Fail::Angle, 120 - ok) && GapKeeps(Fail::Angle, 240 - ok) && !GapKeeps(Fail::Angle, 360 - ok));
+    }
     std::printf("gravglove_logic: %d checks, %d failed\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

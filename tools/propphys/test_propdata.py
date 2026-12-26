@@ -36,6 +36,66 @@ class Parsers(unittest.TestCase):
         V = CUBE_V + [(x + 5, y, z) for x, y, z in CUBE_V]; T = CUBE_T + [tuple(i + 8 for i in t) for t in CUBE_T[:6]]
         self.assertEqual([len(t) for _, t in MG.pieces(V, T)], [12, 6])
 
+class Sound(unittest.TestCase):
+    def bank(self, rows):
+        import struct as st
+        b = b"\0" * 64 + st.pack("<3I", 76, len(rows), 2)
+        for n, ms in rows: b += n.encode().ljust(64, b"\0") + st.pack("<6I", 0, 0, 1, 0, ms, 0)
+        return b
+
+    def test_directory(self):
+        import gen_propsound as PS
+        self.assertEqual(PS.directory(self.bank([("hit_a_00", 700), ("hit a.wav", 12)])), [("hit_a_00", 700), ("hit a.wav", 12)])
+        with self.assertRaises(ValueError): PS.directory(b"\0" * 200)
+
+    def test_a_name_in_no_bank_is_refused(self):
+        import gen_propsound as PS
+        banks = {"hit_a_00": ("b", 700), "hit_a_01": ("b", 9000), "hit_a_heavy_00": ("b", 700), "roll_loop_00": ("b", 700)}
+        self.assertEqual(PS.variants("hit_a", banks), ["hit_a_00"])          # not the 9 s one, not the other stem's
+        for bad in ("hit_metal", "roll_loop"):
+            with self.assertRaises(SystemExit): PS.variants(bad, banks)
+
+    def test_every_family_has_a_class(self):
+        import gen_propsound as PS
+        c = PS.family_classes()
+        self.assertEqual(set(c), set(D.FAMILIES))
+        self.assertEqual((c["bucket_metal"], c["bucket_plastic"], c["drum_steel_empty"], c["chair_folding"], c["brick"]),
+                         ("metal_bucket", "plastic_bucket", "metal_barrel", "metal_chair", "stone"))
+
+class Piles(unittest.TestCase):
+    AX = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    def box(self, x, y, z, h=0.5, **k):
+        import gen_pilelayers as PL
+        return PL.B(k.pop("mesh", "crate"), (x, y, z), (x, y, z), k.pop("ax", self.AX), (h, h, h), **k)
+
+    def test_stack(self):
+        import gen_pilelayers as PL
+        self.assertEqual(PL.layers([self.box(0, 0, 0), self.box(0, 1.02, 0), self.box(5, 0, 0)]), {0: "rests"})
+        self.assertEqual(PL.layers([self.box(0, 0, 0), self.box(0.9, 1.02, 0)]), {})             # only its edge is on it
+        self.assertEqual(PL.layers([self.box(0, 0, 0, kg=20), self.box(0, 0.6, 0, h=0.1, kg=0.3)]), {})   # a newspaper on a crate
+        self.assertEqual(PL.layers([self.box(0, 0, 0, kg=20), self.box(0, 0.6, 0, h=0.1, kg=3)]), {0: "rests"})
+
+    def test_a_turned_box_on_top(self):
+        import math, gen_pilelayers as PL
+        q = math.sqrt(0.5); ax = ((q, q, 0), (-q, q, 0), (0, 0, 1))      # on its edge, sunk 5 cm in
+        self.assertEqual(PL.layers([self.box(0, 0, 0), self.box(0, 0.5 + q - 0.05, 0, ax=ax)]), {0: "rests"})
+        self.assertIsNone(self.box(0, 0, 0).column(2, 0)); self.assertEqual(self.box(0, 0, 0).column(0, 0), (-0.5, 0.5))
+
+    def test_reach(self):
+        import gen_pilelayers as PL
+        ring = [self.box(x, 0, z) for x in (-1.02, 0, 1.02) for z in (-1.02, 0, 1.02) if x or z]
+        lid = self.box(0, 1.2, 0, sort=False)                            # hangs 20 cm over the middle: nothing rests on it, no hand gets in
+        mid = self.box(0, 0, 0)
+        self.assertEqual(PL.layers([mid] + ring), {})                    # its top is free
+        self.assertEqual(PL.layers([mid] + ring + [lid]), {0: "reach"})
+        lid.hollow = True
+        self.assertEqual(PL.layers([mid] + ring + [lid]), {})            # a table over it hides nothing
+
+    def test_an_open_twin_wins(self):
+        import gen_pilelayers as PL
+        a, b = self.box(0, 0, 0), self.box(0.03, 0, 0)
+        self.assertEqual(PL.lookup_rows([a, b], {0: "rests"})[1:], ([], 1))
+        self.assertEqual(len(PL.lookup_rows([a, self.box(0.2, 0, 0)], {0: "rests"})[1]), 1)
 class Data(unittest.TestCase):
     def test_every_barrel_is_light_but_the_red_one(self):
         """Jay: every barrel is empty and light, only the red explosive one is heavy"""
@@ -56,9 +116,27 @@ class Data(unittest.TestCase):
         import re
         rows = G.approved_clutter()
         t = open(os.path.join(HERE, "clutter", "dlvr_clutter.scr"), encoding="utf-8").read()
-        self.assertEqual([(m, s) for m, s, _, _ in rows], re.findall(r'DeclarePhysics\(mesh = "([^"]+)", skin = "([^"]+)"', t))
-        self.assertFalse({(G.norm_mesh(m), s.lower()) for m, s, _, _ in rows} & (D.CLUTTER_SKIP_PAIRS | set(D.CLUTTER_RULED_OUT)))
-        self.assertTrue(set(D.CLUTTER_KEEP) <= {(G.norm_mesh(m), s.lower()) for m, s, _, _ in rows})
+        self.assertEqual([r[:2] for r in rows], re.findall(r'DeclarePhysics\(mesh = "([^"]+)", skin = "([^"]+)"', t))
+        self.assertFalse({(G.norm_mesh(r[0]), r[1].lower()) for r in rows} & (D.CLUTTER_SKIP_PAIRS | set(D.CLUTTER_RULED_OUT)))
+        self.assertTrue(set(D.CLUTTER_KEEP) <= {(G.norm_mesh(r[0]), r[1].lower()) for r in rows})
+
+    def test_the_block_is_loose_by_hand_but_not_by_a_touch(self):
+        """P14: brick_a in its own sub, without player (2) and AI (128), and only the default settings file uses that sub"""
+        import make_clutter as MC
+        t = open(os.path.join(HERE, "clutter", "dlvr_clutter.scr"), encoding="utf-8").read()
+        both, own = t.split("sub dlvr_clutter_no_following()")
+        self.assertNotIn("brick_a", both); self.assertIn('mesh = "brick_a.msh", skin = "Default", reason = 53)', own)
+        self.assertEqual([r[0] for r in G.approved_clutter() if r[4] is not None], ["brick_a.msh"]); self.assertEqual(53 & (2 | 128), 0)
+        game = 'import "a.scr"\r\nsub main()\r\n{\r\n    use default();\r\n}\r\n'
+        self.assertIn("{\r\n    use dlvr_clutter();\r\n    use dlvr_clutter_no_following();\r\n    use default();", MC.patch(game, True))
+        self.assertNotIn("no_following", MC.patch(game)); self.assertIn("use dlvr_clutter();", MC.patch(game))
+
+    def test_extra_levels(self):
+        """P16: a settings file belongs to the level in its name; the common one and the default one belong to every level"""
+        d = "data/scripts/dynamicobjects/dynamic_objects_settings"
+        self.assertEqual(G.extra_levels({d + x + ".scr": 0 for x in ("", "_common", "_wasteland", "_gaas_slums")}), ["gaas_slums", "wasteland"])
+        t = open(os.path.join(HERE, "..", "..", "src", "ovr2xr", "propphys_table.inc"), encoding="utf-8").read()
+        self.assertIn('kPpDynExtraLevels[] = { "gaas_slums", "testmap_gaas", "testmap_wasteland", "wasteland" }', t)
 
     def test_kg_for(self):
         self.assertEqual(G.kg_for(D.FAMILIES["drum_steel_empty"], (9, 9, 9)), 20.0)
@@ -228,7 +306,7 @@ class Weights(unittest.TestCase):
         m, z = rows[0].index("mesh"), rows[0].index("size")
         for r in rows[1:]: size.setdefault(r[m], r[z])
         tokens, hit = P.token_order(), []
-        for mesh in sorted({P.norm_mesh(x) for x, _, _, _ in P.approved_clutter()}):
+        for mesh in sorted({P.norm_mesh(x) for x, *_ in P.approved_clutter()}):
             key = P.family_of(mesh, tokens)[0]
             ref = D.FAMILIES[key]["refVol"] if key else 0.0
             if ref <= 0 or size[mesh].count("x") != 2: continue
@@ -379,10 +457,131 @@ class Fitted(unittest.TestCase):
         T = [t for k in range(4) for a, b in [(k, (k + 1) % 4)] for t in ((a, b, b + 4), (a, b + 4, a + 4))]
         v, t = H.capped(V, T); self.assertEqual((len(v), len(t)), (10, 16)); self.assertEqual(len(H.capped(v, t)[1]), 16)
 
+    def test_piece_types(self):
+        """a broken-off piece's own shape is in its Chunk(...) part of the preset; a commented-out line does not count"""
+        import gen_shapelist as L
+        t = 'sub main() { Physics() { PhysicsVolumeType(BOX); }\nChunk("#01", "ChunkObject", "") { PhysicsVolumeType(FROM_MESH_HELPERS); }\nChunk("#02", "ChunkObject", "") { // PhysicsVolumeType(BOX)\n } }'
+        self.assertEqual(L.chunk_types({"a/Crate.chs": ("x.pak", t), "a/b.scr": ("x.pak", t)}), {("crate", ""): "BOX", ("crate", "01"): "FROM_MESH_HELPERS"})
+
+    def test_a_broken_piece_counts_as_its_whole(self):
+        """the shape list names the pieces of what is placed (test 11: a smashed crate left 22, none was listed)"""
+        import rank_shapes as R
+        L = R.listed()
+        self.assertIn("crate_destr_a#06", L); self.assertEqual(L["crate_a#01"]["shape"], "own")     # three helper boxes
+
+    def test_fewer_boxes_may_not_fill_a_gap(self):
+        """P9: one box over two posts fills the air between them; the same two posts in other boxes fill nothing"""
+        import fit_shapes as X, gen_shapes as H, mesh_geom as MG
+        ax = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]; S = []; old = [((x, 0.0, 0.0), ax, [0.02, 0.1, 0.02]) for x in (-0.1, 0.1)]
+        for x in (-0.1, 0.1): S += H.sample(*MG.solid_mesh(1, (0.02, 0.1, 0.02), [[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0]]))
+        self.assertGreater(X.filled([((0.0, 0.0, 0.0), ax, [0.12, 0.1, 0.02])], old, S, lambda p: False), 0.06)
+        self.assertEqual(X.filled(old, old, S, lambda p: False), 0.0)
+
+    def test_tube_round_any_axis(self):
+        """P10: staves round x: each as far from the axis as asked, running along it; "only" leaves the others out; "to" tapers them"""
+        import gen_shapes as H, math
+        B = H.tube(dict(axis="x", at=(1.0, 2.0), n=12, r=(0.4, 0.44), z=(-0.5, 0.5))); self.assertEqual(len(B), 12)
+        for c, ax, h in map(H.tidy, B):
+            self.assertAlmostEqual(math.hypot(c[1] - 1.0, c[2] - 2.0), 0.42, 6); self.assertAlmostEqual(c[0], 0.0, 6)
+            self.assertAlmostEqual(abs(ax[0][0]), 1.0, 6); self.assertAlmostEqual(h[0], 0.5, 6)
+        (c, ax, h), = H.tube(dict(axis="x", at=(0.0, 0.0), n=12, only=[3], r=(0.3, 0.32), to=(0.4, 0.42), z=(0.0, 0.5)))
+        self.assertAlmostEqual(c[1], 0.0, 6); self.assertAlmostEqual(c[2], 0.36, 6); self.assertAlmostEqual(h[2], math.hypot(0.5, 0.1) / 2, 6)
+
+    def test_what_rolls(self):
+        """a 12-sided tube rolls over its flats, a crate does not"""
+        import gen_shapes as H, math, mesh_geom as MG
+        V, T = MG.solid_mesh(2, (0.4, 0.5, 0.4), [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]], 64); S = H.sample(V, T, 0.03)
+        bump, proud = H.rolls(H.tube(dict(axis="y", at=(0.0, 0.0), n=12, r=(0.36, 0.4), z=(-0.5, 0.5))), S, "y")
+        self.assertAlmostEqual(bump, 0.4 / math.cos(math.pi / 12) - 0.4, 3); self.assertLess(proud, 0.016)
+        up = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+        self.assertGreater(min(H.rolls([((0.0, 0.0, 0.0), up, [0.4, 0.5, 0.4])], S, "y")), 0.15)
+
+    def test_corrected_weights(self):
+        """P12 (Jay 2026-12-20): each corrected mesh has its own weight, whatever its size, and the hand rule that follows from it"""
+        import gen_propphys as P, propphys_data as D
+        tokens = P.token_order()
+        def hold(f): return "push" if f["cls"] in ("fixed", "heavy") or f["kg"] > 60 else "one" if f["kg"] <= (30 if "handle" in f["flags"] else 25) else "two"
+        for m, kg, h in (("dlc_fence_old_c_half_a", 12.5, "one"), ("museum_glass_floor", 150, "push"), ("stadium_glass", 150, "push"), ("museum_glass_wall_a", 150, "push"),
+                         ("dlc_wl_hay_bale", 500, "push"), ("hay_cube_pile_a", 138, "push"), ("office_hanging_lamp", 8, "one"), ("furniture_chair_torture_a", 20, "one"),
+                         ("furniture_mk_table", 8, "one"), ("magazine_shelf_a", 30, "two")):
+            f = D.FAMILIES[P.family_of(m, tokens)[0]]
+            self.assertEqual((f["kg"], f["refVol"], hold(f)), (kg, 0.0, h), m)
+
+    def test_concrete_block(self):
+        """P13: the game's blocks are concrete, 16 and 23.5 kg at any size; so are the blocks a broken pallet leaves; the pallet itself is no block"""
+        import gen_propphys as P, propphys_data as D
+        tokens = P.token_order()
+        for m, kg in (("brick_a", 16.0), ("dlc_destro_brick", 16.0), ("dlc_pallet_brick#02", 16.0), ("brick_ho", 23.5), ("brick_hq", 23.5)):
+            f = D.FAMILIES[P.family_of(m, tokens)[0]]
+            self.assertEqual(({p["mat"] for p in f["parts"]}, P.kg_for(f, (0.54, 0.35, 0.20)), f["cls"]), ({"concrete"}, kg, "loose"), m)
+        self.assertEqual(P.family_of("dlc_pallet_brick#01", tokens)[0], "pallet")
+        self.assertEqual(P.load_table_meshes()["dlc_pallet_brick#02"], "block_cmu")
+        for m in ("dlc_pallet_brick", "pallet_bricks_a"): self.assertEqual(P.family_of(m, tokens)[0], "pallet_bricks")
+
+    def test_table_health(self):
+        """P11: a name in two spellings and a weight out of line for its kind are found; two of a kind are too few to say"""
+        import table_health as T
+        self.assertEqual(T.two_ways(["crate_a", "Crate_A.msh", "crate_b", "crate__b"]), [("crate_a", "Crate_A.msh"), ("crate_b", "crate__b")])
+        rows = [("a", "box", 1.0, 10.0), ("b", "box", 2.0, 20.0), ("c", "box", 5.0, 10.0), ("d", "bin", 1.0, 1.0), ("e", "bin", 99.0, 1.0)]
+        self.assertEqual(T.out_of_line(rows), [("c", "box", 5.0)])
+
     def test_hole_finder(self):
         import gen_shapelist as L
         n = 21; ring = [int(6 <= ((x - 10) ** 2 + (y - 10) ** 2) ** 0.5 <= 9) for y in range(n) for x in range(n)]
         self.assertAlmostEqual(L.disc(ring, n, n), 5.6, delta=0.8)
         self.assertEqual(L.disc([int(x < 10) for y in range(n) for x in range(n)], n, n), 0.0)      # open to one side is no hole
+
+class Coverage(unittest.TestCase):
+    """PR1: gen_coverage.py reads each kind of event once per line, from lines as the test 15 log writes them"""
+    def test_kinds(self):
+        import collections, gen_coverage as C
+        lines = [
+            "[09:01:00.000] [PROPINDEX] + PhysicsObject 000002B89791BCE0 'box_rtv_b.msh' - frozen, 4.1 kg REAL, box 0.83 x 0.21 x 0.59 m",
+            "[09:01:00.000] [HEAVY] HAND ON PROP RIGHT hand - PhysicsObject 000002B89B45D6F0 'shoping_cart_b.msh', 27 kg, 0.17 m from the palm: x",
+            "[09:01:00.000] [PROP-HOLD] RIGHT hand holds crate_full_b.msh 000002B546BC8060 (86.1 kg) by joint #11, 0.66 m from its body's centre",
+            "[09:01:00.000] [GRAB] player 0.2 m/s | RIGHT: toolbox_a.msh, 0.25 m from the body, 0 contacts, 0 with the player | LEFT: nothing",
+            "[09:01:00.000] [GRAB] *** the player's speed JUMPED 0.0 -> 4.9 m/s (2.4 3.8 -1.9) in 64 ms *** | RIGHT: just let go of tire_a.msh, 1 m",
+            "[09:01:00.000] [PROPS] SWAP LEFT hand - static 'concrete_tube.msh' skin 'Default' (simple object #448, the game's list) 0.04 m from the palm: NOW A PHYSICS OBJECT - squeeze",
+            "[09:01:00.000] [PROPS] SWAP RIGHT hand - static 'brick_a.msh' skin 'Default' (simple object #3825, the game's list) 0.02 m from the palm: *** not swapped: the game refused",
+            "[09:01:00.000] [KICK] KickMedium, RIGHT foot at 1.7 m/s (counts as 6.0, 10 kg) -> prop 'furniture_chair_aluminium_a.msh' 000002B875181060 (3.5 kg): leaves",
+            "[09:01:00.000] [PILE] KEPT 'barrel_a.msh' 000002B89B75FB30: woke with nothing of the player's on it, 280 mm in 'barrel_b.msh' - put back",
+            "[09:01:00.000] [OPEN] 'fuel_can.msh' 000002B86187A9F0 fits now: its solid .?AUdxBox@ode@@ replaced by 14 boxes",
+            "[09:01:00.000] [IMPACT] XP: 'body_remains_d.msh' 1.0 kg fell 0.0 m from the hand -> an ordinary throw",
+        ]
+        got = collections.defaultdict(collections.Counter)
+        C.count_text("\n".join(lines), got)
+        self.assertEqual(got["box_rtv_b"]["met"], 1)
+        self.assertEqual(got["shoping_cart_b"]["touched"], 1)
+        self.assertEqual((got["crate_full_b"]["held"], got["toolbox_a"]["held"], got["tire_a"]["held"]), (1, 1, 0))
+        self.assertEqual((got["concrete_tube"]["swapped"], got["brick_a"]["refused"], got["brick_a"]["swapped"]), (1, 1, 0))
+        self.assertEqual(got["furniture_chair_aluminium_a"]["kicked"], 1)
+        self.assertEqual((got["barrel_a"]["woke"], got["barrel_b"]["woke"]), (1, 0))
+        self.assertEqual((got["fuel_can"]["shaped"], got["fuel_can"]["met"]), (1, 1))
+        self.assertEqual(got["body_remains_d"]["thrown"], 1)
+
+    def test_items(self):
+        import gen_coverage as C
+        it = C.items_by_mesh(["ot_pillar_office#02", "dlc_pallet_brick#05", "sunblind_b"])
+        self.assertIn("P5", it["sunblind_b"])
+        self.assertIn("P6", it["files_g"])                   # batch 6's comment names batch 5 too
+        self.assertEqual(it["brick_a"], ["P13", "P14"])
+        self.assertIn("P13", it["dlc_pallet_brick#05"])
+        self.assertIn("P9", it["ot_pillar_office#02"])
+
+class Cost(unittest.TestCase):
+    """PR2: gen_cost.py's crowd count and the fit header it reads"""
+    def test_crowd(self):
+        import gen_cost as K
+        pts = [(0, 0, 0), (1, 0, 0), (0, 0, 4.9), (20, 0, 0), (21, 0, 0), (22, 0, 0), (100, 0, 0)]
+        n, at, piles = K.crowd(pts)
+        self.assertEqual((n, piles), (3, 2))
+        self.assertEqual(K.crowd([]), (0, None, 0))
+
+    def test_tyre_ring(self):
+        import gen_cost as K
+        f = K.fitted()
+        self.assertEqual(f["tire_a"][0], 10)                 # PR2: 12 -> 10, the costliest pile
+        self.assertLessEqual(f["tire_a"][1], 17)
+        self.assertEqual(f["tire_b"][0], 36)                 # three rings: 10 each loses the holes, stays
 
 if __name__ == "__main__": unittest.main()

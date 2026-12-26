@@ -30,6 +30,7 @@
 #include "camogesture.h"    // CamoGesturePadPoll - the camouflage wipe, beside body grab's hand publish
 #include "looting_logic.h"
 #include "loot_grip_arbitration.h"
+#include "gravglove.h"      // GravGloveLootDue / GravGloveLootNearby - the loot pull's candidates
 #include "lidhand.h"        // LidHandOnNearby - hand-open lids publish / null pick inside NearbyHook (trace 20261118_1711)
 #include "fusehand.h"       // FuseHandOnNearby - the fuse panels' hand-over / null pick beside it (trace 20261204_1118)
 #include "switchhand.h"     // SwitchHandOnNearby - the lever / safe-zone switch hand-over / null pick beside it (trace 20261209_1435)
@@ -496,7 +497,8 @@ long      g_lines = 0;
 bool      g_saidArmed = false;
 LevelFn   g_getLevel = nullptr;
 // Per thread: the HUD has two callers of GetNearbyTriggers (+5B9BA0, +50B410) on the engine's job workers - never one shared buffer.
-thread_local void* t_buf[4][kCap];
+// [4] = the gravity gloves' gather (trace 20261221_1420).
+thread_local void* t_buf[5][kCap];
 
 template <typename F> bool Call(F f) { __try { f(); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
 bool Gather(GatherFn fn, void* level, Ctx* ctx, GameVec* v, unsigned a4, const float* dir)
@@ -952,6 +954,50 @@ void GazeTotals()
                  InterlockedExchange(&g_gzKept, 0), InterlockedExchange(&g_gzNone, 0), InterlockedExchange(&g_gzGated, 0),
                  InterlockedExchange(&g_gzNoView, 0), InterlockedExchange(&g_gzFault, 0));
 }
+
+// THE GRAVITY GLOVES' GATHER (trace 20261221_1420; spec 2026-12-21-gravity-gloves-design §7 item 8): the game's own gather once more -
+// slot 4, r1 1.8 / r2 2.6, flags 1 = the ray WITHOUT the look cone (the palm, not the head, chooses) - into its own buffer t_buf[4].
+// GazeRepick's preamble (the rendered gaze, the level, the game's own pick gates, b9896); dir = the gaze, as LOOTWHY passes it. The cone
+// angles are set to their widest (pi/2) in case the gather reads them without the cone bit. False = no list this call (flat / no level /
+// a gate of the game's own pick set / a fault). COST: one gather (the game's box tests + its rays).
+bool GloveGather(void* player, GameVec* out, const char** why)
+{
+    out->data = t_buf[4];
+    out->count = 0;
+    out->cap = kCap;
+    *why = "";
+    const uintptr_t pl = reinterpret_cast<uintptr_t>(player);
+    float m[12] = {};
+    unsigned age = 0;
+    if (!CamHookGetRenderedViewMatrix(m, &age)) { *why = "no rendered view (flat, or the camera is stale)"; return false; }
+    float gaze[3] = { -m[2], -m[6], -m[10] };
+    const float gl = std::sqrt(gaze[0] * gaze[0] + gaze[1] * gaze[1] + gaze[2] * gaze[2]);
+    if (!(gl > 1e-4f)) { *why = "no rendered view direction"; return false; }
+    for (float& c : gaze) { c /= gl; }
+    if (!g_getLevel) {
+        const HMODULE en = GetModuleHandleA("engine_x64_rwdi.dll");
+        g_getLevel = en ? reinterpret_cast<LevelFn>(GetProcAddress(en, "?GetLevel@IGSObject@@QEBAPEAVILevel@@XZ")) : nullptr;
+    }
+    void* level = nullptr;
+    if (!g_getLevel || !Call([&] { level = g_getLevel(reinterpret_cast<void*>(pl + 40)); }) || !level) {
+        *why = "the level was not read";
+        return false;
+    }
+    if (!GatesClear(pl, level, why)) { return false; }   // *why = the game's gate that is set
+    unsigned char b9896 = 0;
+    ReadU8(pl + 9896, &b9896);
+    Ctx ctx{};
+    ctx.player = player; ctx.slot = 4; ctx.r1 = 1.8f; ctx.r2 = 2.6f; ctx.flags = 1;
+    ctx.angFar = 1.5707964f; ctx.angNear = 1.5707964f; ctx.dFar = 1.8f; ctx.dNear = 0.5f;
+    if (!Gather(reinterpret_cast<GatherFn>(g_gd + g_rGather), level, &ctx, out, b9896 ? 1u : 0u, gaze) || out->data != t_buf[4]) {
+        // a list grown past kCap is the game's CRT block - left to it, never read (GazeRepick's rule)
+        *why = out->data != t_buf[4] ? "the gather grew its list past its buffer (left to the game)" : "the gather faulted";
+        out->data = t_buf[4];
+        out->count = 0;
+        return false;
+    }
+    return true;
+}
 }  // namespace why
 
 // ---- remembered bodies (trace 20261122_1850). SEH frames hold no C++ objects. ----
@@ -1119,6 +1165,14 @@ void __fastcall NearbyHook(void* player, void* out)
                 t_hudLid = promptLid;   // an unlocked lid / purse: HudTrigger's getter call right after this is handed it
             }
         }
+    }
+    // THE GRAVITY GLOVES' LOOT PULL (Jay 2026-12-23; upstream 1.2.5's gather): the game's own gather (slot 4, no look cone) at most every
+    // 0.1 s across both HUD callers, after the lid publish. gravity_glove_loot / gravity_gloves / lid_by_hand off -> one bool test.
+    if (GravGloveLootDue()) {
+        GameVec gg{};
+        const char* ggWhy = "";
+        const bool ggOk = why::GloveGather(player, &gg, &ggWhy);
+        GravGloveLootNearby(player, ggOk ? gg.data : nullptr, ggOk ? gg.count : 0u, ggOk ? nullptr : ggWhy);
     }
     BodyGrabPublishPlayer(player);   // severed limbs: bodygrab's level query takes the ILevel from the player
     {

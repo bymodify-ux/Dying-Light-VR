@@ -59,6 +59,8 @@
 #include "rtticam.h"        // RttiClassNameOf ([AFWNPC])
 
 #include "bodygrab_logic.h"
+#include "ctlobj_logic.h"   // O1
+#include "costw.h"
 #include "looting.h"        // LootByHand - body grab rides loot by hand's gather and machine
 #include "physattach.h"     // PhysAttachHandPoint - test 36: the hand pin on the skin (the physics plugin; stub = false)
 
@@ -2030,6 +2032,7 @@ bool LevelOf(void* player, void** level)
     __try { *level = g_getLevel(static_cast<char*>(player) + kGsoOff); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool PlausibleObj(uintptr_t p) { return p >= 0x10000 && p < 0x00007FFFFFFFFFF0ull && (p & 7) == 0; }
 bool QueryRadius(void* level, const float c[3], float r)
 {
     __try { return g_findRadius(level, &g_relVec, c, r, nullptr, false, nullptr); }
@@ -2122,7 +2125,7 @@ void* RelictQuery(int h, const float hand[3], float* distOut)
     int nRel = 0;
     for (int i = 0; i < n; ++i) {
         uintptr_t e = 0;
-        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !e) { continue; }
+        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }   // test 7 19:54:54: the list held 0x13F / 0x140 - no object
         void* obj = reinterpret_cast<void*>(e - kCtlObjOff);   // the entry is the object's IControlObject (+24 in an AIRelict)
         if (!IsRelictObj(obj)) { continue; }
         ++nRel;
@@ -2218,7 +2221,7 @@ void NpcTick()
     int nAi = 0, read = 0, none = 0, most = 0;
     for (int i = 0; i < n; ++i) {
         uintptr_t e = 0, vt = 0, s37 = 0;
-        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !e) { continue; }
+        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }   // test 7 19:54:54: the list held 0x13F / 0x140 - no object
         const uintptr_t a = e - kCtlObjOff;
         if (!ReadPtr(a, &vt) || !ReadPtr(vt + 8 * kIsDeadSlot, &s37) || s37 != g_gd + g_rIsDead) { continue; }
         ++nAi;
@@ -2295,7 +2298,7 @@ void AnimLodNpcTick()
     const int lim = hits < kAnimLodHits ? hits : kAnimLodHits;
     for (int i = 0; i < lim; ++i) {
         uintptr_t e = 0, vt = 0, s37 = 0, m = 0;
-        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !e) { continue; }
+        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }   // test 7 19:54:54: the list held 0x13F / 0x140 - no object
         const uintptr_t a = e - kCtlObjOff;
         if (!ReadPtr(a, &vt) || !ReadPtr(vt + 8 * kIsDeadSlot, &s37) || s37 != g_gd + g_rIsDead) { continue; }
         ++nAi;
@@ -2647,6 +2650,50 @@ int BodyGrabStabPick(void* b, const float p[3], int* elem, float* boneD, float* 
     if (hitD) { *hitD = hit; }
     return 1;
 }
+// O1: the level query also gives lights, areas, sound emitters, the terrain: their control object is not at +24, "entry - 24" is foreign memory. They
+// are left out here, for every caller. Nobody loses one: the classes the callers look for (DroppedItem, the eight thrown charges, the AIs, Spikes, doors,
+// every IModelObject but the terrain) all keep it at +24 (gamedll's RTTI, 2026-12-20), and the base handed out for the others was never theirs.
+namespace {
+ctlobj::Memo g_layMemo;      // game thread, as the query
+ctlobj::Drops g_layDrops, g_layAi;   // O2: the enemy search apart
+ctlobj::Is EntryLayout(uintptr_t entry, uint32_t* offset)
+{
+    static const auto hiOf = [](uintptr_t base) {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        return base + reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<uintptr_t>(dos->e_lfanew))->OptionalHeader.SizeOfImage;
+    };
+    static const uintptr_t lo[2] = { g_gd, g_en }, hi[2] = { hiOf(g_gd), hiOf(g_en) };   // after Resolve: both set
+    const auto imageOf = [](uintptr_t a, size_t n) { return a >= lo[0] && a + n <= hi[0] ? 0 : a >= lo[1] && a + n <= hi[1] ? 1 : -1; };
+    uintptr_t vt = 0, loc = 0;
+    if (!ReadPtr(entry, &vt) || imageOf(vt, 8) < 0) { return ctlobj::Is::NoObject; }
+    ctlobj::Is is = ctlobj::Is::Unknown;
+    if (g_layMemo.Find(vt, &is, offset)) { return is; }
+    ctlobj::Locator l{};
+    const int m = ReadPtr(vt - 8, &loc) ? imageOf(loc, sizeof(l)) : -1;
+    if (m >= 0) { std::memcpy(&l, reinterpret_cast<const void*>(loc), sizeof(l)); }   // inside the image: mapped
+    is = ctlobj::Judge(true, m >= 0, l, m >= 0 ? static_cast<uint32_t>(loc - lo[m]) : 0);
+    *offset = l.offset;
+    g_layMemo.Put(vt, is, l.offset);
+    return is;
+}
+void LayoutLine()
+{
+    static ULONGLONG s_at = 0;
+    static int s_lines = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (s_at && now - s_at < 60000) { return; }
+    const ctlobj::Drops &d = g_layDrops, &a = g_layAi;
+    if (s_at && (d.Sum() || a.Sum() || a.missed) && s_lines < 30) {
+        ++s_lines;
+        LOG("bodygrab: [OBJLIST] %u lists in %.0f s: %u of %u entries left out, no objects with their control object at +24 - %u at +0 (areas, sounds, effects), %u at +16 "
+            "(lights), %u at +32 (terrain), %u further in (markers), %u no object at all | ENEMY SEARCH: %u searches, %u of %u entries left out unread (%u / %u / %u / %u / %u); "
+            "%u lists were too short, %u bodies did not fit (%d of 30 lines)", d.lists, (now - s_at) / 1000.0, d.Sum(), d.entries, d.at0, d.at16, d.at32,
+            d.far_, d.none, a.lists, a.Sum(), a.entries, a.at0, a.at16, a.at32, a.far_, a.none, a.full, a.missed, s_lines);
+    }
+    s_at = now;
+    g_layDrops = g_layAi = ctlobj::Drops{};
+}
+}  // namespace
 // test 35 (PHYSICS b1.1 report): 3 caught faults at level start came from this loop reading a level-query hit that was not an object yet.
 // Only a plausible heap pointer is read, and only a vftable inside the game DLL is followed to its IsDead slot.
 uintptr_t GdImageHi()
@@ -2659,26 +2706,36 @@ uintptr_t GdImageHi()
     }
     return s_hi;
 }
-bool PlausibleObj(uintptr_t p) { return p >= 0x10000 && p < 0x00007FFFFFFFFFF0ull && (p & 7) == 0; }
 int BodyGrabAisNear(const float c[3], float r, void** out, int max)
 {
+    COSTW("AiList");   // PO4 (round 17): how often the level is asked for AIs, as ObjectList for objects
     if (!BodyGrab || !c || !out || max <= 0 || !g_findRadius || !g_getLevel || !g_player || !Resolve()) { return 0; }
     void* level = nullptr;
     if (!LevelOf(g_player, &level) || !level || !QueryRadius(level, c, r)) { return 0; }
     const int hits = static_cast<int>(g_relVec.count);
     int n = 0;
-    for (int i = 0; i < hits && i < 64 && n < max; ++i) {
+    unsigned missed = 0;
+    for (int i = 0; i < hits && i < 512 && (n < max || max > 2); ++i) {   // 1 or 2 asked for: only "is there one"; 64 -> 512: in a full street the first 64 were walls and lights, and an enemy was missed
         uintptr_t e = 0, vt = 0, s37 = 0;
         if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }
+        uint32_t offset = 0;
+        const ctlobj::Is is = EntryLayout(e, &offset);   // O2: first what it is, then "entry - 24" (every AI class keeps its control object at +24)
+        ++g_layAi.entries;
+        if (!ctlobj::Keep(is)) { g_layAi.Note(is, offset); continue; }
         const uintptr_t a = e - kCtlObjOff;
         if (!PlausibleObj(a) || !ReadPtr(a, &vt) || vt < g_gd || vt >= GdImageHi() || !ReadPtr(vt + 8 * kIsDeadSlot, &s37) ||
             s37 != g_gd + g_rIsDead) { continue; }
+        if (n >= max) { ++missed; continue; }
         out[n++] = reinterpret_cast<void*>(a);
     }
+    ++g_layAi.lists;
+    if (missed) { ++g_layAi.full; g_layAi.missed += missed; }
+    LayoutLine();
     return n;
 }
 int BodyGrabObjectsNear(const float c[3], float r, uintptr_t* out, int max)
 {
+    COSTW("ObjectList");
     if (!BodyGrab || !c || !out || max <= 0 || !g_findRadius || !g_getLevel || !g_player || !Resolve()) { return 0; }
     void* level = nullptr;
     if (!LevelOf(g_player, &level) || !level || !QueryRadius(level, c, r)) { return 0; }
@@ -2686,9 +2743,15 @@ int BodyGrabObjectsNear(const float c[3], float r, uintptr_t* out, int max)
     int n = 0;
     for (int i = 0; i < hits && i < 512 && n < max; ++i) {   // test 28: 128 -> 512 (a street holds hundreds of geometry pieces)
         uintptr_t e = 0;
-        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !e) { continue; }
+        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }   // test 7 19:54:54: the list held 0x13F / 0x140 - no object
+        uint32_t offset = 0;
+        const ctlobj::Is is = EntryLayout(e, &offset);
+        ++g_layDrops.entries;
+        if (!ctlobj::Keep(is)) { g_layDrops.Note(is, offset); continue; }
         out[n++] = e - kCtlObjOff;
     }
+    ++g_layDrops.lists;
+    LayoutLine();
     return n;
 }
 // The HIGGS layer (physworld.cpp, test vest-25): the movable physics body of `obj` - a corpse's / a fallen enemy's ragdoll, a severed

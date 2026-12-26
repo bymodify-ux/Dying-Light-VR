@@ -367,6 +367,8 @@ bool MeleePoseHookInstall();
 bool SwingGripRead(float pos[3], float cWorld[9], long long* qpcOut);
 // The same for EITHER side (0 = RIGHT, 1 = LEFT) - buggywheel.cpp's grab tests. false = NO POSE.
 bool RigGripWorldRead(int side, float pos[3], float cWorld[9], long long* qpcOut);
+// hand (0 = RIGHT, 1 = LEFT) holds the game's fists (InventoryItem type 10). swing.cpp: with the fists out it watches both hands.
+bool RigHeldFists(int hand);
 // The wrist HUD's arm anchor (trace docs/traces/20261113_1145_wrist_arm_anchor.md): side 0 right / 1 left - the arm solve's final
 // elbow, forearm world rotation (row-major, basis in the COLUMNS), achieved wrist and drawn hand basis, game world. False = none.
 bool RigArmAnchorRead(int side, float elbow[3], float fore[9], float wrist[3], float hand[9], long long* qpcOut);
@@ -537,6 +539,7 @@ inline constexpr bool DiagCamYaw = false;
 extern bool  DiagCamYaw;     // [CAMYAW] - design D's D2 detour (camyaw::Hook)
 #endif
 extern bool  HeadYawLookEnableFix;   // head_yaw_look_enable_fix - INV-329, camyaw::lookenable::Hook (LIVE)
+extern float HitJoltScale;           // hit_jolt_scale - the view's jolt from an enemy's hit: 0.25 = a quarter, 1 = the game's
 extern bool  CameraShakeYawOff;      // comfort_camera_shake_yaw_off - shakeyaw::Hook zeroes +347DB0's angles (LIVE, test)
 extern int   LookPitchAnchor; // look_pitch_anchor 0/1/2 - INV-272's fix, rides camyaw::Hook
 extern bool  HeadlampFollowsGaze;   // headlamp_follows_gaze - test 33 J1: the look-pitch drift guard (the beam follows the gaze)

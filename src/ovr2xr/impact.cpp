@@ -22,7 +22,9 @@
 #include "lidhand.h"     // LidObjWorld
 #include "propindex_logic.h"
 #include "impact.h"
+#include "costp.h"   // PERF-P
 #include "impact_logic.h"
+#include "xpwatch.h"     // XP2: XpNoteEnvHit
 #include "physcontact_logic.h"   // P2: props against actors / the player's body
 
 #include <windows.h>
@@ -30,6 +32,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "physbody.h"   // PhysObjectsNear
 #include "bodygrab.h"    // BodyGrabObjectsNear / BodyNear / BodyVel / RagdollHitboxes / AisNear / AiDead / StabPick / HeldObject
 #include "boneblend.h"   // RigGripWorldRead
 #include "fistswap.h"    // FistSwapLiveObject
@@ -40,6 +43,13 @@
 #include "playerbody.h"  // SolidsOf - H2
 #include "pushgrab.h"    // PushGrabImpactHit / PushGrabStagger / PushGrabKnockDown
 #include "stabstick.h"   // StabStickHolds
+#include "propstab.h"    // PropStabLodgedIn
+#include "xray.h"        // PX1: XrayStrike
+#include "xray_logic.h"
+#include "propknock_logic.h"   // PX2: when has a prop knocked against something
+#include "propsound.h"         // PropSoundAt / PropNoiseAt
+#include "propsound_logic.h"
+#include "propsound_pick.h"    // PROPS PS1: which sound, how far it is heard
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -60,6 +70,17 @@ constexpr float kAiMassCapKg = 90.0f;
 constexpr uintptr_t kWorld = 1;
 constexpr float kGroundSlamMps = 5.0f;   // Round B: onto the ground only this hard counts (a fall is not a slam)   // the pair cooldown's "target" for a slam into the world
 
+// PX2: what the sound of a tracked prop needs, from the velocities ImpactTick reads anyway
+struct Knocking {
+    knock::State st;
+    knock::Loud  loud;
+    V3    was, before, pos;        // its velocity and middle at the last update; its middle now
+    V3    inHand[2];               // its middle in each hand's frame at the last update
+    bool  inOk[2] = {};
+    bool  step = false, held = false, mine = false;
+    float flesh = 0.0f;            // this update it met an enemy at this speed ...
+    V3    fleshAt;                 // ... there
+};
 struct Track {
     void* obj = nullptr;
     int   id = -1;
@@ -72,6 +93,7 @@ struct Track {
     int   nPts = 0;
     V3    ptVel[9];        // ... as they were last update
     bool  prevOk = false;
+    Knocking kn;
 };
 
 Track g_t[kMaxTracks];
@@ -79,12 +101,44 @@ int g_n = 0;
 ULONGLONG g_lastScan = 0;
 double g_lastTick = 0.0;
 impact::Touches g_touch;
+impact::Touches g_others;    // PX1: props an explosion or a zombie moved since the player last touched them
 impact::Touches g_knocked;   // enemies this knocked down (not knocked again while down)
 impact::PairCooldown g_cool;
 unsigned g_lines = 0, g_slamMiss = 0;
 unsigned long g_hits = 0, g_slams = 0;
 bool g_said = false;
 
+// XP2: the player's own props on their way: where each left the hand. Also what keeps a prop tracked that fell out of the 12 m (a tall roof).
+struct Fly { void* obj = nullptr; int id = -1; double at = -1e9; impact::FallRef ref; };
+Fly g_fly[16];
+Fly* FlyOf(const void* obj, int id)
+{
+    for (Fly& f : g_fly) { if (f.obj == obj && f.id == id) { return &f; } }
+    return nullptr;
+}
+void FlyStep(const void* obj, int id, float y, float vy, bool held, float dt, double now)
+{
+    Fly* f = FlyOf(obj, id);
+    if (!f) {
+        f = &g_fly[0];
+        for (Fly& x : g_fly) { if (x.at < f->at) { f = &x; } }
+        *f = Fly{};
+        f->obj = const_cast<void*>(obj);
+        f->id = id;
+    } else if (now - f->at > 1.0) { f->ref = impact::FallRef{}; }   // not the player's for a while: a new touch starts anew
+    f->at = now;
+    f->ref.Step(y, vy, held, dt);
+}
+
+// Between two updates GetTickCount64 says 0, 15.6 or 31 ms (it moves in 15.6 ms steps): at 60 Hz every 15th update counted double, at 90 Hz a third of
+// them were thrown away as "no time went by" - a slam or a knock in one of those was never seen, and the body's own speed read twice too fast or not at all.
+double Clock()
+{
+    static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return 1.0 / static_cast<double>(q.QuadPart); }();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<double>(c.QuadPart) * f;
+}
 double NowS() { return static_cast<double>(GetTickCount64()) / 1000.0; }
 V3 ToV(const float a[3]) { return { a[0], a[1], a[2] }; }
 
@@ -136,17 +190,31 @@ bool AiRagdoll(void* ai, int* body, float* mass)
 // The tracked set, refreshed: handled enemies first, then by distance. A body tracked before keeps its last sample.
 void Scan(uintptr_t player, const float centre[3], double now)
 {
+    COSTP("impact scan");
     // enemies from the level query (the index holds props only); props from THE PROP INDEX (running ones - a frozen object is no
     // projectile), so no per-scan physics reads of level geometry here
     uintptr_t objs[kMaxScan];
-    int n = BodyGrabObjectsNear(centre, kRadiusM, objs, kMaxScan);
+    int n = PhysObjectsNear(centre, kRadiusM, objs, kMaxScan);
     {
         int w = 0;
-        for (int i = 0; i < n; ++i) { if (objs[i] && BodyGrabIsAi(reinterpret_cast<void*>(objs[i]))) { objs[w++] = objs[i]; } }
+        // test 7 (dlvr_crash.log 19:54:54): the level query's list held entries 0x13F / 0x140 - no object; minus the control-object offset they
+        // became 0x127 / 0x128 and were handed to BodyGrabIsAi. No object lives below 64 KB.
+        for (int i = 0; i < n; ++i) { if (objs[i] >= 0x10000 && BodyGrabIsAi(reinterpret_cast<void*>(objs[i]))) { objs[w++] = objs[i]; } }
         n = w;
         static PropHit hits[64];
         const int np = PropIndexNear(centre, kRadiusM, propidx::kRunning, hits, 64);
         for (int i = 0; i < np && n < kMaxScan; ++i) { objs[n++] = reinterpret_cast<uintptr_t>(hits[i].obj); }
+        // XP2: a prop the player let go of stays tracked past the 12 m, as long as the index has it (26 m): its hit far below is still the player's
+        for (const Fly& f : g_fly) {
+            if (!f.obj || now - f.at > 5.0 || n >= kMaxScan) { continue; }
+            bool in = false;
+            for (int i = 0; i < n && !in; ++i) { in = objs[i] == reinterpret_cast<uintptr_t>(f.obj); }
+            PropHit ph;
+            if (in || !PropIndexGet(f.obj, &ph) || ph.id != f.id) { continue; }
+            objs[n++] = reinterpret_cast<uintptr_t>(f.obj);
+            static unsigned s_far = 0;
+            if (s_far++ < 10) { LOG("[IMPACT] FAR: '%s' is past 12 m and still followed (the player let go of it)", ph.mesh); }
+        }
     }
     struct Cand { Track t; float key; };
     static Cand c[kMaxScan];
@@ -193,6 +261,7 @@ void Scan(uintptr_t player, const float centre[3], double now)
                 next[nn].prevVel = g_t[k].prevVel;
                 next[nn].prevOk = g_t[k].prevOk;
                 next[nn].nPts = g_t[k].nPts;
+                next[nn].kn = g_t[k].kn;
                 for (int q = 0; q < 9; ++q) { next[nn].ptVel[q] = g_t[k].ptVel[q]; }
                 break;
             }
@@ -203,13 +272,15 @@ void Scan(uintptr_t player, const float centre[3], double now)
 }
 
 void Deliver(uintptr_t player, void* target, const impact::Hit& h, const impact::Result& r, const float origin[3], const char* what,
-             const void* obj, bool held)
+             const void* obj, bool held, const float* xrayAt = nullptr, const float* xrayVel = nullptr)
 {
     const char* whyHit = "no damage";
     const char* whyKnock = "none";
     bool hitOk = false, knockOk = false;
     void* const pl = reinterpret_cast<void*>(player);
     if (r.damage > 0.0f) { hitOk = PushGrabImpactHit(target, pl, r.damage, origin, &whyHit); }
+    // PX1: after the damage, so the killing hit shows it too; before the knock-down, while it still stands as it was hit
+    const char* const xr = xrayAt && hitOk ? ImpactXray(pl, target, const_cast<void*>(obj), xrayAt, xrayVel, h.speed) : "-";
     if (r.knock == impact::Knock::KnockDown && !held) {
         knockOk = PushGrabKnockDown(target, pl, &whyKnock);
         if (knockOk) { g_knocked.Note(reinterpret_cast<uintptr_t>(target), NowS()); }
@@ -224,10 +295,10 @@ void Deliver(uintptr_t player, void* target, const impact::Hit& h, const impact:
     if (g_lines < 150) {
         ++g_lines;
         // [PROBE: IMPACT] gate=impact_damage  site=FLAT  log-only=no
-        LOG("[IMPACT] %s - %p (%.1f kg at %.1f m/s, %s) -> enemy %p %s | %.0f J, %.0f kg m/s -> damage %.1f (%s), %s (%s) | #%lu hits #%lu slams",
+        LOG("[IMPACT] %s - %p (%.1f kg at %.1f m/s, %s) -> enemy %p %s | %.0f J, %.0f kg m/s -> damage %.1f (%s), %s (%s) | x-ray: %s | #%lu hits #%lu slams",
             what, obj, h.mass, h.speed, h.player ? "the player's" : "on its own", target, impact::PartName(h.part), r.energyJ, r.momentum,
             r.damage, hitOk ? "sent" : whyHit, impact::KnockName(r.knock), r.knock == impact::Knock::None ? "-" : knockOk ? "sent" : whyKnock,
-            g_hits, g_slams);
+            xr, g_hits, g_slams);
     }
 }
 
@@ -320,8 +391,8 @@ void CheckHit(uintptr_t player, Track& t, V3 pos, V3 vel, float dt, double now, 
     for (int i = 0; i < nst; ++i) { if (impact::Len(st[i].v) > fastest) { fastest = impact::Len(st[i].v); fv = st[i].v; } }
     if (fastest < impact::MinSpeed(cfg, t.mass, player_, !t.ai && impact::FromAbove(cfg, fv))) { return; }
     const float c[3] = { pos.x, pos.y, pos.z };
-    void* ais[8];
-    const int na = BodyGrabAisNear(c, 2.0f + impact::Len(impact::Sub(pos, t.prevPos)), ais, 8);
+    void* ais[24];   // was 8: dead bodies count too, a prop into a crowd over corpses could miss the living
+    const int na = BodyGrabAisNear(c, 2.0f + impact::Len(impact::Sub(pos, t.prevPos)), ais, 24);
     for (int i = 0; i < na; ++i) {
         void* ai = ais[i];
         if (!ai || ai == t.obj || reinterpret_cast<uintptr_t>(ai) == player || BodyGrabAiDead(ai) != 0) { continue; }
@@ -378,6 +449,7 @@ void CheckHit(uintptr_t player, Track& t, V3 pos, V3 vel, float dt, double now, 
             if (BodyGrabStabPick(ai, cp, &elem, &boneD, &hitD, bone, sizeof(bone)) == 1) { h.part = impact::PartOfBone(bone); }
         }
         impact::Result r = impact::Evaluate(cfg, h);
+        if (closing > t.kn.flesh) { t.kn.flesh = closing; t.kn.fleshAt = contact; }   // PX2: it sounds, harm or not
         g_cool.Mark(reinterpret_cast<uintptr_t>(t.obj), reinterpret_cast<uintptr_t>(ai), now + cfg.pairCooldownS);
         if (!r.counts) {
             // P3's proof both ways: a prop of 2+ kg that reached an enemy and did NOT count says why
@@ -434,7 +506,28 @@ void CheckHit(uintptr_t player, Track& t, V3 pos, V3 vel, float dt, double now, 
         std::snprintf(what, sizeof(what), "HIT by a %s (%s, %s)", t.ai ? (t.live ? "thrown enemy" : "corpse") : t.limb ? (HeldByPlayer(t.obj) ? "severed limb in the hand" : "thrown severed limb") : above ? "prop dropped from above" : "prop",
                       bone[0] ? bone : "?",
                       b == -2 ? "fallen" : b == -1 ? "standing, untracked" : "standing");
-        Deliver(player, ai, h, r, origin, what, t.obj, HeldByPlayer(ai));
+        // XP2: a drop, or a concrete block: if the enemy dies of this, it counts as an environment kill. Noted before the hit - the death happens inside it.
+        if (player_ && !t.ai && !t.limb && r.damage > 0.0f && !HeldByPlayer(t.obj)) {
+            const Fly* f = FlyOf(t.obj, t.id);
+            const float fall = f ? f->ref.Fall(contact.y) : 0.0f;
+            PropContactInfo pc;
+            const bool concrete = PropIndexContact(t.obj, cp, nullptr, &pc) && pc.material && std::strstr(pc.material, "concrete") != nullptr;
+            const impact::Env e = impact::EnvKill(fall, t.mass, concrete);
+            if (e != impact::Env::None) { XpNoteEnvHit(ai, impact::EnvName(e)); }
+            static unsigned s_env = 0;
+            if (s_env++ < 80) {
+                PropHit f2;
+                LOG("[IMPACT] XP: '%s' %.1f kg%s fell %.1f m from the hand -> %s", PropIndexGet(t.obj, &f2) ? f2.mesh : "?", t.mass,
+                    concrete ? " concrete" : "", fall, impact::EnvName(e));
+            }
+        }
+        // the place on its skin: from the bone's line toward what hit it (a barrel's own middle is half a metre from any bone)
+        const V3 toProp = impact::Sub(contact, centre);
+        const float tl = impact::Len(toProp);
+        const V3 skin = impact::Add(centre, impact::Mul(toProp, tl > 1e-3f ? std::fmin(sh[bestK].r, tl) / tl : 0.0f));
+        const float xa[3] = { skin.x, skin.y, skin.z }, xv[3] = { vPre.x, vPre.y, vPre.z };
+        const bool prop = !t.ai && !t.limb;
+        Deliver(player, ai, h, r, origin, what, t.obj, HeldByPlayer(ai), prop ? xa : nullptr, prop ? xv : nullptr);
     }
 }
 
@@ -820,11 +913,158 @@ void ProbeBody(const Track& t, V3 pos, V3 vel, V3 foot, V3 footVel, float dt, bo
     if (ms - bp->at > 1500) { EndPush(*bp); }
 }
 
+// ==== PX2: props SOUND when they hit, and the enemies hear what the player sets flying ====
+unsigned g_knN[3] = {}, g_knSounds = 0, g_knSilent = 0, g_knRefused = 0, g_knNoises = 0, g_knLines = 0;   // against the world / an enemy / in the hand
+constexpr float kOthersMps = 2.0f;   // what is not the player's sounds from here on: a level that settles is no clatter
+
+unsigned KnockRoll()
+{
+    static unsigned s = static_cast<unsigned>(GetTickCount64()) | 1u;
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return s;
+}
+// How its place in the hand moves: where the hand that holds it has taken that place since the last update. False = no hand of the last update.
+bool HandWants(Track& t, const bool ok[2], const float gp[2][3], const float gr[2][9], float dt, V3* want)
+{
+    Knocking& k = t.kn;
+    int best = -1;
+    float bestD = 1e9f;
+    V3 local[2];
+    for (int h = 0; h < 2; ++h) {
+        const bool has = ok[h] && (PhysWorldHolding(h) || HeavyPropHandActive(h) || PropStabLodgedIn(h, t.obj));
+        if (!has) { k.inOk[h] = false; continue; }
+        const V3 d = impact::Sub(k.pos, ToV(gp[h]));
+        const float* R = gr[h];
+        local[h] = { R[0] * d.x + R[3] * d.y + R[6] * d.z, R[1] * d.x + R[4] * d.y + R[7] * d.z, R[2] * d.x + R[5] * d.y + R[8] * d.z };
+        if (k.inOk[h] && impact::Len(d) < bestD) { bestD = impact::Len(d); best = h; }
+    }
+    if (best >= 0) {
+        const float* R = gr[best];
+        const V3 l = k.inHand[best];
+        const V3 there = { gp[best][0] + R[0] * l.x + R[1] * l.y + R[2] * l.z, gp[best][1] + R[3] * l.x + R[4] * l.y + R[5] * l.z, gp[best][2] + R[6] * l.x + R[7] * l.y + R[8] * l.z };
+        *want = impact::Mul(impact::Sub(there, k.before), 1.0f / dt);
+    }
+    for (int h = 0; h < 2; ++h) { if (ok[h] && (PhysWorldHolding(h) || HeavyPropHandActive(h) || PropStabLodgedIn(h, t.obj))) { k.inHand[h] = local[h]; k.inOk[h] = true; } }
+    return best >= 0;
+}
+void KnockSound(uintptr_t player, Track& t, const knock::Hit& hit, bool flesh, double now)
+{
+    static propsound::PickState s_last;
+    Knocking& k = t.kn;
+    PropHit ph;
+    if (!PropIndexGet(t.obj, &ph) || (ph.kind & propidx::kWeapon) || physcontact::IsGore(ph.mesh)) { return; }
+    const bool newFlight = k.st.bounces == 0 && !k.held;
+    if (!knock::MaySound(k.st, now)) { return; }
+    const float mps = flesh ? k.flesh : hit.mps, kg = RealKg(t.obj, t.mass);
+    const V3 p = flesh ? k.fleshAt : impact::Sub(k.pos, impact::Mul(hit.n, physcontact::PropReach(t.mass)));
+    const float at[3] = { p.x, p.y, p.z };
+    void* const pl = reinterpret_cast<void*>(player);
+    ++g_knN[flesh ? 1 : k.held ? 2 : 0];
+    propsound::Pick a{}, b{};
+    const char* why = "too soft to hear";
+    const float vol = knock::Vol(k.st);
+    const bool has = propsound::PropSoundPick(ph.mesh, flesh ? propsound::kFlesh : propsound::kWorld, mps, kg, KnockRoll(), &a, &s_last);
+    const bool played = has && PropSoundAt(pl, a.name, at, a.vol * vol, a.pitch, a.minM, &why);
+    const bool thump = flesh && propsound::PropFleshPick(ph.mesh, mps, kg, KnockRoll(), &b, &s_last) && PropSoundAt(pl, b.name, at, b.vol * vol, b.pitch, b.minM, nullptr);
+    ++(played ? g_knSounds : has ? g_knRefused : g_knSilent);
+    // the noise: only of what the player set moving; told at the flight's hardest contact (knock::Loud)
+    float radius = 0.0f, fall = 0.0f;
+    bool large = false;
+    if (k.mine) {
+        const Fly* f = k.held ? nullptr : FlyOf(t.obj, t.id);
+        fall = f ? f->ref.Fall(p.y) : 0.0f;
+        large = knock::IsLarge(kg, fall, mps);
+        radius = propsound::PropNoiseM(ph.mesh, mps, kg);
+        if (!large) { radius = std::fmin(radius, knock::kSmallMaxM); }
+        if (newFlight || (k.held && now - k.loud.toldAt > knock::kHeldAgainS)) { knock::NewFlight(k.loud); }
+        knock::Heard(k.loud, radius, p, large, now);
+    }
+    if (g_knLines < 150) {
+        ++g_knLines;
+        LOG("[KNOCK] '%s' %.1f kg at %.1f m/s against %s%s, knock %d of its flight -> \"%s\" vol %.2f (%s)%s%s | for the enemies: %.0f m%s", ph.mesh, kg, mps,
+            flesh ? "an enemy" : "the world or a thing", k.held ? ", in the hand" : k.mine ? ", the player's" : ", not the player's", k.st.bounces, has ? a.name : "-", a.vol * vol, why,
+            thump ? " + " : "", thump ? b.name : "", radius, large ? " (heavy, from a height)" : "");
+    }
+}
+void KnockPass(uintptr_t player, const bool ok[2], const float gp[2][3], const float gr[2][9], float dt, double now)
+{
+    COSTP("prop knocks");
+    for (int i = 0; i < g_n; ++i) {
+        Track& t = g_t[i];
+        Knocking& k = t.kn;
+        if (t.ai || t.limb) { continue; }
+        const bool gone = !t.obj;   // it broke in this update: its noise does not wait for a harder contact
+        if (k.step && !gone) {
+            const V3 is = t.prevVel;   // this update's: the main loop has moved on
+            V3 want = is;              // no measure of the hand: nothing it does counts as a knock
+            if (k.held) { HandWants(t, ok, gp, gr, dt, &want); } else { k.inOk[0] = k.inOk[1] = false; }
+            const knock::Hit hit = knock::Step(k.st, k.was, is, dt, k.held, want, now);
+            const bool flesh = k.flesh > 0.0f;
+            if (flesh || (hit.on && (k.mine || hit.mps >= kOthersMps))) { KnockSound(player, t, hit, flesh, now); }
+        }
+        k.step = false;   // an update that could not read it gives nothing to judge
+        k.flesh = 0.0f;
+        if (knock::Due(k.loud, now) || (gone && k.loud.best > 0.0f)) {
+            const float at[3] = { k.loud.at.x, k.loud.at.y, k.loud.at.z };
+            const char* why = "";
+            const bool made = PropNoiseAt(reinterpret_cast<void*>(player), at, k.loud.best, k.loud.large ? propsound::kLarge : propsound::kSmall, &why);
+            if (made || gone || now - k.loud.bestAt > 1.0) {   // another noise was just made: asked again for a moment
+                g_knNoises += made ? 1u : 0u;
+                knock::Told(k.loud, now);
+            }
+        }
+    }
+    static double s_min = 0.0;
+    if (s_min <= 0.0) { s_min = now; }
+    if (now - s_min >= 60.0) {
+        s_min = now;
+        if (g_knN[0] + g_knN[1] + g_knN[2]) {
+            LOG("[KNOCK] 60 s: %u against the world, %u against enemies, %u in the hand | %u sounded, %u too soft, %u not played (the gate or the banks) | %u noises for the enemies",
+                g_knN[0], g_knN[1], g_knN[2], g_knSounds, g_knSilent, g_knRefused, g_knNoises);
+        }
+        g_knN[0] = g_knN[1] = g_knN[2] = g_knSounds = g_knSilent = g_knRefused = g_knNoises = 0;
+    }
+}
+
 }  // namespace
 
 void ImpactNoteTouch(const void* obj)
 {
+    if (obj) { g_touch.Note(reinterpret_cast<uintptr_t>(obj), NowS()); g_others.Forget(reinterpret_cast<uintptr_t>(obj)); }
+}
+void ImpactNoteMoving(const void* obj)
+{
     if (obj) { g_touch.Note(reinterpret_cast<uintptr_t>(obj), NowS()); }
+}
+void ImpactNoteOthers(const void* obj)
+{
+    if (obj && !HeldByPlayer(obj)) { g_others.Note(reinterpret_cast<uintptr_t>(obj), NowS()); }
+}
+
+const char* ImpactXray(void* player, void* enemy, void* prop, const float at[3], const float vel[3], float mps)
+{
+    int id = -1;
+    if (!prop || !enemy || !BodyGrabObjectId(prop, &id)) { return "no prop"; }
+    const double now = NowS();
+    const uintptr_t key = reinterpret_cast<uintptr_t>(prop);
+    impact::XrayAsk a;
+    a.held = HeldByPlayer(prop) || PropStabLodgedIn(0, prop) || PropStabLodgedIn(1, prop);
+    a.players = g_touch.Recent(key, now, 5.0);
+    a.blasted = g_others.Recent(key, now, 10.0);
+    a.above = impact::FromAbove(Cfg(), ToV(vel));
+    const Fly* f = FlyOf(prop, id);
+    a.fallM = f ? f->ref.Fall(at[1]) : 0.0f;
+    const float real = PropIndexRealKg(prop);
+    float com[3], kg = 0.0f;
+    int bi = -1;
+    a.kg = real > 0.0f ? real : BodyGrabBodyNear(prop, at, &bi, com, &kg) == 1 ? kg : 0.0f;
+    const char* why = "?";
+    const impact::XrayAs as = impact::XrayOf(a, &why);
+    if (as == impact::XrayAs::No) { return why; }
+    XrayStrike(enemy, player, at, vel, mps, as == impact::XrayAs::Fell ? xray::kDrop : as == impact::XrayAs::Swung ? xray::kSwung : xray::kProp, &why);
+    return why;
 }
 
 bool ImpactIsPlayers(const void* obj) { return obj && (HeldByPlayer(obj) || HeavyPropHoldsObject(obj) || g_touch.Recent(reinterpret_cast<uintptr_t>(obj), NowS(), 5.0)); }
@@ -835,6 +1075,7 @@ void ImpactDealt(const void* obj, const void* enemy)
 
 void ImpactTick(uintptr_t player)
 {
+    COSTP("impact (all of it)");
     if (!ImpactDamage) { g_n = 0; return; }
     if (!player) { return; }
     if (!g_said) {
@@ -843,17 +1084,18 @@ void ImpactTick(uintptr_t player)
             ImpactDamageScale, ImpactMinJ, ImpactCap, ImpactStaggerMomentum, ImpactKnockMomentum, ImpactSlamDvMps);
     }
     const double now = NowS();
-    const float dt = static_cast<float>(now - g_lastTick);
-    g_lastTick = now;
+    const double tick = Clock();
+    const float dt = static_cast<float>(tick - g_lastTick);
+    g_lastTick = tick;
     const bool fresh = dt > 0.0f && dt < 0.1f;   // a hitch / a pause: no velocity history across it
     // the centre: between the hands (the player's own position as the tracked rig has it)
-    float gp[2][3], gc[9];
-    const bool okR = RigGripWorldRead(0, gp[0], gc, nullptr), okL = RigGripWorldRead(1, gp[1], gc, nullptr);
+    float gp[2][3], gr[2][9];
+    const bool okR = RigGripWorldRead(0, gp[0], gr[0], nullptr), okL = RigGripWorldRead(1, gp[1], gr[1], nullptr);
     if (!okR && !okL) { return; }
     float centre[3];
     for (int k = 0; k < 3; ++k) { centre[k] = okR && okL ? 0.5f * (gp[0][k] + gp[1][k]) : okR ? gp[0][k] : gp[1][k]; }
     const ULONGLONG ms = GetTickCount64();
-    if (ms - g_lastScan >= kScanMs) {
+    if (ms - g_lastScan >= kScanMs && PhysBudgetMayRun(kScanImpact)) {   // PO3: waits while the update is over budget
         g_lastScan = ms;
         Scan(player, centre, now);
     }
@@ -880,8 +1122,10 @@ void ImpactTick(uintptr_t player)
         if (!t.obj || !BodyGrabObjectAlive(t.obj, t.id) || !BodyGrabBodyVel(t.obj, t.body, p, v)) { t.obj = nullptr; t.prevOk = false; continue; }
         const V3 pos = ToV(p), vel = ToV(v);
         const bool held = HeldByPlayer(t.obj);
-        if (held) { g_touch.Note(reinterpret_cast<uintptr_t>(t.obj), now); }
+        if (held) { ImpactNoteTouch(t.obj); }
         const bool playerMade = held || g_touch.Recent(reinterpret_cast<uintptr_t>(t.obj), now, cfg.lingerS);
+        t.kn.step = t.prevOk && fresh;
+        t.kn.flesh = 0.0f;
         if (t.prevOk && fresh) {
             CheckHit(player, t, pos, vel, dt, now, cfg, playerMade, bodies, nb);
             if (t.ai && t.live && playerMade) { CheckSlam(player, t, pos, vel, dt, now, cfg); }
@@ -897,10 +1141,20 @@ void ImpactTick(uintptr_t player)
                 }
             }
         }
+        if (!t.ai && !t.limb && playerMade) { FlyStep(t.obj, t.id, pos.y, vel.y, held, dt, now); }   // XP2, after the hits were judged
+        if (!t.ai && !t.limb) {   // PX2
+            t.kn.held = held || PropStabLodgedIn(0, t.obj) || PropStabLodgedIn(1, t.obj);
+            t.kn.mine = t.kn.held || (playerMade && !g_others.Recent(reinterpret_cast<uintptr_t>(t.obj), now, 10.0));
+            t.kn.was = t.prevVel;
+            t.kn.before = t.prevPos;
+            t.kn.pos = pos;
+        }
         t.prevPos = pos;
         t.prevVel = vel;
         t.prevOk = true;
     }
+    const bool okH[2] = { okR, okL };
+    KnockPass(player, okH, gp, gr, dt, tick);
     if (ms - g_cwSumAt >= 30000) {
         unsigned tot = 0;
         for (unsigned x : g_verdicts) { tot += x; }

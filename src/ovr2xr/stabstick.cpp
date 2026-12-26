@@ -12,6 +12,7 @@
 #include "lidhand.h"     // LidObjWorld
 #include "handcoll.h"    // HandCollisionHeavyOf
 #include "pushgrab.h"    // PushGrabStagger - a thrown blade's impact
+#include "costw.h"
 #include "physdmg.h"     // PhysDmgMeshSharp - sharpness from the shape profile
 #include "physattach.h"  // PhysTipStab - S1: the one tip model judges a stab (the physics system)
 #include "tip_logic.h"   // tip::Verdict
@@ -722,8 +723,8 @@ int AdoptGameLodged(void* player, const float hp[3])
 {
     uintptr_t objs[48];
     const int n = BodyGrabObjectsNear(hp, 0.9f, objs, 48);
-    void* ais[4];
-    const int na = BodyGrabAisNear(hp, 2.0f, ais, 4);
+    void* ais[16];   // was 4: among five corpses the one with the weapon in it could be missing (dead bodies count, in the engine's order)
+    const int na = BodyGrabAisNear(hp, 2.0f, ais, 16);
     if (n <= 0 || na <= 0) { return -1; }
     // B3: the NEAREST stuck item (a body full of arrows: the one under the hand), arrows / bolts by their shaft (8 cm), weapons by origin
     void* bestO = nullptr;
@@ -839,6 +840,8 @@ bool StabStickGripStays(int hand, bool down)
 
 void StabStickTick(uintptr_t player, const bool handEmpty[2], const int heldType[2])
 {
+    costw::Say("weapons (layer)");
+    COSTW("StabStick");
     const ULONGLONG now = GetTickCount64();
     DragApply(now);   // X1b: what last update's lodges asked for
     bool any = false;
@@ -972,7 +975,7 @@ void StabStickTick(uintptr_t player, const bool handEmpty[2], const int heldType
                 const float e[3] = { cp[0] - pin[0], cp[1] - pin[1], cp[2] - pin[2] };
                 in.along = e[0] * wayOut[0] + e[1] * wayOut[1] + e[2] * wayOut[2];
                 in.depth = L.depthM > 0.0f ? L.depthM : 0.10f;
-                in.pullN = (L.pullN > 0.0f ? L.pullN : lodge::kDefaultPullN) * (L.bone ? 2.0f : 1.0f) * (two2 ? 0.5f : 1.0f);
+                in.pullN = lodge::HoldN(L.pullN, L.hard) * (L.bone ? 2.0f : 1.0f) * (two2 ? 0.5f : 1.0f);
                 in.thrust = !L.world && now - L.at < lodge::kGraceMs;   // test 11: a head waits no longer than a blade
                 const float was = L.slide;
                 sl = lodge::SlideStep(L.slide, in);
@@ -1069,7 +1072,7 @@ void StabStickTick(uintptr_t player, const bool handEmpty[2], const int heldType
             if (l1) {
                 byForce = true;
                 if (!haveOut) { for (int k = 0; k < 3; ++k) { outW[k] = n[k]; } }
-                ap = arrowpull::PullCheckN(pin, cp, vCtl, outW, L.pullN > 0.0f ? L.pullN : lodge::kDefaultPullN, L.bone, two);
+                ap = arrowpull::PullCheckN(pin, cp, vCtl, outW, lodge::HoldN(L.pullN, L.hard), L.bone, two);
                 forceOut = slides ? sl.out : ap.out && (L.world || lodge::MayPull(age));
                 if (slides) { ap.forceN = sl.forceN; ap.alongM = L.slide; }
                 if (!forceOut && now - L.lastPulse >= 60 && ap.forceN > 0.0f) {
@@ -1237,6 +1240,13 @@ void StabStickTick(uintptr_t player, const bool handEmpty[2], const int heldType
                     std::memcpy(g_lodge[h].outLocal, s.outLocal, sizeof(s.outLocal));
                     g_lodge[h].pullN = s.pullN;
                     g_lodge[h].depthM = s.depthM;
+                    const tip::TipRow* rows = nullptr;
+                    for (int i = TipRowsOf(s.what, &rows) - 1; i >= 0; --i) { g_lodge[h].hard |= rows[i].kind != 0; }
+                    static int s_n = 0;
+                    if (!s.arrow && s_n++ < 40) {   // AX2
+                        LOG("[STAB] %s is %.1f cm in and holds with %.0f N%s (its record: %.0f N)", s.what, s.depthM * 100.0f,
+                            lodge::HoldN(s.pullN, g_lodge[h].hard) * (g_lodge[h].bone ? 2.0f : 1.0f), g_lodge[h].bone ? ", in bone" : "", s.pullN);
+                    }
                 }
                 LOG("[STAB] %s hand GRABBED %s stuck in body %p (%.2f m from its origin) - %s", h ? "LEFT" : "RIGHT", s.what, s.body, bestD,
                     ok ? (StabLodgeHold || s.arrow ? "pull it out the way it went in, or let go" : "pull it out (a yank), or let go") : "*** the bone is unreadable - not held ***");
@@ -1269,7 +1279,7 @@ void StabStickTick(uintptr_t player, const bool handEmpty[2], const int heldType
                 if (!ws.edge) { NotePierce(h, mesh); }
                 PulseController(h ? kLeftHand : kRightHand, 1.0f, 60);
                 LOG("[STAB] %s hand: %s %s body %p bone %s at %.2f m/s: %.1f cm in from the hitbox's surface along the blade, the tip %.1f cm %s the skin, %.1f cm "
-                    "more to go -> sits %.1f cm deep; %.0f N pull it out along its line", h ? "LEFT" : "RIGHT", mesh, ws.edge ? "STUCK BY ITS EDGE in" : "WENT INTO", ws.ai, ws.bone,
+                    "more to go -> sits %.1f cm deep; %.0f N pull it out along its line (a blade 90 at most, a head 130)", h ? "LEFT" : "RIGHT", mesh, ws.edge ? "STUCK BY ITS EDGE in" : "WENT INTO", ws.ai, ws.bone,
                     ws.mps, ws.hitM * 100.0f, std::fabs(ws.skinM) * 100.0f, ws.skinM > 0.0f ? "outside" : "under", ws.moreM * 100.0f, ws.depthM * 100.0f, ws.pullN);
                 continue;
             }

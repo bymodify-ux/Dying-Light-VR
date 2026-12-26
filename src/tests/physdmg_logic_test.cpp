@@ -242,6 +242,48 @@ int main()
     base = Calibrate(base, 50.0f, 0.5f, false, ns);       // a sample of 100
     CHECK(ns == 2 && std::fabs(base - 70.0f) < 1e-4f);
     CHECK(Calibrate(base, 500.0f, 1.0f, true, ns) == base && ns == 2);   // a kill is truncated: not a sample
+    // ---- HIT4: a worn weapon ----
+    {
+        char b[64];
+        CHECK(WornBase("wn_reed_knife_a_dm_a", b, sizeof(b)) && !std::strcmp(b, "wn_reed_knife_a"));
+        CHECK(WornBase("wn_long_sword_a_hellraid_dm_b", b, sizeof(b)) && !std::strcmp(b, "wn_long_sword_a_hellraid"));
+        CHECK(!WornBase("wn_reed_knife_a", b, sizeof(b)) && !b[0] && !WornBase(nullptr, b, sizeof(b)) && !WornBase("_dm_a", b, sizeof(b)) && !WornBase("wn_x_dm_1", b, sizeof(b)));
+        char tiny[8];
+        CHECK(!WornBase("wn_reed_knife_a_dm_a", tiny, sizeof(tiny)) && !tiny[0]);
+        // the game gives the whole one 150 a hit, the worn one 105 (x0.7); our number for the blow is 60
+        auto deal = [](Calib& c, float gives, bool worn) {
+            const float m = HitMul(60.0f, CalibBase(c, worn)), took = gives * m;
+            CalibNote(c, took, m, false, worn);
+            return took;
+        };
+        Calib c{};
+        CHECK(deal(c, 150.0f, false) == 150.0f);                                          // x1: it measures
+        for (int i = 0; i < 5; ++i) { CHECK(std::fabs(deal(c, 150.0f, false) - 60.0f) < 0.01f); }
+        float worn = 0.0f;
+        for (int i = 0; i < 40; ++i) { worn = deal(c, 105.0f, true); }
+        CHECK(std::fabs(worn - 42.0f) < 0.01f && std::fabs(c.base - 150.0f) < 0.01f);       // 0.7 x 60: the wear stays
+        CHECK(std::fabs(deal(c, 150.0f, false) - 60.0f) < 0.01f);                           // repaired
+        float old = 150.0f;                                                                 // as it was: the worn hits teach it
+        int n = 6;
+        float took = 0.0f;
+        for (int i = 0; i < 40; ++i) { const float m = HitMul(60.0f, old); took = 105.0f * m; old = Calibrate(old, took, m, false, n); }
+        CHECK(took > 59.9f);                                                                // all of it given back
+        std::printf("HIT4: our number 60, wear x0.7: a worn blow takes %.1f, with the old calibration %.1f\n", worn, took);
+        // found worn: never more than our number after the first hit; whole again: measured afresh
+        c = Calib{};
+        CHECK(deal(c, 105.0f, true) == 105.0f && CalibLevel(c) == 105.0f);
+        for (int i = 0; i < 10; ++i) { CHECK(deal(c, 105.0f, true) <= 60.01f); }
+        CHECK(CalibBase(c, false) == 0.0f && deal(c, 150.0f, false) == 150.0f && c.base == 150.0f && CalibLevel(c) == 150.0f);
+        CHECK(std::fabs(deal(c, 105.0f, true) - 42.0f) < 0.01f);
+        // test 13: the whole knife stood at 79 after limb hits when it wore; its blows give about 150: the worn one finds that out and hits no harder
+        c = Calib{ 79.0f, 10, 0.0f, 0 };
+        const float first = deal(c, 150.0f, true);
+        for (int i = 0; i < 20; ++i) { CHECK(deal(c, 150.0f, true) <= 60.01f); }
+        CHECK(first > 100.0f && c.base == 79.0f);                                          // one blow, as the whole knife's next would have been
+        Calib k{ 150.0f, 5, 0.0f, 0 };
+        CalibNote(k, 30.0f, 1.0f, true, false); CalibNote(k, 30.0f, 1.0f, true, true);
+        CHECK(k.base == 150.0f && k.samples == 5 && k.wornSamples == 0);                   // a kill is no sample
+    }
     // ---- P0: mass sources ----
     {
         int src = -1;

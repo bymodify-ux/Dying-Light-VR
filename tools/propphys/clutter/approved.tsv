@@ -1,6 +1,8 @@
 # The mesh + skin pairs MAIN approved for dlvr_clutter.scr, in the file's order (one per line: mesh, skin, the family named in the comment, maps).
 # dlvr_clutter.scr is in Data3.pak and every co-op player needs the same one, so gen_propphys.py writes exactly these lines and only PRINTS what the
 # data would add or drop. Change this file only with MAIN's word.
+# A fifth column is the line's own reason (else CLUTTER_REASON, 183) and puts it in dlvr_clutter_no_following(): every map but The Following, whose list
+# declares the mesh itself. The game takes an exact skin before "any skin", so our line there would replace the game's own reasons.
 tire_a.msh	Default	tyre	20
 tire_b.msh	Default	tyre	6
 furniture_chair_a.msh	Default	chair_wood	1
@@ -190,3 +192,4 @@ canister_a_ho.msh	Default	jerry_can_steel_full	2
 dlc_wl_canister_ho.msh	Default	jerry_can_steel_full	1
 fuel_can_ho.msh	Default	jerry_can_steel_full	5
 shoping_cart_b.msh	Default	shopping_cart	12
+brick_a.msh	Default	block_cmu	13	53

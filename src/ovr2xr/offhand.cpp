@@ -9,6 +9,7 @@
 
 #include <cmath>
 
+#include "costw.h"
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -63,6 +64,7 @@ void OffHandFeedPlaced(const float w[12])
 void OffHandFeed(bool eligible, const float hIn[12], bool haveRight, const float g[3], bool leftMelee, const char* why, const char* mesh,
                  const float* shaftLocal)
 {
+    COSTW("OffHandFeed");
     // Test 32 plan P2.3: this weapon's own shaft (the inventory's blade row direction) when it has one - the measured default otherwise.
     float ax[3] = { kShaftAxis[0], kShaftAxis[1], kShaftAxis[2] };
     if (shaftLocal && std::isfinite(shaftLocal[0] + shaftLocal[1] + shaftLocal[2])) {

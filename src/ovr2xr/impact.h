@@ -17,6 +17,11 @@ extern float ImpactSlamDvMps;         // impact_slam_dv_mps      - speed lost in
 void ImpactTick(uintptr_t player);
 // The player touched obj (held / threw / shoved / knocked it): its impacts are the player's for the linger (PLANCK's 5 s).
 void ImpactNoteTouch(const void* obj);
+// PX1: it still moves from the player's push (no new touch) / an explosion or a zombie has just moved it: until the player touches it again, no x-ray
+void ImpactNoteMoving(const void* obj);
+void ImpactNoteOthers(const void* obj);
+// PX1: a prop's hit that did damage asks for the x-ray. at = the place on the enemy, vel = the prop's way, mps = the closing speed. Returns what became of it.
+const char* ImpactXray(void* player, void* enemy, void* prop, const float at[3], const float vel[3], float mps);
 // R3: is what obj does now the player's doing (held, or touched in the last 5 s)? And: obj's hit on this enemy was dealt already, by its points.
 bool ImpactIsPlayers(const void* obj);
 void ImpactDealt(const void* obj, const void* enemy);

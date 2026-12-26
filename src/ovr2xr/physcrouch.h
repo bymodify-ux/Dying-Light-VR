@@ -36,6 +36,9 @@ float PhysCrouchReportLiftY(float headY);
 // panel's lazy follow re-places the panel at the head when it changes (uipanel.cpp; Jay 2026-10-27, option A).
 long PhysCrouchEdges();
 
+// Any thread: the crouch the head sends is held now (the player's own crouch, or a climb-up's into crouch room).
+bool PhysCrouchHeld();
+
 // Native sprint state. Use for the currently resolved Steam player.
 int ReadNativeSprint(std::uintptr_t player);
 

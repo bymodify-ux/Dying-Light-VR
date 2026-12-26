@@ -8,9 +8,11 @@
 #include "heavyprop_logic.h"  // RegripSlide
 #include "boneblend.h"        // RigGripWorldRead
 #include "gravglove.h"
+#include "lidhand.h"          // LidHandDoorPollLate (DH1)
 #include "handpass.h"         // M3 / M4: from hand to hand, the kept hold
 #include "controllers.h"      // GetControllerSqueeze, PulseController
 #include "fistswap.h"         // FistSwapHeldItem, FistSwapHandEmpty
+#include "costw.h"
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -77,6 +79,8 @@ bool RegripHandBusy(int hand)
     return hand >= 0 && hand <= 1 && g_h[holder].pulling;
 }
 
+bool RegripClaimed(int hand) { return hand >= 0 && hand <= 1 && InterlockedCompareExchange(&g_claim[hand], 0, 0) != 0; }
+
 bool RegripNear(int hand) { return hand >= 0 && hand <= 1 && InterlockedCompareExchange(&g_cand[hand], 0, 0) != 0; }
 
 static void SlideTick(uintptr_t player);
@@ -89,6 +93,7 @@ void RegripTick(uintptr_t player)
 
 static void SlideTick(uintptr_t player)
 {
+    COSTW("Regrip");
     const ULONGLONG now = GetTickCount64();
     for (int h = 0; h < 2; ++h) {   // h = the HOLDING hand (0 right), o = the pulling one
         const int o = 1 - h;
@@ -173,20 +178,22 @@ static void SlideTick(uintptr_t player)
 
 void RegripPoll(bool leftOwned, bool rightOwned, bool& withholdL1, bool& withholdR1)
 {
-    static bool s_down[2] = {};
+    LidHandDoorPollLate(leftOwned, rightOwned, withholdL1, withholdR1);
+    leftOwned = leftOwned || withholdL1;
+    rightOwned = rightOwned || withholdR1;
+    static heavy::LatePress s_press[2];   // HP1: a grip the loot query holds for a poll or two is judged when it is free
     for (int h = 0; h < 2; ++h) {   // h = the pulling hand
-        if (!WeaponRegrip) { InterlockedExchange(&g_claim[h], 0); s_down[h] = false; continue; }
+        if (!WeaponRegrip) { InterlockedExchange(&g_claim[h], 0); s_press[h] = heavy::LatePress{}; continue; }
         float sq = 0.0f;
         const LONG claimed = InterlockedCompareExchange(&g_claim[h], 0, 0);
         const bool down = GetControllerSqueeze(h ? kLeftHand : kRightHand, sq) && sq >= (claimed ? 0.35f : 0.6f);
-        const bool owned = h ? leftOwned : rightOwned;
+        const bool press = heavy::PressNow(s_press[h], down, h ? leftOwned : rightOwned, GetTickCount64());
         if (claimed) {
             if (!down) { InterlockedExchange(&g_claim[h], 0); }
-        } else if (down && !s_down[h] && !owned) {
+        } else if (press) {
             const ULONGLONG age = GetTickCount64() - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_candMs[h], 0, 0));
             if (InterlockedCompareExchange(&g_cand[h], 0, 0) && age < 250) { InterlockedExchange(&g_claim[h], 1); }
         }
-        s_down[h] = down;
         if (InterlockedCompareExchange(&g_claim[h], 0, 0)) { if (h) { withholdL1 = true; } else { withholdR1 = true; } }
     }
     HandPassPoll(leftOwned, rightOwned, withholdL1, withholdR1);

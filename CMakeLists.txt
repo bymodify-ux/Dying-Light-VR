@@ -142,6 +142,7 @@ add_library(LibOVRRT64_1 SHARED
     # The weapon wheel's fists badge (trace docs/traces/20261202_1545_fists_badge.md): the game's fists on a release on the badge.
     ${SRC_ROOT}/ovr2xr/fistswap.cpp
     ${SRC_ROOT}/ovr2xr/xray.cpp
+    ${SRC_ROOT}/ovr2xr/propsound.cpp
     ${SRC_ROOT}/ovr2xr/shot.cpp
     ${SRC_ROOT}/ovr2xr/clip.cpp
     ${SRC_ROOT}/ovr2xr/leftfire.cpp
@@ -176,6 +177,7 @@ add_library(LibOVRRT64_1 SHARED
     # Hand-open lids (docs/superpowers/plans/2026-11-18-hand-open-lids-phase2.md): lid bone from the hand, the game's own open /
     # take, items on the hand. The decision is lidhand_logic.h (tests/lidhand_logic_test.cpp).
     ${SRC_ROOT}/ovr2xr/lidhand.cpp
+    ${SRC_ROOT}/ovr2xr/gravglove.cpp
     # Catching the grip-thrown weapon (docs/superpowers/plans/2026-12-11-weapon-throw-catch.md Task 7, trace
     # docs/traces/20261211_1500_weapon_catch.md): the hand-off from the flight detour to lidhand's catch. The decision is
     # weaponcatch_logic.h (tests/weaponcatch_logic_test.cpp).
@@ -225,6 +227,8 @@ add_library(LibOVRRT64_1 SHARED
     ${SRC_ROOT}/ovr2xr/parry.cpp
     ${SRC_ROOT}/ovr2xr/armory.cpp
     ${SRC_ROOT}/ovr2xr/cheats.cpp
+    # XP1: who is credited for a kill and what each tree gets (log only)
+    ${SRC_ROOT}/ovr2xr/xpwatch.cpp
     ${SRC_ROOT}/ovr2xr/cheats_game.cpp
     # The bed spawn (trace docs/traces/20261205_2215_bed_spawn.md; Jay: the last safe-zone bed slept in, "A" = the newest wins): the save's
     # position becomes the bed's when the sleep is newer than the tracked quest's checkpoint. The rule is bedspawn_logic.h
@@ -339,6 +343,8 @@ if(DLVR_SPAWN_PROBE)
 endif()
 # BETA LEAN (spec docs/superpowers/specs/2026-10-18-beta-leak-hardening-design.md section 6.1): compiles the periodic logs,
 # help text and arm capture out. BOTH DLLs; only this tree's CMakeLists has it. (Log lines are plain text since 2026-11-14.)
+# The option stands BEFORE its first use: set further down, a new build folder's first configure left DLVR_BETA_LEAN out.
+option(DLVR_BETA_BUILD "The BETA tree: build into build/Release only, never deploy" ON)
 if(DLVR_BETA_BUILD)
     target_compile_definitions(xinput1_3 PRIVATE DLVR_BETA_LEAN=1)
     target_compile_definitions(LibOVRRT64_1 PRIVATE DLVR_BETA_LEAN=1)
@@ -484,8 +490,24 @@ target_compile_definitions(DyingLightVR_Launcher PRIVATE UNICODE _UNICODE NOMINM
 target_link_libraries(DyingLightVR_Launcher PRIVATE d3d11 dxgi windowscodecs shcore shell32 ole32 winhttp bcrypt advapi32
                       version shlwapi comctl32)
 set_target_properties(DyingLightVR_Launcher PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
-# Jay's art, built INTO the exe (Jay 2026-11-15: "In the EXE"). It lives OUTSIDE src/ (src_beta/launcher_art/), so the public
-# repo never carries it; a checkout without the folder builds a launcher with the code-drawn look (logged at start).
+# Version info in the exe (file properties; the code signing service checks the product name and version). Release builds pass
+# -DDLVR_LAUNCHER_VERSION=<release name>; 0.0.0 marks a build that is not a release.
+set(DLVR_LAUNCHER_VERSION "0.0.0" CACHE STRING "Launcher version, N.N or N.N.N (the release name)")
+if(NOT DLVR_LAUNCHER_VERSION MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*))?$")
+    message(FATAL_ERROR "DLVR_LAUNCHER_VERSION '${DLVR_LAUNCHER_VERSION}' is not N.N or N.N.N (no leading zeros, no v)")
+endif()
+set(DLVR_LV_MAJOR "${CMAKE_MATCH_1}")
+set(DLVR_LV_MINOR "${CMAKE_MATCH_2}")
+if("${CMAKE_MATCH_4}" STREQUAL "")
+    set(DLVR_LV_PATCH 0)
+else()
+    set(DLVR_LV_PATCH "${CMAKE_MATCH_4}")
+endif()
+configure_file(${SRC_ROOT}/launcher/launcher_version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/launcher_version.rc" @ONLY)
+target_sources(DyingLightVR_Launcher PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/launcher_version.rc")
+message(STATUS "DyingLightVR_Launcher: version ${DLVR_LAUNCHER_VERSION}")
+# Jay's art, built INTO the exe (Jay 2026-11-15: "In the EXE"). It lives outside src/, in launcher_art/, and is in the public
+# repo since 2026-12-19; a checkout without the folder builds a launcher with the code-drawn look (logged at start).
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher_art/launcher_art.rc")
     target_sources(DyingLightVR_Launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/launcher_art/launcher_art.rc")
     message(STATUS "DyingLightVR_Launcher: launcher_art/launcher_art.rc found - the art is embedded")
@@ -506,8 +528,7 @@ set_source_files_properties(${SRC_ROOT}/launcher/launcher_main.cpp ${SRC_ROOT}/l
 # CLAUDE.md's public-build section).
 # THE BETA TREE (src_beta/, cloned from src/ 2026-10-18 - Jay: "We need to make a clone of the source for this"). Its
 # builds are NEVER auto-deployed: DLVR_GAME_DIR is Jay's DEV install. tools/deploy_variant.py installs BETA or DEV on
-# demand. Only this copy of CMakeLists has the option; src/ deploys as before.
-option(DLVR_BETA_BUILD "The BETA tree: build into build/Release only, never deploy" ON)
+# demand. Only this copy of CMakeLists has the option (DLVR_BETA_BUILD, set above BETA LEAN); src/ deploys as before.
 if(DLVR_BETA_BUILD)
     message(STATUS "DLVR BETA tree: POST_BUILD deploy is OFF - use tools/deploy_variant.py beta")
 endif()

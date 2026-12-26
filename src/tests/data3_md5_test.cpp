@@ -19,12 +19,14 @@ static void match_is_ours()
 }
 static void case_is_ignored()
 {
-    CHECK(Data3Verdict(true, "EC2395C85CA37E2E3FB972B10BBD1982") == kData3Ours);
+    CHECK(Data3Verdict(true, "C06ECFE43BD7A5631015C93AFAE4CE0E") == kData3Ours);
 }
 static void other_md5_is_not_ours()
 {
     CHECK(Data3Verdict(true, "00000000000000000000000000000000") == kData3NotOurs);
-    CHECK(Data3Verdict(true, "ec2395c85ca37e2e3fb972b10bbd198") == kData3NotOurs);   // one hex digit short
+    CHECK(Data3Verdict(true, "c06ecfe43bd7a5631015c93afae4ce0") == kData3NotOurs);   // one hex digit short
+    CHECK(Data3Verdict(true, "645c51cc6e04cc5103f15a6b1e933028") == kData3NotOurs);  // the previous pin (local tests 16 and 17)
+    CHECK(Data3Verdict(true, "082ae5090b13de122fafa2e5905dfad7") == kData3NotOurs);  // the original mod's own 1.2.7 pak
     CHECK(Data3Verdict(true, "5afafe8404322a53c255127b1ed5230a") == kData3NotOurs);  // the previous pin (tests 43 - 47, without the shopping cart)
     CHECK(Data3Verdict(true, "25031c30f12d90b0fa9a100b5eecb497") == kData3NotOurs);  // the previous pin (tests 41 and 42)
     CHECK(Data3Verdict(true, "28611d5d308889cd69258a69e650421b") == kData3NotOurs);  // the previous pin (tests 32-40, with the 15 loot containers)

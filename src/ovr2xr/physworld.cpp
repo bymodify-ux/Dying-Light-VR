@@ -5,6 +5,7 @@
 #include "propindex_logic.h"
 #include "physworld.h"
 #include "cart.h"
+#include "costp.h"   // PERF-P
 #include "impale.h"
 #include "physworld_logic.h"   // the remembered contact plane (test 28d chatter)
 #include "physhold.h"          // G1: safe hands
@@ -16,6 +17,8 @@
 #include "partcap_logic.h"     // K5
 #include "physbody.h"          // B1: the [BODYMAP] probe (physics_bodymap, default off)
 #include "physattach.h"        // B2 + S1: the attach record and the tip
+#include "physbudget_logic.h"  // PO3: one budget for the update
+#include "physguard_logic.h"   // PF3: dead pointers refused, by site
 
 #include <windows.h>
 #include <cmath>
@@ -307,7 +310,7 @@ int PushBodies(uintptr_t player, int h, const float a[3], const float b[3], floa
     float ab[3];
     Sub(b, a, ab);
     uintptr_t objs[24];
-    const int n = BodyGrabObjectsNear(mid, 0.5f * Len(ab) + 1.0f, objs, 24);
+    const int n = PhysObjectsNear(mid, 0.5f * Len(ab) + 1.0f, objs, 24);
     bool relict = false;
     void* heldBody[2] = { BodyGrabHeldObject(0, &relict), BodyGrabHeldObject(1, &relict) };
     int made = 0;
@@ -660,21 +663,191 @@ bool PhysWorldTakeDrop(int hand) { return hand >= 0 && hand <= 1 && InterlockedE
 void PhysWorldPubWas(int hand, float out[3]) { for (int k = 0; k < 3; ++k) { out[k] = hand >= 0 && hand <= 1 ? g_h[hand].pubWas[k] : 0.0f; } }
 bool PhysWorldBlocked(int hand) { return hand >= 0 && hand <= 1 && g_h[hand].contact; }
 
+// PERF-P: once a minute, what our functions took (costp.h)
+static void CostLine(uintptr_t player)
+{
+    static ULONGLONG s_at = 0;
+    static unsigned s_lines = 0;
+    const ULONGLONG now = GetTickCount64();
+    costp::g_thread = GetCurrentThreadId();
+    if (player) { ++costp::g_updates; }
+    if (!s_at) { s_at = now; }
+    if (now - s_at < 60000) { return; }
+    if (costp::g_updates && s_lines < 240) {
+        ++s_lines;
+        char t[1700];
+        if (costp::g_table.Text(t, sizeof(t), costp::g_updates) > 0) {
+            LOG("[COST-P] %u updates in %.0f s | name, calls x average (worst), = us an update; a time includes what it calls | %s", costp::g_updates, (now - s_at) / 1000.0, t);
+        }
+    }
+    s_at = now;
+    costp::g_updates = 0;
+    costp::g_table.Clear();
+}
+
+// ---- PO3 (round 17): one budget for the update (physbudget_logic.h) ----
+namespace {
+const char* const kPartName[pbudget::kParts] = { "joints", "player body", "hold and prop shapes", "impale", "cart", "hands", "census and body map", "grab, spikes, live probe" };
+const char* const kScanName[pbudget::kScans] = { "pile scan", "impact scan", "shape fit pass", "census and body map" };
+enum { kPartJoints, kPartBody, kPartHold, kPartImpale, kPartCart, kPartHands, kPartProbe, kPartRest };   // PX3: test 16's 5.5 ms a minute with nobody named was in the last three
+LARGE_INTEGER g_bF = {}, g_bStart = {}, g_bMark = {};
+double g_bPart[pbudget::kParts] = {};
+int g_bWait[pbudget::kScans] = {};
+pbudget::Minute g_bMin;
+double BudgetUs(const LARGE_INTEGER& from)
+{
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return g_bF.QuadPart ? 1.0e6 * static_cast<double>(t.QuadPart - from.QuadPart) / static_cast<double>(g_bF.QuadPart) : 0.0;
+}
+void BudgetMark(int part)   // the time since the last mark goes to `part`
+{
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    if (part >= 0 && part < pbudget::kParts && g_bF.QuadPart) { g_bPart[part] += 1.0e6 * static_cast<double>(t.QuadPart - g_bMark.QuadPart) / static_cast<double>(g_bF.QuadPart); }
+    g_bMark = t;
+}
+struct BudgetScope {
+    BudgetScope()
+    {
+        if (!g_bF.QuadPart) { QueryPerformanceFrequency(&g_bF); }
+        QueryPerformanceCounter(&g_bStart);
+        g_bMark = g_bStart;
+        for (double& p : g_bPart) { p = 0.0; }
+    }
+    ~BudgetScope()
+    {
+        BudgetMark(kPartRest);
+        pbudget::EndUpdate(g_bMin, BudgetUs(g_bStart), g_bPart, pbudget::kParts);
+    }
+    BudgetScope(const BudgetScope&) = delete;
+    BudgetScope& operator=(const BudgetScope&) = delete;
+};
+void BudgetLine(ULONGLONG now)
+{
+    static ULONGLONG s_at = 0;
+    static unsigned s_lines = 0;
+    if (!s_at) { s_at = now; }
+    if (now - s_at < 60000) { return; }
+    s_at = now;
+    unsigned waited = 0;
+    for (unsigned w : g_bMin.waited) { waited += w; }
+    if ((g_bMin.over || waited) && s_lines < 240) {
+        ++s_lines;
+        char c[300] = "", w[200] = "";
+        int at = 0;
+        for (int i = 0; i < pbudget::kParts; ++i) {
+            if (!g_bMin.cause[i] || at < 0 || at >= static_cast<int>(sizeof(c))) { continue; }
+            const int k = std::snprintf(c + at, sizeof(c) - at, "%s%s %u", at ? ", " : "", kPartName[i], g_bMin.cause[i]);
+            at = k > 0 ? at + k : -1;
+        }
+        at = 0;
+        for (int i = 0; i < pbudget::kScans; ++i) {
+            if (!g_bMin.waited[i] || at < 0 || at >= static_cast<int>(sizeof(w))) { continue; }
+            const int k = std::snprintf(w + at, sizeof(w) - at, "%s%s %u", at ? ", " : "", kScanName[i], g_bMin.waited[i]);
+            at = k > 0 ? at + k : -1;
+        }
+        LOG("[PHYS] BUDGET 60 s: %u of %u updates went over %.1f ms in PhysWorldTick (worst %.1f ms) | put down to: %s | scans that waited an update: %s",
+            g_bMin.over, g_bMin.updates, pbudget::kBudgetUs / 1000.0, g_bMin.worstUs / 1000.0, c[0] ? c : "-", w[0] ? w : "none");
+    }
+    g_bMin = pbudget::Minute{};
+}
+}  // namespace
+
+namespace {
+struct AiShare { LONGLONG update = 0; float c[3] = {}, r = 0.0f; int max = 0, n = 0; void* ais[32] = {}; } g_aiShare;
+unsigned g_aiAsked = 0, g_aiShared = 0;   // since the last line
+}  // namespace
+int PhysAisNearShared(const float c[3], float r, void** out, int max)
+{
+    if (!c || !out || max <= 0) { return 0; }
+    ++g_aiAsked;
+    AiShare& s = g_aiShare;
+    const bool same = s.update && s.update == g_bStart.QuadPart && s.c[0] == c[0] && s.c[1] == c[1] && s.c[2] == c[2] && s.r == r && s.max == max;
+    if (!same) {
+        if (max > 32) { return BodyGrabAisNear(c, r, out, max); }   // too long to keep: asked as before
+        s.update = g_bStart.QuadPart;
+        for (int k = 0; k < 3; ++k) { s.c[k] = c[k]; }
+        s.r = r;
+        s.max = max;
+        s.n = BodyGrabAisNear(c, r, s.ais, max);
+    } else {
+        ++g_aiShared;
+    }
+    for (int i = 0; i < s.n; ++i) { out[i] = s.ais[i]; }
+    static ULONGLONG s_line = 0;
+    static unsigned s_lines = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (!s_line) { s_line = now; }
+    if (now - s_line >= 60000) {
+        s_line = now;
+        if (s_lines < 60) { ++s_lines; LOG("[PHYS] AI LIST SHARED 60 s: the census and the bodymap asked %u times, %u of them got the same update's answer (no level query)", g_aiAsked, g_aiShared); }
+        g_aiAsked = g_aiShared = 0;
+    }
+    return s.n;
+}
+
+namespace {
+physguard::Tally g_guard;   // PF3: since the last minute line
+}  // namespace
+bool PhysAlive(void* obj, int id, int site)
+{
+    if (!obj) { return false; }
+    if (BodyGrabObjectAlive(obj, id)) { return true; }
+    if (g_guard.Note(site)) {
+        LOG("[PHYS] DEAD POINTER refused at %s: object %p id %d is no longer the engine's (destroyed, or the check faulted) - never read",
+            physguard::SiteName(site), obj, id);
+    }
+    static ULONGLONG s_line = 0;
+    static unsigned s_lines = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (!s_line) { s_line = now; }
+    if (now - s_line >= 60000) {
+        s_line = now;
+        if (s_lines < 60 && g_guard.Total()) {
+            ++s_lines;
+            LOG("[PHYS] DEAD POINTERS 60 s: refused before any read - blast frozen %u, prop records %u, impale cache %u, hold %u",
+                g_guard.n[physguard::kBlastFrozen], g_guard.n[physguard::kIndexRecord], g_guard.n[physguard::kImpaleCache], g_guard.n[physguard::kHoldKept]);
+        }
+        g_guard.EndMinute();
+    }
+    return false;
+}
+
+bool PhysBudgetMayRun(int scan)
+{
+    if (scan < 0 || scan >= pbudget::kScans || !g_bStart.QuadPart) { return true; }
+    const bool may = pbudget::MayRun(BudgetUs(g_bStart), g_bWait[scan]);
+    if (!may) { ++g_bMin.waited[scan]; }
+    return may;
+}
+
 void PhysWorldTick(uintptr_t player, const bool handEmpty[2], const int heldType[2])
 {
+    CostLine(player);
+    COSTP("all of PhysWorldTick");
+    BudgetLine(GetTickCount64());
+    const BudgetScope budget;
     {   // J0: the joint layer's teardown sweep runs every update, whatever else is off (joints must never outlive their objects)
         void* const held[2] = { g_prop[0].obj, g_prop[1].obj };
         JointTick(player, held);
     }
+    BudgetMark(kPartJoints);
     PlayerBodyTick(player);   // H1: the player's shapes of this update (WEAPONS reads them: PlayerBodyShapes)
+    BudgetMark(kPartBody);
     HoldSafetyTick(player);   // G1: held props and the player's body; which hands may strike
+    BudgetMark(kPartHold);
     ImpaleTick(player);       // R2 / R3: what meets a rebar point (before impact.cpp judges the same blow)
+    BudgetMark(kPartImpale);
     CartTick(player);         // R5
+    BudgetMark(kPartCart);
     if (!PhysWorld || !player || !RayReady()) {
         for (int h = 0; h < 2; ++h) { if (g_pinOn[h] || g_h[h].contact) { Reset(h); } }
         return;
     }
     const ULONGLONG now = GetTickCount64();
+    {
+    COSTP("hands");   // PX3
     for (int h = 0; h < 2; ++h) {
         HandPhys& s = g_h[h];
         for (int k = 0; k < 3; ++k) { s.pubWas[k] = g_pinOn[h] ? s.pub[k] : 0.0f; }
@@ -882,6 +1055,8 @@ void PhysWorldTick(uintptr_t player, const bool handEmpty[2], const int heldType
         s.prevMs = now;
         s.prevOk = true;
     }
+    }
+    BudgetMark(kPartHands);
     if (PhysJointSpike) {   // J0 spike (physics_joint_spike, DEFAULT OFF): the gestures on the props this file's hold has
         void* const held[2] = { g_prop[0].obj, g_prop[1].obj };
         const int body[2] = { g_prop[0].body, g_prop[1].body };
@@ -895,12 +1070,17 @@ void PhysWorldTick(uintptr_t player, const bool handEmpty[2], const int heldType
     }
     {   // J3: each ragdolled AI near the player is matched once to its generated skeleton archetype (log only)
         float c[3], gc[9];
-        if (RigGripWorldRead(0, c, gc, nullptr)) {
+        if (PhysBudgetMayRun(kScanProbes) && RigGripWorldRead(0, c, gc, nullptr)) {   // PX3: log only, so they wait (two updates at most) when this one is over budget
+            COSTP("census and body map");
             SkeletonCensusTick(player, c);
             BodyMapTick(player, c);   // B1: four-layer alignment per zombie type (log only; returns at once when off)
         }
     }
-    PhysAttachTick(player);   // B2: the grab's point on the skin, followed with the bone (MAIN's hand pin reads it)
+    BudgetMark(kPartProbe);
+    {
+        COSTP("grab, spikes, live probe");
+        PhysAttachTick(player);   // B2: the grab's point on the skin, followed with the bone (MAIN's hand pin reads it)
+    }
     if (now - g_sumAt >= 30000) {
         if (g_sumAt && (g_blocks || g_pushes || g_drops)) {
             LOG("[PHYS] summary (last 30 s | session): %u | %u blocks, %u | %u re-blocked within %llu ms of a release (chatter) | deepest %.0f mm "

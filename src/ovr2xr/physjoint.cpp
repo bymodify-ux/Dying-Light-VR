@@ -10,6 +10,7 @@
 //    create body is checked to still read exactly those). The owner object must be alive (BodyGrabObjectAlive, the 28d rule) and its
 //    physics the same one, else the joint is forgotten untouched (the engine freed it with its owner).
 #include "physjoint.h"
+#include "costp.h"   // PERF-P
 
 #include <windows.h>
 #include <atomic>
@@ -652,6 +653,7 @@ bool JointBodyAngVel(void* obj, int body, float w[3])
 
 void JointTick(uintptr_t player, void* const held[2])
 {
+    COSTP("joints");
     if (!player) { return; }   // a loading screen: nothing is called; the alive checks decide when the player is back
     if (PlayerChanged(g_player, player)) {   // a level change / reload: ODE freed every joint with the world - never call into them
         for (Entry& e : g_reg.e) { if (e.id) { ForgetEntry(e, "the player changed (a level change): the world took it"); } }

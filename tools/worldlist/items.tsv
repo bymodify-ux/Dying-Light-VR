@@ -280,9 +280,9 @@ Burning_Shield_Pro_Viking	Asgard’s Wall of Fire	Melee	Data0.pak	wn_shield_viki
 Burning_ShortSword_Viking	The Fiery Aesir	Melee	Data0.pak	wn_short_sword_viking	Fire			sword_short	0.9	yes	expected, when loose or placed	from game data
 cap_police		Throwable	Data3.pak	cap_police	default				~0.3	no: no physics script	no	from game data, kg guessed
 Carriable Ammo Box	Ammo Box	Carriable (both arms)	Data0.pak	wooden_box_b_ho	default		1	crate_wood_small	10	yes	expected, when loose or placed	from game data (kg is the game's own)
-Carriable Brick Heavy	Brick	Carriable (both arms)	Data0.pak	brick_ho	default		1	brick	2	yes	expected, when loose or placed	from game data (kg is the game's own)
-Carriable Brick Light	Brick	Carriable (both arms)	Data0.pak	brick_ho	default		1	brick	2	yes	expected, when loose or placed	from game data (kg is the game's own)
-Carriable Brick Medium	Brick	Carriable (both arms)	Data0.pak	brick_ho	default		1	brick	4	yes	expected, when loose or placed	from game data (kg is the game's own)
+Carriable Brick Heavy	Brick	Carriable (both arms)	Data0.pak	brick_ho	default		1	block_cmu_12	2	yes	expected, when loose or placed	from game data (kg is the game's own)
+Carriable Brick Light	Brick	Carriable (both arms)	Data0.pak	brick_ho	default		1	block_cmu_12	2	yes	expected, when loose or placed	from game data (kg is the game's own)
+Carriable Brick Medium	Brick	Carriable (both arms)	Data0.pak	brick_ho	default		1	block_cmu_12	4	yes	expected, when loose or placed	from game data (kg is the game's own)
 Carriable Cable	Cables	Carriable (both arms)	Data0.pak	crates_wooden_a_ho	default		1	crate_small	10	yes	expected, when loose or placed	from game data (kg is the game's own)
 Carriable Cans Pack A	Food	Carriable (both arms)	Data0.pak	food_cans_a	Default		1		10	yes	expected, when loose or placed	from game data (kg is the game's own)
 Carriable Cans Pack B	Food	Carriable (both arms)	Data0.pak	food_cans_b	Default		1		10	yes	expected, when loose or placed	from game data (kg is the game's own)

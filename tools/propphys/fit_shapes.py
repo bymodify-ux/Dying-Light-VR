@@ -5,6 +5,8 @@
 #   python tools/propphys/fit_shapes.py [--game "<Dying Light folder>"] mesh ...      or --missing: all that shape_spec.py names and the table lacks
 #   --level = only cut the feet of all boxes in the table to the drawn ones
 #   --again = only tighten the boxes that the table has (after a change of how shapefit.cpp weighs things)
+#   --fewer [mesh ...] = P9: the same props in fewer boxes. Taken only when the worst distance, by gen_shapes.py's own check, stays within SLACK of what it is
+#             and inside the prop's stated limit, it stands as before, its opening stays, and no open space is filled in (filled()). Prints before and after
 # Builds shapefit.cpp with the Visual Studio build tools, in a temporary folder. Three ways to begin, the best result is kept:
 #   grown boxes; lines like gen_shapes.py's SHAPES; walls and a floor (an open container, with the numbers of shape_spec.py's line); one box for each drawn part.
 import itertools, math, multiprocessing, os, subprocess, struct, sys, tempfile
@@ -18,6 +20,7 @@ import mesh_geom as MG               # noqa: E402
 import shape_spec as SP              # noqa: E402
 
 MOST = 12
+SLACK = 0.002
 VCVARS = r"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 
 def build(d):
@@ -134,6 +137,38 @@ def job(a):
     g = min(got, key=score)
     return m, level(g, v, t, o), ["%s %d/%.1f%s" % (w, len(b), 1000 * e, "/shut" if shut((w, b, e)) else "") for w, b, e in got]
 
+def filled(new, old, S, dark, step=0.012):
+    """how far from anything drawn the new boxes fill open air that the old ones left open (m; 0.12 = that or more)"""
+    C, worst = H.Cloud(S), 0.0
+    for b in new:
+        n = [max(1, math.ceil(2 * x / step)) for x in b[2]]
+        for k in itertools.product(*(range(i + 1) for i in n)):
+            p = b[0]
+            for a in range(3): p = H.add(p, b[1][a], b[2][a] * (2 * k[a] / n[a] - 1))
+            if dark(p) or any(H.outside(x, p) <= 0.002 for x in old): continue
+            worst = max(worst, C.far(p))
+    return worst
+
+def fewer(a):
+    d, m, parts, o, old = a; V, T = MG.drawn_or_hull(parts); fit = lambda B: H.one((m, parts, [("", b) for b in B]))
+    r = fit(old); was = max(r[2][0], r[3][0]); lim = min(was + SLACK, o.get("tol", H.FIT)); n = m.replace("#", "_")
+    if lim > 0.0445: return m, len(old), was, None, "wider than shapefit.cpp looks"
+    v, t = H.asked(V, T, o); S = H.sample(v, t); dark = H.closed(v, t); keep = None
+    open(os.path.join(d, n + ".bin"), "wb").write(struct.pack("<2I", len(v), len(t)) + b"".join(struct.pack("<3f", *x) for x in v) + b"".join(struct.pack("<3I", *x) for x in t))
+    if "body" in o:
+        w = r[5]; keep = ",".join("%.4f" % x for x in (*w["at"], 0.88 * w["half"][0], 0.88 * w["half"][1], w["rim"] - w["edge"], w["rim"] + 0.05, w["round"]))
+    B = run(d, n, old, 1, keep, lim + 0.0006)[0]             # grown ones were tried too: never fewer (P9)
+    if not B or len(B) >= len(old): return m, len(old), was, None, "no box can go"
+    B = level(("pruned", B, 0.0), v, t, dict(o, limit=lim))[1]; q = fit(B); now = max(q[2][0], q[3][0]); w, foot = q[5], q[6]
+    if now > lim: why = "%d boxes: %.1f mm" % (len(B), 1000 * now)
+    elif "lies" not in o and (abs(foot[0]) > 0.010 or foot[1] > 1.5): why = "%d boxes: does not stand" % len(B)
+    elif w and (w["mouth"] < r[5]["mouth"] - 0.001 or w["leaks"] and not r[5]["leaks"]): why = "%d boxes: its opening" % len(B)
+    else:
+        f = filled(B, old, S, dark)
+        if f <= max(lim, H.FIT): return m, len(old), was, (B, now), "ok"
+        why = "%d boxes: fills open space, %.0f mm off" % (len(B), 1000 * f)
+    return m, len(old), was, None, why
+
 def lower(a):
     m, (V, T), o, B = a; v, t = H.asked(V, T, o)
     S, dark, tol = H.sample(v, t), H.closed(v, t), o.get("tol", 0.02) - 0.0005
@@ -145,6 +180,7 @@ def main():
     game = sys.argv[sys.argv.index("--game") + 1] if "--game" in sys.argv else "D:/Steam/steamapps/common/Dying Light"
     have = H.fitted()
     want = [m for m in SP.SPEC if m not in have] if "--missing" in sys.argv else [a for a in sys.argv[1:] if not a.startswith("--") and a != game]
+    if "--fewer" in sys.argv and not want: want = [m for m in SP.SPEC if m in have and len(have[m]) >= 8 and not SP.SPEC[m].get("raw")]
     parts = MG.read_parts(game, set(want))
     if "--level" in sys.argv:
         parts = MG.read_parts(game, set(have))
@@ -154,6 +190,14 @@ def main():
         return 0
     with tempfile.TemporaryDirectory() as d:
         build(d)
+        if "--fewer" in sys.argv:
+            J = [(d, m, parts[m], SP.SPEC[m], [b for _, b in have[m]]) for m in want]; n = [0, 0, 0]
+            with multiprocessing.Pool(max(1, (os.cpu_count() or 2) - 1)) as pool:
+                for m, k, was, g, why in pool.imap_unordered(fewer, J):
+                    print("%-30s %2d boxes %4.1f mm -> %s   (%s)" % (m, k, 1000 * was, "%2d boxes %4.1f mm" % (len(g[0]), 1000 * g[1]) if g else "stays", why), flush=True)
+                    if g: have[m] = [(have[m][0][0], H.tidy(b)) for b in g[0]]; H.save_fitted(have); n = [n[0] + 1, n[1] + k, n[2] + len(g[0])]
+            print("%d of %d props in fewer boxes: %d before, %d after" % (n[0], len(J), n[1], n[2]))
+            return 0
         J = [(d, m, MG.drawn_or_hull(parts[m]), dict(SP.SPEC.get(m, {}), again=[x for _, x in have[m]] if "--again" in sys.argv else None)) for m in want]
         with multiprocessing.Pool(max(1, (os.cpu_count() or 2) - 1)) as pool:
             for m, g, all_ in pool.imap_unordered(job, J):

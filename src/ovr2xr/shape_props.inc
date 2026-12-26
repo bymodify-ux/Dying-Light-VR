@@ -5,19 +5,19 @@
 // gripM = the part is a bar a hand closes round, this thick; it runs along the box's longest side. The palm faces the bar's axis, the fingers go
 //   round it, anywhere along it. 0 = a hand lies flat on it or takes its edge (grab_zones.inc).
 // Checked both ways, at most 20 mm: what is drawn and lies out of the boxes / the boxes' outer surface and what is drawn:
-//   tire_a                         12 boxes, 15 / 14 mm
+//   tire_a                         10 boxes, 15 / 17 mm
 //   tire_b                         36 boxes, 19 / 19 mm
 //   slums_chair_a                  11 boxes, 19 / 20 mm
 //   furniture_chair_aluminium_a    15 boxes, 15 / 20 mm
 //   cafe_table_a                   12 boxes, 20 / 20 mm
 //   road_sign_stop                  7 boxes, 19 / 13 mm
-//   bucket_b                       11 boxes, 17 / 18 mm
-//   dlc_wl_bucket_a                11 boxes, 17 / 18 mm
+//   bucket_b                       10 boxes, 17 / 18 mm
+//   dlc_wl_bucket_a                10 boxes, 17 / 18 mm
 //   bucket_a                       11 boxes, 10 / 17 mm
 //   bucket_medi_a                  11 boxes, 16 / 18 mm
 //   chiv_bucket                    11 boxes, 12 / 18 mm
 //   dlc_bucket_a                   11 boxes, 12 / 18 mm
-//   growler                        12 boxes,  7 / 18 mm
+//   growler                         5 boxes, 17 / 18 mm
 //   cup_b                           6 boxes,  7 / 16 mm
 //   pottery_a                      16 boxes, 19 / 18 mm
 //   pottery_b                      24 boxes, 20 / 20 mm
@@ -35,21 +35,21 @@
 //   basket_a_medi                  17 boxes, 26 / 26 mm
 //   basket_b_medi                  17 boxes, 19 / 20 mm
 //   basket_bb                      17 boxes, 19 / 20 mm
-//   basket_c_medi                  19 boxes, 19 / 20 mm
-//   basket_cc                      19 boxes, 19 / 20 mm
+//   basket_c_medi                  16 boxes, 19 / 20 mm
+//   basket_cc                      16 boxes, 19 / 20 mm
 //   basket_d                       14 boxes, 19 / 20 mm
 //   basket_b#01                    31 boxes, 30 / 28 mm
-//   basket_c#01                    11 boxes, 25 / 28 mm
+//   basket_c#01                     9 boxes, 24 / 28 mm
 //   box_plastic                     5 boxes,  8 / 16 mm
 //   stadium_trash_bin_a             5 boxes,  2 /  6 mm
 //   dlc_wl_stadium_crate_bottom     7 boxes, 16 / 19 mm
 //   tools_box_b                    11 boxes, 17 / 19 mm
-//   tools_box_d                    12 boxes, 17 / 19 mm
+//   tools_box_d                    11 boxes, 17 / 20 mm
 //   barrel_c                       15 boxes, 23 / 63 mm
 //   dlc_wl_barrel_c                15 boxes, 23 / 63 mm
-//   park_trash_bin_b               27 boxes, 32 / 33 mm
+//   park_trash_bin_b               26 boxes, 30 / 33 mm
 //   carton_box_b                    8 boxes, 16 / 19 mm
-//   carton_box_e                   12 boxes,  9 / 18 mm
+//   carton_box_e                    9 boxes,  9 / 18 mm
 //   crate_b                         7 boxes,  6 / 13 mm
 //   crate_medi_b_opened            11 boxes, 24 / 26 mm
 //   shoping_cart_b                 22 boxes, 18 / 21 mm
@@ -59,8 +59,8 @@
 //   kid_cart_b                     40 boxes, 38 / 54 mm
 //   kid_cart_c                     37 boxes, 30 / 38 mm
 //   carton_box_h                   14 boxes, 18 / 27 mm
-//   carton_box_g                    9 boxes, 19 / 19 mm
-//   carton_box_i                    8 boxes, 24 / 26 mm
+//   carton_box_g                    8 boxes, 19 / 20 mm
+//   carton_box_i                    6 boxes, 24 / 27 mm
 //   carton_box_a                    7 boxes, 10 / 17 mm
 //   files_e                         3 boxes,  1 /  6 mm
 //   barrel_a_medi                  25 boxes, 23 / 30 mm
@@ -68,7 +68,7 @@
 //   files_b                         2 boxes,  6 / 16 mm
 //   school_chair_a                 10 boxes, 18 / 19 mm
 //   school_table_a                  5 boxes,  7 / 18 mm
-//   dlc_fence_old_b                14 boxes, 20 / 20 mm
+//   dlc_fence_old_b                11 boxes, 20 / 21 mm
 //   crate_destr_a                  13 boxes, 31 / 34 mm
 //   ot_barrier_c                   16 boxes, 14 / 22 mm
 //   ot_pillar_office                9 boxes, 15 / 14 mm
@@ -87,11 +87,11 @@
 //   concrete_tube                  12 boxes, 35 / 36 mm
 //   files_d                        11 boxes,  4 /  9 mm
 //   books_b                         7 boxes,  4 /  8 mm
-//   hotel_chair                    11 boxes, 18 / 20 mm
-//   dlc_wl_traffic_cone_a          12 boxes, 19 / 19 mm
-//   traffic_cone_a                 12 boxes, 19 / 19 mm
+//   hotel_chair                     9 boxes, 18 / 20 mm
+//   dlc_wl_traffic_cone_a          11 boxes, 19 / 19 mm
+//   traffic_cone_a                 11 boxes, 19 / 19 mm
 //   magazine_stacks_a               6 boxes,  8 / 19 mm
-//   fence_old_a                    26 boxes, 24 / 25 mm
+//   fence_old_a                    16 boxes, 26 / 26 mm
 //   books_c                         5 boxes, 11 / 16 mm
 //   museum_glass_floor              5 boxes, 47 / 28 mm
 //   stadium_glass                   5 boxes, 47 / 28 mm
@@ -155,7 +155,7 @@
 //   trash_bin_a_flap                4 boxes, 26 / 30 mm
 //   to_carton_box_c                 5 boxes, 21 / 31 mm
 //   int_fan_a                      14 boxes, 39 / 37 mm
-//   item_explosive_a_ho            18 boxes, 30 / 36 mm
+//   item_explosive_a_ho            15 boxes, 34 / 36 mm
 //   to_carton_box_a                 4 boxes, 13 / 27 mm
 //   to_carton_box_b                 4 boxes, 28 / 29 mm
 //   basket_a_seeds_a                6 boxes, 28 / 30 mm
@@ -163,7 +163,7 @@
 //   cardboard_c                     8 boxes, 29 / 29 mm
 //   comercial_stand_a              10 boxes,  4 /  7 mm
 //   ot_office_table_cover_a         5 boxes,  9 /  7 mm
-//   files_c                         8 boxes,  2 /  6 mm
+//   files_c                         7 boxes,  2 /  7 mm
 //   ot_planks_deco_a#01             1 boxes,  2 /  7 mm
 //   furniture_table_a              11 boxes, 34 / 34 mm
 //   ot_office_glass_panel_door      2 boxes, 23 / 24 mm
@@ -176,13 +176,13 @@
 //   wasteland_scarecrow             6 boxes, 52 / 53 mm
 //   hoker_a                        15 boxes, 36 / 34 mm
 //   lab_stool_wheels_a             11 boxes, 29 / 29 mm
-//   bus_c_door_static               8 boxes, 28 / 29 mm
+//   bus_c_door_static               6 boxes, 29 / 30 mm
 //   dlc_fence_old_b_cracked        13 boxes, 20 / 21 mm
 //   rope_barrel_a                  24 boxes, 39 / 42 mm
 //   ot_office_glass_panel_quarter   3 boxes, 20 / 20 mm
 //   cardboard_d                     5 boxes,  9 / 15 mm
-//   comercial_stand_b              12 boxes, 11 / 11 mm
-//   wl_traffic_sign_j               8 boxes, 17 / 18 mm
+//   comercial_stand_b               8 boxes,  9 / 10 mm
+//   wl_traffic_sign_j               6 boxes, 18 / 20 mm
 //   roof_cut_0303_ot_t_historic_barrier  9 boxes,  1 / 93 mm
 //   table_colonial_anm              8 boxes,  1 / 87 mm
 //   table_colonial_a                8 boxes,  1 / 87 mm
@@ -192,12 +192,12 @@
 //   ot_office_table                 5 boxes,  7 / 16 mm
 //   trash_chute                     5 boxes, 12 / 15 mm
 //   ot_office_table_cover_c         2 boxes, 14 / 15 mm
-//   hotel_crate_b                  12 boxes, 19 / 20 mm
+//   hotel_crate_b                   8 boxes, 19 / 19 mm
 //   sun_blinds_c                    4 boxes, 38 / 48 mm
 //   garbage_can_a                  20 boxes, 19 / 20 mm
-//   ot_pillar_office#02             9 boxes, 19 / 19 mm
+//   ot_pillar_office#02             8 boxes, 20 / 19 mm
 //   ot_pillar_office#06             4 boxes, 20 / 18 mm
-//   ot_pillar_office#09             8 boxes, 18 / 19 mm
+//   ot_pillar_office#09             5 boxes, 20 / 20 mm
 //   ot_pillar_office#10             5 boxes, 17 / 18 mm
 //   ot_pillar_office#11             7 boxes, 14 / 17 mm
 //   ot_roof_6x6_destr_b            30 boxes,  9 / 110 mm
@@ -206,18 +206,18 @@
 //   ot_pillar_office#12             3 boxes, 20 / 18 mm
 //   ot_pillar_office#13             6 boxes, 16 / 19 mm
 //   ot_pillar_office#21             5 boxes, 14 / 16 mm
-//   ot_pillar_office#27             8 boxes, 19 / 20 mm
+//   ot_pillar_office#27             7 boxes, 20 / 19 mm
 //   ot_pillar_office#29             5 boxes, 18 / 17 mm
 //   dlc_fence_old_b_pole_b          6 boxes, 14 / 15 mm
 //   furniture_table_small_a        23 boxes, 28 / 29 mm
 //   furniture_mk_chair              9 boxes, 17 / 18 mm
-//   trash_chute_flap               10 boxes, 17 / 18 mm
-//   slums_table_c                  17 boxes, 21 / 21 mm
+//   trash_chute_flap                9 boxes, 17 / 19 mm
+//   slums_table_c                  16 boxes, 22 / 21 mm
 //   dlc_wl_door_barn_b             17 boxes, 30 / 34 mm
-//   tv_lcd_a                        9 boxes, 19 / 19 mm
+//   tv_lcd_a                        8 boxes, 19 / 19 mm
 //   dlc_wl_door_barn_a             10 boxes, 28 / 33 mm
 //   files_g                         5 boxes,  3 /  6 mm
-//   road_sign_noleftturn            8 boxes, 20 / 19 mm
+//   road_sign_noleftturn            7 boxes, 19 / 20 mm
 //   hay_slope_b                    11 boxes, 40 / 40 mm
 //   intr_office_wall_aa#03          3 boxes, 10 / 19 mm
 //   ot_door_dest_a                 14 boxes, 33 / 35 mm
@@ -226,25 +226,25 @@
 //   intr_office_wall_aa#08          4 boxes, 12 / 17 mm
 //   intr_office_wall_aa#13          3 boxes, 12 / 18 mm
 //   intr_office_wall_ab#01          4 boxes,  2 /  7 mm
-//   ot_pillar_office#04             9 boxes, 20 / 19 mm
+//   ot_pillar_office#04             8 boxes, 20 / 19 mm
 //   ot_pillar_office#01            16 boxes, 34 / 73 mm
 //   dlc_fence_old_c_half_a         15 boxes, 18 / 19 mm
-//   basket_b_seeds_a               11 boxes, 19 / 19 mm
+//   basket_b_seeds_a               10 boxes, 19 / 20 mm
 //   cardboard_e                     6 boxes, 11 / 14 mm
 //   ot_office_table_cover_d         3 boxes,  5 /  7 mm
 //   dlc_fence_old_c_cracked        22 boxes, 19 / 19 mm
 //   hay_slope_a                     9 boxes, 15 / 14 mm
-//   cardboard_h                    11 boxes, 19 / 19 mm
-//   hotel_round_table               9 boxes, 13 / 17 mm
-//   office_hanging_lamp            32 boxes, 38 / 40 mm
+//   cardboard_h                     9 boxes, 20 / 20 mm
+//   hotel_round_table               7 boxes, 12 / 17 mm
+//   office_hanging_lamp            26 boxes, 40 / 40 mm
 //   pottery_i                       7 boxes, 17 / 20 mm
 //   dlc_pallet_brick               12 boxes, 30 / 29 mm
 //   files_h                         5 boxes,  3 /  6 mm
 //   hangar_b_roof_b_glass_b        21 boxes, 34 / 35 mm
 //   dlc_wl_ve_van_a_full_door_rl   14 boxes, 18 / 20 mm
 //   dlc_wl_ve_van_a_full_door_rr   14 boxes, 18 / 20 mm
-//   item_acid_a_ho                 15 boxes, 29 / 30 mm
-//   museum_glass_wall_a            31 boxes, 20 / 19 mm
+//   item_acid_a_ho                 14 boxes, 29 / 30 mm
+//   museum_glass_wall_a            16 boxes, 18 / 20 mm
 //   slums_table_a                  21 boxes, 19 / 21 mm
 //   canister_a_ho                  17 boxes, 15 / 20 mm
 //   chemicals_a                     7 boxes, 17 / 22 mm
@@ -254,11 +254,87 @@
 //   hotel_crate_a                  29 boxes, 19 / 21 mm
 //   intr_office_wall_aa#15          3 boxes, 13 / 10 mm
 //   intr_office_wall_aa#19          2 boxes,  9 / 11 mm
+//   carton_box_f                    1 boxes, 13 / 16 mm
+//   carton_box_d                    1 boxes, 16 / 16 mm
+//   box_plastic_closed              1 boxes,  9 / 13 mm
+//   box_plastic_closed_ho           1 boxes,  9 / 13 mm
+//   tools_box_a                     1 boxes, 15 / 15 mm
+//   crate_destr_a#01               10 boxes, 31 / 35 mm
+//   crate_destr_a#02                2 boxes, 32 / 34 mm
+//   crate_destr_a#03                3 boxes, 18 / 18 mm
+//   crate_destr_a#04                1 boxes,  7 / 16 mm
+//   crate_destr_a#05                3 boxes, 24 / 34 mm
+//   crate_destr_a#06                2 boxes, 18 / 19 mm
+//   crate_destr_a#07                3 boxes, 17 / 18 mm
+//   crate_destr_a#08                4 boxes, 24 / 33 mm
+//   crate_destr_a#09                2 boxes, 17 / 18 mm
+//   crate_destr_a#10                3 boxes, 17 / 19 mm
+//   crate_destr_a#11                3 boxes, 17 / 17 mm
+//   crate_destr_a#12                3 boxes, 14 / 17 mm
+//   crate_destr_a#13                3 boxes, 29 / 35 mm
+//   crate_destr_a#14                3 boxes, 12 / 16 mm
+//   crate_destr_a#15                1 boxes,  5 /  8 mm
+//   crate_destr_a#16                3 boxes, 33 / 33 mm
+//   crate_destr_a#17                8 boxes, 23 / 35 mm
+//   crate_destr_a#18                7 boxes, 33 / 36 mm
+//   crate_destr_a#19                5 boxes, 34 / 35 mm
+//   crate_destr_a#21                2 boxes, 14 / 20 mm
+//   crate_destr_a#22                3 boxes, 18 / 20 mm
+//   crate_destr_a#23                1 boxes, 20 / 21 mm
+//   crate_destr_a#24                4 boxes, 27 / 33 mm
+//   crate_destr_a#25                5 boxes, 33 / 35 mm
+//   crate_destr_a#26                2 boxes, 17 / 18 mm
+//   crate_destr_a#27                3 boxes, 19 / 19 mm
+//   newspaper_a                     1 boxes,  8 / 12 mm
+//   newspaper_c                     1 boxes,  8 / 12 mm
+//   snack_box_b                     1 boxes, 16 / 16 mm
+//   ot_pillar_office#05             4 boxes, 28 / 28 mm
+//   ot_pillar_office#07             4 boxes, 29 / 28 mm
+//   ot_pillar_office#08             5 boxes, 30 / 28 mm
+//   ot_pillar_office#14             3 boxes, 29 / 29 mm
+//   ot_pillar_office#15             3 boxes, 28 / 29 mm
+//   ot_pillar_office#16             3 boxes, 18 / 20 mm
+//   ot_pillar_office#17             4 boxes, 29 / 29 mm
+//   ot_pillar_office#18             3 boxes, 26 / 28 mm
+//   ot_pillar_office#19             3 boxes, 29 / 29 mm
+//   ot_pillar_office#20             3 boxes, 19 / 28 mm
+//   ot_pillar_office#22             3 boxes, 20 / 19 mm
+//   ot_pillar_office#23             3 boxes, 27 / 29 mm
+//   ot_pillar_office#24             3 boxes, 18 / 19 mm
+//   ot_pillar_office#25             4 boxes, 28 / 28 mm
+//   ot_pillar_office#26             5 boxes, 30 / 29 mm
+//   ot_pillar_office#28             3 boxes, 23 / 28 mm
+//   ot_pillar_office#30             3 boxes, 24 / 29 mm
+//   ot_pillar_office#31             4 boxes, 28 / 28 mm
+//   ot_pillar_office#32             4 boxes, 24 / 28 mm
+//   ot_barrier_c#02                 4 boxes, 19 / 20 mm
+//   ot_barrier_c#03                 7 boxes, 18 / 20 mm
+//   ot_barrier_c#05                 2 boxes, 14 / 11 mm
+//   ot_barrier_c#06                 1 boxes, 10 / 12 mm
+//   intr_office_wall_aa#02          2 boxes, 18 / 19 mm
+//   intr_office_wall_aa#04          4 boxes, 18 / 20 mm
+//   intr_office_wall_aa#06          4 boxes,  9 / 19 mm
+//   intr_office_wall_aa#07          3 boxes, 16 / 17 mm
+//   intr_office_wall_aa#09          4 boxes, 17 / 19 mm
+//   intr_office_wall_aa#10          3 boxes,  4 /  8 mm
+//   intr_office_wall_aa#11          3 boxes, 12 / 15 mm
+//   intr_office_wall_aa#12          3 boxes, 19 / 18 mm
+//   intr_office_wall_aa#14          3 boxes, 20 / 19 mm
+//   intr_office_wall_aa#16          4 boxes, 15 / 18 mm
+//   intr_office_wall_aa#17          3 boxes, 14 / 20 mm
+//   intr_office_wall_aa#18          3 boxes, 19 / 19 mm
+//   intr_office_wall_aa#20          3 boxes, 18 / 19 mm
+//   intr_office_wall_aa#21          3 boxes, 18 / 19 mm
+//   intr_office_wall_aa#22          3 boxes, 13 / 18 mm
+//   barrel_c_medi                  26 boxes, 45 / 80 mm
+//   barrel_cc                      26 boxes, 45 / 80 mm
 // Left out: its loose straw has no boxes: hay_cube_a, dlc_wl_hay_cube.
 // Left out: its splinters have no boxes: window_wood_dest_a.
 // Left out: its wire handle has no box: no prop has a swinging handle: bucket_b, bucket_a, bucket_medi_a, chiv_bucket.
 // Left out: the burnt planks that stick out of it have no boxes: barrel_c.
 // Left out: the lining inside its cot has no boxes: kid_cart_b.
+// Left out: the loose flat triangles that draw the cracks in its glass have no boxes: museum_glass_wall_a.
+// Left out: the staves fallen into it have no boxes: barrel_c_medi.
 // Left out: the tins hung from its arms on strings have no boxes: wasteland_scarecrow.
 // Left out: thin torn flaps have no boxes: cardboard_a.
 // Left out: three staves fallen into it have no boxes: barrel_b_medi.
@@ -368,6 +444,36 @@
 // Wider than 20 mm: slums_table_a, at most 21 mm: rough planks.
 // Wider than 20 mm: chemicals_a, at most 23 mm: its rounded edges.
 // Wider than 20 mm: hotel_crate_a, at most 21 mm: the bars of its grille.
+// Wider than 20 mm: crate_destr_a#01, at most 35 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#02, at most 35 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#05, at most 35 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#08, at most 35 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#13, at most 35 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#16, at most 35 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#17, at most 35 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#18, at most 36 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#19, at most 35 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#23, at most 21 mm: a splinter.
+// Wider than 20 mm: crate_destr_a#24, at most 35 mm: splintered planks.
+// Wider than 20 mm: crate_destr_a#25, at most 35 mm: splintered planks.
+// Wider than 20 mm: ot_pillar_office#05, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#07, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#08, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#14, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#15, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#17, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#18, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#19, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#20, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#23, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#25, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#26, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#28, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#30, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#31, at most 30 mm: its broken edge.
+// Wider than 20 mm: ot_pillar_office#32, at most 30 mm: its broken edge.
+// Wider than 20 mm: barrel_c_medi, at most 80 mm: a barrel with a belly, a slit where a stave snapped off is closed; its hoops stand free over the open top.
+// Rolls: barrel_c 27 / 39, barrel_a_medi 21 / 2, barrel_b_medi 31 / 27, barrel_c_medi 30 / 26. How far the middle rises over its widest flat, and how far its outline stands out past the drawn round, mm.
 // A thing 3 cm thick can slip out between the boxes of museum_wase_c: a tall vase with a neck of 8 cm. Of no other container: each was tried with a ball that wide.
 // A thing 3 cm thick can slip out between the boxes of park_trash_bin_b: a closed bin, nothing falls out of it but at the seams of its lid. Of no other container: each was tried with a ball that wide.
 // A thing 3 cm thick can slip out between the boxes of crate_medi_b_opened: gaps between its planks. Of no other container: each was tried with a ball that wide.
@@ -375,18 +481,16 @@
 constexpr int kShapeMostBoxes = 40;       // of one mesh
 struct ShapeBox { const char* mesh; float c[3], q[4], half[3], gripM; const char* what; };
 const ShapeBox kShapeBoxes[] = {
-    { "tire_a", { 0.006f, -0.111f, -0.099f }, { 0.1950f, 0.0000f, 0.0000f, 0.9808f }, { 0.083f, 0.084f, 0.094f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, -0.027f, -0.208f }, { -0.3216f, 0.0000f, 0.0000f, 0.9469f }, { 0.083f, 0.094f, 0.084f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, 0.101f, -0.261f }, { -0.0655f, 0.0000f, 0.0000f, 0.9979f }, { 0.083f, 0.094f, 0.084f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, 0.238f, -0.243f }, { 0.1950f, 0.0000f, 0.0000f, 0.9808f }, { 0.083f, 0.094f, 0.084f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, 0.347f, -0.159f }, { -0.3216f, 0.0000f, 0.0000f, 0.9469f }, { 0.083f, 0.084f, 0.094f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, 0.400f, -0.032f }, { -0.0655f, 0.0000f, 0.0000f, 0.9979f }, { 0.083f, 0.084f, 0.094f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, 0.382f, 0.105f }, { 0.1950f, 0.0000f, 0.0000f, 0.9808f }, { 0.083f, 0.084f, 0.094f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, 0.298f, 0.215f }, { -0.3216f, 0.0000f, 0.0000f, 0.9469f }, { 0.083f, 0.094f, 0.084f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, 0.170f, 0.268f }, { -0.0655f, 0.0000f, 0.0000f, 0.9979f }, { 0.083f, 0.094f, 0.084f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, 0.033f, 0.250f }, { 0.1950f, 0.0000f, 0.0000f, 0.9808f }, { 0.083f, 0.094f, 0.084f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, -0.076f, 0.166f }, { -0.3216f, 0.0000f, 0.0000f, 0.9469f }, { 0.083f, 0.084f, 0.094f }, 0.000f, "tyre" },
-    { "tire_a", { 0.006f, -0.129f, 0.038f }, { -0.0655f, 0.0000f, 0.0000f, 0.9979f }, { 0.083f, 0.084f, 0.094f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, -0.104f, -0.111f }, { 0.2206f, 0.0000f, 0.0000f, 0.9754f }, { 0.083f, 0.083f, 0.113f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, 0.009f, -0.230f }, { -0.2463f, 0.0000f, 0.0000f, 0.9692f }, { 0.083f, 0.113f, 0.083f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, 0.170f, -0.259f }, { 0.0653f, 0.0000f, 0.0000f, 0.9979f }, { 0.083f, 0.113f, 0.083f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, 0.318f, -0.189f }, { 0.3704f, 0.0000f, 0.0000f, 0.9289f }, { 0.083f, 0.113f, 0.083f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, 0.396f, -0.045f }, { -0.0916f, 0.0000f, 0.0000f, 0.9958f }, { 0.083f, 0.083f, 0.113f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, 0.375f, 0.117f }, { 0.2206f, 0.0000f, 0.0000f, 0.9754f }, { 0.083f, 0.083f, 0.113f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, 0.262f, 0.236f }, { -0.2463f, 0.0000f, 0.0000f, 0.9692f }, { 0.083f, 0.113f, 0.083f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, 0.101f, 0.266f }, { 0.0653f, 0.0000f, 0.0000f, 0.9979f }, { 0.083f, 0.113f, 0.083f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, -0.047f, 0.195f }, { 0.3704f, 0.0000f, 0.0000f, 0.9289f }, { 0.083f, 0.113f, 0.083f }, 0.000f, "tyre" },
+    { "tire_a", { 0.006f, -0.125f, 0.052f }, { -0.0916f, 0.0000f, 0.0000f, 0.9958f }, { 0.083f, 0.083f, 0.113f }, 0.000f, "tyre" },
     { "tire_b", { -0.301f, 0.348f, -0.187f }, { -0.2954f, -0.2743f, 0.2080f, 0.8912f }, { 0.093f, 0.085f, 0.085f }, 0.000f, "tyre 0" },
     { "tire_b", { -0.180f, 0.404f, -0.162f }, { -0.3392f, -0.0343f, 0.1245f, 0.9318f }, { 0.093f, 0.085f, 0.085f }, 0.000f, "tyre 0" },
     { "tire_b", { -0.047f, 0.416f, -0.192f }, { -0.3599f, 0.2080f, 0.0324f, 0.9089f }, { 0.093f, 0.085f, 0.085f }, 0.000f, "tyre 0" },
@@ -468,28 +572,26 @@ const ShapeBox kShapeBoxes[] = {
     { "road_sign_stop", { -0.054f, 2.566f, -0.004f }, { 0.3827f, 0.0000f, 0.0000f, 0.9239f }, { 0.013f, 0.429f, 0.178f }, 0.000f, "plate" },
     { "road_sign_stop", { -0.019f, 2.395f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.005f, 0.016f, 0.060f }, 0.031f, "clamp" },
     { "road_sign_stop", { -0.019f, 2.689f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.005f, 0.016f, 0.060f }, 0.031f, "clamp" },
-    { "bucket_b", { 0.156f, 0.216f, -0.006f }, { 0.0202f, 0.0295f, -0.0779f, 0.9963f }, { 0.007f, 0.174f, 0.033f }, 0.066f, "" },
-    { "bucket_b", { 0.112f, 0.204f, 0.098f }, { 0.0303f, -0.3433f, -0.0719f, 0.9360f }, { 0.007f, 0.155f, 0.077f }, 0.000f, "" },
-    { "bucket_b", { -0.003f, 0.199f, 0.154f }, { 0.0788f, -0.0071f, 0.0096f, 0.9968f }, { 0.060f, 0.159f, 0.007f }, 0.000f, "" },
-    { "bucket_b", { -0.116f, 0.203f, 0.093f }, { 0.0310f, 0.3350f, 0.0718f, 0.9390f }, { 0.007f, 0.156f, 0.073f }, 0.000f, "" },
-    { "bucket_b", { -0.154f, 0.218f, 0.000f }, { -0.0695f, -0.0275f, 0.0765f, 0.9943f }, { 0.007f, 0.163f, 0.044f }, 0.000f, "" },
-    { "bucket_b", { -0.103f, 0.180f, -0.103f }, { -0.0535f, -0.3745f, 0.0664f, 0.9233f }, { 0.007f, 0.179f, 0.070f }, 0.000f, "" },
-    { "bucket_b", { 0.007f, 0.204f, -0.154f }, { -0.0811f, -0.0313f, -0.0107f, 0.9962f }, { 0.057f, 0.155f, 0.007f }, 0.000f, "" },
-    { "bucket_b", { 0.112f, 0.198f, -0.095f }, { -0.0200f, 0.3369f, -0.0747f, 0.9384f }, { 0.007f, 0.159f, 0.070f }, 0.000f, "" },
-    { "bucket_b", { 0.001f, 0.022f, 0.000f }, { -0.0082f, -0.0956f, -0.0041f, 0.9954f }, { 0.136f, 0.021f, 0.063f }, 0.000f, "" },
-    { "bucket_b", { 0.001f, 0.022f, 0.000f }, { 0.0000f, -0.3483f, 0.0000f, 0.9374f }, { 0.065f, 0.022f, 0.136f }, 0.000f, "" },
-    { "bucket_b", { 0.001f, 0.022f, 0.000f }, { 0.0000f, 0.1706f, 0.0000f, 0.9853f }, { 0.063f, 0.021f, 0.136f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { 0.156f, 0.216f, -0.006f }, { 0.0202f, 0.0295f, -0.0779f, 0.9963f }, { 0.007f, 0.174f, 0.033f }, 0.066f, "" },
-    { "dlc_wl_bucket_a", { 0.112f, 0.204f, 0.098f }, { 0.0303f, -0.3433f, -0.0719f, 0.9360f }, { 0.007f, 0.155f, 0.077f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { -0.003f, 0.199f, 0.154f }, { 0.0788f, -0.0071f, 0.0096f, 0.9968f }, { 0.060f, 0.159f, 0.007f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { -0.116f, 0.203f, 0.093f }, { 0.0310f, 0.3350f, 0.0718f, 0.9390f }, { 0.007f, 0.156f, 0.073f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { -0.154f, 0.218f, 0.000f }, { -0.0695f, -0.0275f, 0.0765f, 0.9943f }, { 0.007f, 0.163f, 0.044f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { -0.103f, 0.180f, -0.103f }, { -0.0535f, -0.3745f, 0.0664f, 0.9233f }, { 0.007f, 0.179f, 0.070f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { 0.007f, 0.204f, -0.154f }, { -0.0811f, -0.0313f, -0.0107f, 0.9962f }, { 0.057f, 0.155f, 0.007f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { 0.112f, 0.198f, -0.095f }, { -0.0200f, 0.3369f, -0.0747f, 0.9384f }, { 0.007f, 0.159f, 0.070f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { 0.001f, 0.022f, 0.000f }, { -0.0082f, -0.0956f, -0.0041f, 0.9954f }, { 0.136f, 0.021f, 0.063f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { 0.001f, 0.022f, 0.000f }, { 0.0000f, -0.3483f, 0.0000f, 0.9374f }, { 0.065f, 0.022f, 0.136f }, 0.000f, "" },
-    { "dlc_wl_bucket_a", { 0.001f, 0.022f, 0.000f }, { 0.0000f, 0.1706f, 0.0000f, 0.9853f }, { 0.063f, 0.021f, 0.136f }, 0.000f, "" },
+    { "bucket_b", { 0.156f, 0.217f, -0.006f }, { 0.0230f, 0.0293f, -0.0780f, 0.9963f }, { 0.007f, 0.173f, 0.033f }, 0.067f, "" },
+    { "bucket_b", { 0.109f, 0.179f, 0.095f }, { 0.0280f, -0.3497f, -0.0669f, 0.9341f }, { 0.007f, 0.179f, 0.076f }, 0.000f, "" },
+    { "bucket_b", { -0.014f, 0.181f, 0.145f }, { 0.0817f, -0.0392f, -0.0180f, 0.9957f }, { 0.066f, 0.179f, 0.007f }, 0.000f, "" },
+    { "bucket_b", { -0.112f, 0.181f, 0.093f }, { 0.0049f, 0.3329f, 0.0810f, 0.9395f }, { 0.007f, 0.179f, 0.070f }, 0.000f, "" },
+    { "bucket_b", { -0.154f, 0.215f, -0.001f }, { -0.0695f, -0.0275f, 0.0765f, 0.9943f }, { 0.007f, 0.166f, 0.045f }, 0.000f, "" },
+    { "bucket_b", { -0.103f, 0.180f, -0.106f }, { -0.0445f, -0.3785f, 0.0608f, 0.9225f }, { 0.007f, 0.179f, 0.068f }, 0.000f, "" },
+    { "bucket_b", { 0.008f, 0.201f, -0.148f }, { -0.0812f, -0.0366f, -0.0102f, 0.9960f }, { 0.061f, 0.159f, 0.007f }, 0.000f, "" },
+    { "bucket_b", { 0.108f, 0.180f, -0.095f }, { -0.0089f, 0.3429f, -0.0785f, 0.9360f }, { 0.007f, 0.178f, 0.069f }, 0.000f, "" },
+    { "bucket_b", { 0.000f, 0.023f, -0.001f }, { -0.0038f, -0.2317f, -0.0028f, 0.9728f }, { 0.124f, 0.021f, 0.086f }, 0.000f, "" },
+    { "bucket_b", { 0.000f, 0.022f, 0.000f }, { 0.0000f, -0.2216f, 0.0000f, 0.9751f }, { 0.082f, 0.021f, 0.128f }, 0.000f, "" },
+    { "dlc_wl_bucket_a", { 0.156f, 0.217f, -0.006f }, { 0.0230f, 0.0293f, -0.0780f, 0.9963f }, { 0.007f, 0.173f, 0.033f }, 0.067f, "" },
+    { "dlc_wl_bucket_a", { 0.109f, 0.179f, 0.095f }, { 0.0280f, -0.3497f, -0.0669f, 0.9341f }, { 0.007f, 0.179f, 0.076f }, 0.000f, "" },
+    { "dlc_wl_bucket_a", { -0.014f, 0.181f, 0.145f }, { 0.0817f, -0.0392f, -0.0180f, 0.9957f }, { 0.066f, 0.179f, 0.007f }, 0.000f, "" },
+    { "dlc_wl_bucket_a", { -0.112f, 0.181f, 0.093f }, { 0.0049f, 0.3329f, 0.0810f, 0.9395f }, { 0.007f, 0.179f, 0.070f }, 0.000f, "" },
+    { "dlc_wl_bucket_a", { -0.154f, 0.215f, -0.001f }, { -0.0695f, -0.0275f, 0.0765f, 0.9943f }, { 0.007f, 0.166f, 0.045f }, 0.000f, "" },
+    { "dlc_wl_bucket_a", { -0.103f, 0.180f, -0.106f }, { -0.0445f, -0.3785f, 0.0608f, 0.9225f }, { 0.007f, 0.179f, 0.068f }, 0.000f, "" },
+    { "dlc_wl_bucket_a", { 0.008f, 0.201f, -0.148f }, { -0.0812f, -0.0366f, -0.0102f, 0.9960f }, { 0.061f, 0.159f, 0.007f }, 0.000f, "" },
+    { "dlc_wl_bucket_a", { 0.108f, 0.180f, -0.095f }, { -0.0089f, 0.3429f, -0.0785f, 0.9360f }, { 0.007f, 0.178f, 0.069f }, 0.000f, "" },
+    { "dlc_wl_bucket_a", { 0.000f, 0.023f, -0.001f }, { -0.0038f, -0.2317f, -0.0028f, 0.9728f }, { 0.124f, 0.021f, 0.086f }, 0.000f, "" },
+    { "dlc_wl_bucket_a", { 0.000f, 0.022f, 0.000f }, { 0.0000f, -0.2216f, 0.0000f, 0.9751f }, { 0.082f, 0.021f, 0.128f }, 0.000f, "" },
     { "bucket_a", { 0.158f, 0.178f, 0.001f }, { -0.0002f, -0.0088f, -0.0268f, 0.9996f }, { 0.007f, 0.178f, 0.058f }, 0.000f, "" },
     { "bucket_a", { 0.115f, 0.179f, 0.108f }, { 0.0090f, -0.3650f, -0.0218f, 0.9307f }, { 0.008f, 0.178f, 0.058f }, 0.000f, "" },
     { "bucket_a", { 0.002f, 0.178f, 0.156f }, { 0.0256f, 0.0078f, 0.0002f, 0.9996f }, { 0.063f, 0.178f, 0.009f }, 0.000f, "" },
@@ -534,18 +636,11 @@ const ShapeBox kShapeBoxes[] = {
     { "dlc_bucket_a", { 0.000f, 0.018f, 0.002f }, { -0.0007f, -0.0498f, -0.0030f, 0.9988f }, { 0.184f, 0.017f, 0.058f }, 0.000f, "" },
     { "dlc_bucket_a", { 0.000f, 0.018f, 0.000f }, { 0.0000f, -0.2991f, 0.0000f, 0.9542f }, { 0.085f, 0.018f, 0.166f }, 0.000f, "" },
     { "dlc_bucket_a", { 0.002f, 0.019f, 0.000f }, { -0.0017f, 0.2954f, -0.0063f, 0.9554f }, { 0.078f, 0.017f, 0.170f }, 0.000f, "" },
-    { "growler", { 0.066f, 0.063f, 0.000f }, { -0.0016f, 0.0096f, -0.1527f, 0.9882f }, { 0.016f, 0.060f, 0.007f }, 0.032f, "" },
-    { "growler", { 0.045f, 0.078f, 0.017f }, { -0.0260f, -0.2285f, -0.0059f, 0.9732f }, { 0.007f, 0.075f, 0.021f }, 0.043f, "" },
-    { "growler", { 0.019f, 0.077f, 0.045f }, { -0.0116f, -0.3628f, -0.0155f, 0.9317f }, { 0.007f, 0.076f, 0.007f }, 0.015f, "" },
-    { "growler", { -0.009f, 0.078f, 0.047f }, { 0.0050f, -0.0851f, -0.0098f, 0.9963f }, { 0.012f, 0.076f, 0.007f }, 0.025f, "" },
-    { "growler", { -0.040f, 0.077f, 0.031f }, { 0.0143f, 0.3097f, -0.0062f, 0.9507f }, { 0.007f, 0.076f, 0.013f }, 0.026f, "" },
-    { "growler", { -0.053f, 0.077f, 0.002f }, { 0.0009f, 0.1908f, 0.0005f, 0.9816f }, { 0.007f, 0.075f, 0.007f }, 0.015f, "" },
-    { "growler", { -0.044f, 0.077f, -0.028f }, { -0.0092f, 0.2526f, -0.0106f, 0.9675f }, { 0.007f, 0.076f, 0.007f }, 0.015f, "" },
-    { "growler", { -0.013f, 0.077f, -0.045f }, { -0.0069f, 0.1387f, -0.0028f, 0.9903f }, { 0.020f, 0.075f, 0.007f }, 0.040f, "" },
-    { "growler", { 0.024f, 0.077f, -0.043f }, { -0.0059f, 0.0892f, -0.0118f, 0.9959f }, { 0.007f, 0.076f, 0.007f }, 0.014f, "" },
-    { "growler", { 0.046f, 0.077f, -0.024f }, { -0.0134f, 0.0713f, 0.0067f, 0.9973f }, { 0.007f, 0.076f, 0.007f }, 0.015f, "" },
-    { "growler", { -0.007f, 0.010f, -0.011f }, { 0.0134f, 0.2821f, -0.0013f, 0.9593f }, { 0.046f, 0.007f, 0.031f }, 0.062f, "" },
-    { "growler", { -0.005f, 0.009f, 0.020f }, { -0.0221f, -0.1720f, -0.0039f, 0.9848f }, { 0.032f, 0.007f, 0.023f }, 0.000f, "" },
+    { "growler", { 0.061f, 0.089f, 0.002f }, { 0.0122f, 0.0936f, -0.0084f, 0.9955f }, { 0.020f, 0.051f, 0.012f }, 0.040f, "" },
+    { "growler", { 0.007f, 0.078f, 0.045f }, { 0.0114f, 0.0796f, -0.0080f, 0.9967f }, { 0.035f, 0.076f, 0.007f }, 0.070f, "" },
+    { "growler", { -0.047f, 0.077f, -0.001f }, { -0.0046f, -0.0053f, 0.0027f, 1.0000f }, { 0.007f, 0.076f, 0.035f }, 0.071f, "" },
+    { "growler", { 0.011f, 0.078f, -0.046f }, { -0.0018f, -0.1290f, -0.0071f, 0.9916f }, { 0.035f, 0.076f, 0.007f }, 0.070f, "" },
+    { "growler", { 0.002f, 0.016f, 0.002f }, { 0.0057f, -0.0743f, 0.0136f, 0.9971f }, { 0.045f, 0.014f, 0.037f }, 0.073f, "" },
     { "cup_b", { -0.002f, 0.009f, -0.002f }, { 0.0000f, -0.0758f, 0.0000f, 0.9971f }, { 0.029f, 0.009f, 0.026f }, 0.000f, "" },
     { "cup_b", { 0.037f, 0.024f, 0.011f }, { -0.0173f, -0.1943f, -0.0424f, 0.9799f }, { 0.008f, 0.014f, 0.020f }, 0.000f, "" },
     { "cup_b", { -0.034f, 0.024f, 0.010f }, { 0.0002f, 0.1465f, 0.0522f, 0.9878f }, { 0.007f, 0.015f, 0.018f }, 0.000f, "" },
@@ -850,44 +945,38 @@ const ShapeBox kShapeBoxes[] = {
     { "basket_bb", { 0.062f, 0.397f, 0.274f }, { -0.2213f, 0.0729f, -0.2920f, 0.9276f }, { 0.083f, 0.014f, 0.015f }, 0.030f, "" },
     { "basket_bb", { -0.063f, 0.397f, -0.276f }, { -0.1247f, -0.0335f, 0.3074f, 0.9428f }, { 0.084f, 0.015f, 0.013f }, 0.030f, "" },
     { "basket_bb", { 0.095f, 0.362f, -0.268f }, { -0.0863f, 0.0846f, 0.3064f, 0.9442f }, { 0.019f, 0.095f, 0.016f }, 0.037f, "" },
-    { "basket_c_medi", { 0.286f, 0.175f, -0.014f }, { 0.0085f, -0.0008f, -0.1552f, 0.9878f }, { 0.015f, 0.169f, 0.132f }, 0.000f, "" },
-    { "basket_c_medi", { 0.275f, 0.179f, 0.161f }, { 0.0783f, -0.1291f, -0.1507f, 0.9770f }, { 0.015f, 0.169f, 0.060f }, 0.000f, "" },
-    { "basket_c_medi", { 0.203f, 0.181f, 0.231f }, { 0.1353f, 0.1500f, -0.1021f, 0.9741f }, { 0.063f, 0.168f, 0.018f }, 0.000f, "" },
-    { "basket_c_medi", { 0.017f, 0.197f, 0.258f }, { 0.1491f, 0.0042f, 0.0459f, 0.9877f }, { 0.153f, 0.152f, 0.017f }, 0.000f, "" },
-    { "basket_c_medi", { -0.164f, 0.205f, 0.249f }, { 0.1255f, -0.1154f, 0.1297f, 0.9768f }, { 0.106f, 0.148f, 0.017f }, 0.000f, "" },
-    { "basket_c_medi", { -0.273f, 0.178f, 0.165f }, { 0.0799f, 0.1463f, 0.1579f, 0.9733f }, { 0.016f, 0.167f, 0.065f }, 0.000f, "" },
-    { "basket_c_medi", { -0.288f, 0.175f, 0.008f }, { 0.0067f, 0.0010f, 0.1567f, 0.9876f }, { 0.014f, 0.171f, 0.110f }, 0.000f, "" },
-    { "basket_c_medi", { -0.276f, 0.181f, -0.147f }, { -0.0565f, -0.1424f, 0.1548f, 0.9760f }, { 0.016f, 0.165f, 0.073f }, 0.000f, "" },
-    { "basket_c_medi", { -0.193f, 0.183f, -0.235f }, { -0.1371f, 0.1401f, 0.1019f, 0.9753f }, { 0.071f, 0.165f, 0.018f }, 0.000f, "" },
-    { "basket_c_medi", { -0.001f, 0.195f, -0.259f }, { -0.1419f, -0.0056f, -0.0383f, 0.9891f }, { 0.138f, 0.151f, 0.017f }, 0.000f, "" },
-    { "basket_c_medi", { 0.198f, 0.182f, -0.231f }, { -0.1373f, -0.1368f, -0.0956f, 0.9764f }, { 0.071f, 0.169f, 0.017f }, 0.000f, "" },
-    { "basket_c_medi", { 0.276f, 0.194f, -0.180f }, { -0.0753f, 0.1720f, -0.1534f, 0.9702f }, { 0.015f, 0.152f, 0.056f }, 0.000f, "" },
-    { "basket_c_medi", { -0.001f, 0.024f, 0.003f }, { 0.0000f, -0.0020f, 0.0000f, 1.0000f }, { 0.222f, 0.021f, 0.182f }, 0.000f, "" },
-    { "basket_c_medi", { -0.007f, 0.029f, 0.000f }, { -0.0056f, -0.0070f, -0.0054f, 0.9999f }, { 0.193f, 0.015f, 0.207f }, 0.000f, "" },
-    { "basket_c_medi", { -0.067f, 0.436f, 0.301f }, { 0.2538f, 0.0861f, 0.2851f, 0.9202f }, { 0.091f, 0.015f, 0.013f }, 0.030f, "" },
-    { "basket_c_medi", { 0.108f, 0.393f, 0.295f }, { 0.1111f, -0.1867f, 0.3126f, 0.9247f }, { 0.021f, 0.113f, 0.013f }, 0.041f, "" },
-    { "basket_c_medi", { 0.120f, 0.373f, -0.293f }, { -0.0527f, -0.0839f, 0.2213f, 0.9702f }, { 0.018f, 0.079f, 0.022f }, 0.043f, "" },
-    { "basket_c_medi", { 0.001f, 0.461f, -0.301f }, { 0.2416f, -0.0014f, 0.0063f, 0.9704f }, { 0.080f, 0.017f, 0.015f }, 0.033f, "" },
-    { "basket_c_medi", { -0.120f, 0.376f, -0.293f }, { -0.0227f, 0.1179f, -0.2223f, 0.9676f }, { 0.015f, 0.079f, 0.024f }, 0.047f, "" },
-    { "basket_cc", { 0.286f, 0.175f, -0.014f }, { 0.0085f, -0.0008f, -0.1552f, 0.9878f }, { 0.015f, 0.169f, 0.132f }, 0.000f, "" },
-    { "basket_cc", { 0.275f, 0.179f, 0.161f }, { 0.0783f, -0.1291f, -0.1507f, 0.9770f }, { 0.015f, 0.169f, 0.060f }, 0.000f, "" },
-    { "basket_cc", { 0.203f, 0.181f, 0.231f }, { 0.1353f, 0.1500f, -0.1021f, 0.9741f }, { 0.063f, 0.168f, 0.018f }, 0.000f, "" },
-    { "basket_cc", { 0.017f, 0.197f, 0.258f }, { 0.1491f, 0.0042f, 0.0459f, 0.9877f }, { 0.153f, 0.152f, 0.017f }, 0.000f, "" },
-    { "basket_cc", { -0.164f, 0.205f, 0.249f }, { 0.1255f, -0.1154f, 0.1297f, 0.9768f }, { 0.106f, 0.148f, 0.017f }, 0.000f, "" },
-    { "basket_cc", { -0.273f, 0.178f, 0.165f }, { 0.0799f, 0.1463f, 0.1579f, 0.9733f }, { 0.016f, 0.167f, 0.065f }, 0.000f, "" },
-    { "basket_cc", { -0.288f, 0.175f, 0.008f }, { 0.0067f, 0.0010f, 0.1567f, 0.9876f }, { 0.014f, 0.171f, 0.110f }, 0.000f, "" },
-    { "basket_cc", { -0.276f, 0.181f, -0.147f }, { -0.0565f, -0.1424f, 0.1548f, 0.9760f }, { 0.016f, 0.165f, 0.073f }, 0.000f, "" },
-    { "basket_cc", { -0.193f, 0.183f, -0.235f }, { -0.1371f, 0.1401f, 0.1019f, 0.9753f }, { 0.071f, 0.165f, 0.018f }, 0.000f, "" },
-    { "basket_cc", { -0.001f, 0.195f, -0.259f }, { -0.1419f, -0.0056f, -0.0383f, 0.9891f }, { 0.138f, 0.151f, 0.017f }, 0.000f, "" },
-    { "basket_cc", { 0.198f, 0.182f, -0.231f }, { -0.1373f, -0.1368f, -0.0956f, 0.9764f }, { 0.071f, 0.169f, 0.017f }, 0.000f, "" },
-    { "basket_cc", { 0.276f, 0.194f, -0.180f }, { -0.0753f, 0.1720f, -0.1534f, 0.9702f }, { 0.015f, 0.152f, 0.056f }, 0.000f, "" },
-    { "basket_cc", { -0.001f, 0.024f, 0.003f }, { 0.0000f, -0.0020f, 0.0000f, 1.0000f }, { 0.222f, 0.021f, 0.182f }, 0.000f, "" },
-    { "basket_cc", { -0.007f, 0.029f, 0.000f }, { -0.0056f, -0.0070f, -0.0054f, 0.9999f }, { 0.193f, 0.015f, 0.207f }, 0.000f, "" },
-    { "basket_cc", { -0.067f, 0.436f, 0.301f }, { 0.2538f, 0.0861f, 0.2851f, 0.9202f }, { 0.091f, 0.015f, 0.013f }, 0.030f, "" },
-    { "basket_cc", { 0.108f, 0.393f, 0.295f }, { 0.1111f, -0.1867f, 0.3126f, 0.9247f }, { 0.021f, 0.113f, 0.013f }, 0.041f, "" },
-    { "basket_cc", { 0.120f, 0.373f, -0.293f }, { -0.0527f, -0.0839f, 0.2213f, 0.9702f }, { 0.018f, 0.079f, 0.022f }, 0.043f, "" },
-    { "basket_cc", { 0.001f, 0.461f, -0.301f }, { 0.2416f, -0.0014f, 0.0063f, 0.9704f }, { 0.080f, 0.017f, 0.015f }, 0.033f, "" },
-    { "basket_cc", { -0.120f, 0.376f, -0.293f }, { -0.0227f, 0.1179f, -0.2223f, 0.9676f }, { 0.015f, 0.079f, 0.024f }, 0.047f, "" },
+    { "basket_c_medi", { 0.280f, 0.173f, -0.055f }, { -0.0198f, 0.0473f, -0.1734f, 0.9835f }, { 0.015f, 0.167f, 0.145f }, 0.000f, "" },
+    { "basket_c_medi", { 0.278f, 0.179f, 0.142f }, { 0.0873f, -0.1073f, -0.1480f, 0.9793f }, { 0.014f, 0.167f, 0.080f }, 0.000f, "" },
+    { "basket_c_medi", { 0.212f, 0.189f, 0.231f }, { 0.1415f, 0.1561f, -0.0861f, 0.9738f }, { 0.055f, 0.160f, 0.019f }, 0.000f, "" },
+    { "basket_c_medi", { 0.005f, 0.195f, 0.258f }, { 0.1494f, 0.0036f, 0.0065f, 0.9888f }, { 0.155f, 0.155f, 0.017f }, 0.000f, "" },
+    { "basket_c_medi", { -0.168f, 0.207f, 0.249f }, { 0.1259f, -0.1100f, 0.1202f, 0.9786f }, { 0.104f, 0.147f, 0.018f }, 0.000f, "" },
+    { "basket_c_medi", { -0.275f, 0.176f, 0.158f }, { 0.0881f, 0.1322f, 0.1557f, 0.9750f }, { 0.017f, 0.168f, 0.068f }, 0.000f, "" },
+    { "basket_c_medi", { -0.286f, 0.172f, -0.004f }, { 0.0074f, -0.0013f, 0.1683f, 0.9857f }, { 0.015f, 0.173f, 0.106f }, 0.000f, "" },
+    { "basket_c_medi", { -0.275f, 0.187f, -0.156f }, { -0.0625f, -0.1434f, 0.1539f, 0.9756f }, { 0.017f, 0.160f, 0.064f }, 0.000f, "" },
+    { "basket_c_medi", { -0.169f, 0.203f, -0.246f }, { -0.1371f, 0.1220f, 0.1088f, 0.9770f }, { 0.102f, 0.152f, 0.018f }, 0.000f, "" },
+    { "basket_c_medi", { -0.007f, 0.192f, -0.258f }, { -0.1452f, 0.0037f, 0.0065f, 0.9894f }, { 0.146f, 0.152f, 0.016f }, 0.000f, "" },
+    { "basket_c_medi", { 0.181f, 0.209f, -0.243f }, { -0.1334f, -0.1464f, -0.1037f, 0.9747f }, { 0.109f, 0.145f, 0.016f }, 0.000f, "" },
+    { "basket_c_medi", { -0.001f, 0.024f, 0.001f }, { -0.0006f, 0.0078f, -0.0005f, 1.0000f }, { 0.207f, 0.021f, 0.196f }, 0.000f, "" },
+    { "basket_c_medi", { -0.070f, 0.434f, 0.301f }, { 0.0066f, -0.0009f, 0.3103f, 0.9506f }, { 0.088f, 0.015f, 0.015f }, 0.030f, "" },
+    { "basket_c_medi", { 0.113f, 0.391f, 0.292f }, { 0.0128f, 0.1687f, 0.3472f, 0.9224f }, { 0.014f, 0.113f, 0.021f }, 0.041f, "" },
+    { "basket_c_medi", { 0.103f, 0.402f, -0.300f }, { 0.3011f, -0.1527f, -0.3793f, 0.8615f }, { 0.110f, 0.017f, 0.015f }, 0.034f, "" },
+    { "basket_c_medi", { -0.069f, 0.435f, -0.301f }, { 0.0167f, 0.0059f, 0.3053f, 0.9521f }, { 0.088f, 0.016f, 0.014f }, 0.032f, "" },
+    { "basket_cc", { 0.280f, 0.173f, -0.055f }, { -0.0198f, 0.0473f, -0.1734f, 0.9835f }, { 0.015f, 0.167f, 0.145f }, 0.000f, "" },
+    { "basket_cc", { 0.278f, 0.179f, 0.142f }, { 0.0873f, -0.1073f, -0.1480f, 0.9793f }, { 0.014f, 0.167f, 0.080f }, 0.000f, "" },
+    { "basket_cc", { 0.212f, 0.189f, 0.231f }, { 0.1415f, 0.1561f, -0.0861f, 0.9738f }, { 0.055f, 0.160f, 0.019f }, 0.000f, "" },
+    { "basket_cc", { 0.005f, 0.195f, 0.258f }, { 0.1494f, 0.0036f, 0.0065f, 0.9888f }, { 0.155f, 0.155f, 0.017f }, 0.000f, "" },
+    { "basket_cc", { -0.168f, 0.207f, 0.249f }, { 0.1259f, -0.1100f, 0.1202f, 0.9786f }, { 0.104f, 0.147f, 0.018f }, 0.000f, "" },
+    { "basket_cc", { -0.275f, 0.176f, 0.158f }, { 0.0881f, 0.1322f, 0.1557f, 0.9750f }, { 0.017f, 0.168f, 0.068f }, 0.000f, "" },
+    { "basket_cc", { -0.286f, 0.172f, -0.004f }, { 0.0074f, -0.0013f, 0.1683f, 0.9857f }, { 0.015f, 0.173f, 0.106f }, 0.000f, "" },
+    { "basket_cc", { -0.275f, 0.187f, -0.156f }, { -0.0625f, -0.1434f, 0.1539f, 0.9756f }, { 0.017f, 0.160f, 0.064f }, 0.000f, "" },
+    { "basket_cc", { -0.169f, 0.203f, -0.246f }, { -0.1371f, 0.1220f, 0.1088f, 0.9770f }, { 0.102f, 0.152f, 0.018f }, 0.000f, "" },
+    { "basket_cc", { -0.007f, 0.192f, -0.258f }, { -0.1452f, 0.0037f, 0.0065f, 0.9894f }, { 0.146f, 0.152f, 0.016f }, 0.000f, "" },
+    { "basket_cc", { 0.181f, 0.209f, -0.243f }, { -0.1334f, -0.1464f, -0.1037f, 0.9747f }, { 0.109f, 0.145f, 0.016f }, 0.000f, "" },
+    { "basket_cc", { -0.001f, 0.024f, 0.001f }, { -0.0006f, 0.0078f, -0.0005f, 1.0000f }, { 0.207f, 0.021f, 0.196f }, 0.000f, "" },
+    { "basket_cc", { -0.070f, 0.434f, 0.301f }, { 0.0066f, -0.0009f, 0.3103f, 0.9506f }, { 0.088f, 0.015f, 0.015f }, 0.030f, "" },
+    { "basket_cc", { 0.113f, 0.391f, 0.292f }, { 0.0128f, 0.1687f, 0.3472f, 0.9224f }, { 0.014f, 0.113f, 0.021f }, 0.041f, "" },
+    { "basket_cc", { 0.103f, 0.402f, -0.300f }, { 0.3011f, -0.1527f, -0.3793f, 0.8615f }, { 0.110f, 0.017f, 0.015f }, 0.034f, "" },
+    { "basket_cc", { -0.069f, 0.435f, -0.301f }, { 0.0167f, 0.0059f, 0.3053f, 0.9521f }, { 0.088f, 0.016f, 0.014f }, 0.032f, "" },
     { "basket_d", { 0.400f, 0.186f, -0.047f }, { -0.0116f, 0.0785f, -0.1755f, 0.9813f }, { 0.015f, 0.189f, 0.090f }, 0.000f, "" },
     { "basket_d", { 0.385f, 0.192f, 0.111f }, { 0.0131f, -0.2085f, -0.1558f, 0.9654f }, { 0.015f, 0.182f, 0.080f }, 0.000f, "" },
     { "basket_d", { 0.316f, 0.219f, 0.206f }, { 0.0863f, 0.1871f, -0.1352f, 0.9692f }, { 0.053f, 0.151f, 0.013f }, 0.000f, "" },
@@ -933,17 +1022,15 @@ const ShapeBox kShapeBoxes[] = {
     { "basket_b#01", { 0.324f, 0.662f, -0.207f }, { 0.0243f, 0.2399f, 0.1567f, 0.9577f }, { 0.026f, 0.233f, 0.097f }, 0.000f, "" },
     { "basket_b#01", { 0.002f, 0.031f, 0.022f }, { -0.0187f, -0.0044f, 0.0034f, 0.9998f }, { 0.311f, 0.014f, 0.232f }, 0.000f, "" },
     { "basket_b#01", { -0.018f, 0.033f, 0.013f }, { -0.0128f, 0.0142f, -0.0160f, 0.9997f }, { 0.208f, 0.012f, 0.323f }, 0.000f, "" },
-    { "basket_c#01", { 0.571f, 0.283f, 0.006f }, { 0.0015f, -0.0001f, -0.0402f, 0.9992f }, { 0.026f, 0.264f, 0.333f }, 0.000f, "" },
-    { "basket_c#01", { -0.011f, 0.280f, 0.321f }, { -0.0056f, -0.0077f, 0.0197f, 0.9998f }, { 0.560f, 0.253f, 0.033f }, 0.000f, "" },
-    { "basket_c#01", { -0.581f, 0.273f, -0.004f }, { 0.0042f, -0.0016f, 0.0285f, 0.9996f }, { 0.021f, 0.253f, 0.315f }, 0.000f, "" },
-    { "basket_c#01", { -0.006f, 0.319f, -0.337f }, { -0.0127f, 0.0020f, 0.0059f, 0.9999f }, { 0.571f, 0.231f, 0.025f }, 0.000f, "" },
-    { "basket_c#01", { -0.002f, 0.033f, -0.001f }, { 0.0030f, -0.0016f, 0.0000f, 1.0000f }, { 0.547f, 0.030f, 0.353f }, 0.000f, "" },
-    { "basket_c#01", { -0.086f, 0.458f, 0.391f }, { 0.3427f, 0.0575f, -0.1526f, 0.9252f }, { 0.009f, 0.097f, 0.021f }, 0.042f, "" },
-    { "basket_c#01", { 0.018f, 0.532f, 0.455f }, { 0.3570f, -0.0121f, -0.0161f, 0.9339f }, { 0.053f, 0.010f, 0.019f }, 0.038f, "" },
-    { "basket_c#01", { 0.112f, 0.458f, 0.393f }, { 0.3469f, -0.0780f, 0.1325f, 0.9252f }, { 0.007f, 0.083f, 0.019f }, 0.038f, "" },
-    { "basket_c#01", { 0.117f, 0.460f, -0.395f }, { -0.3431f, 0.1422f, 0.1515f, 0.9160f }, { 0.007f, 0.082f, 0.019f }, 0.038f, "" },
-    { "basket_c#01", { 0.032f, 0.533f, -0.456f }, { -0.3461f, -0.0558f, -0.0815f, 0.9330f }, { 0.046f, 0.007f, 0.018f }, 0.036f, "" },
-    { "basket_c#01", { -0.084f, 0.469f, -0.400f }, { -0.3474f, -0.0724f, -0.2041f, 0.9124f }, { 0.010f, 0.092f, 0.020f }, 0.039f, "" },
+    { "basket_c#01", { 0.570f, 0.287f, 0.005f }, { 0.0000f, 0.0000f, -0.0402f, 0.9992f }, { 0.028f, 0.266f, 0.336f }, 0.000f, "" },
+    { "basket_c#01", { -0.018f, 0.277f, 0.324f }, { 0.0104f, -0.0145f, 0.0209f, 0.9996f }, { 0.559f, 0.249f, 0.037f }, 0.000f, "" },
+    { "basket_c#01", { -0.580f, 0.275f, -0.006f }, { 0.0058f, -0.0016f, 0.0285f, 0.9996f }, { 0.025f, 0.252f, 0.318f }, 0.000f, "" },
+    { "basket_c#01", { -0.006f, 0.306f, -0.338f }, { -0.0042f, 0.0018f, 0.0067f, 1.0000f }, { 0.567f, 0.246f, 0.024f }, 0.000f, "" },
+    { "basket_c#01", { -0.001f, 0.034f, 0.000f }, { 0.0030f, 0.0020f, 0.0000f, 1.0000f }, { 0.552f, 0.032f, 0.352f }, 0.000f, "" },
+    { "basket_c#01", { -0.078f, 0.469f, 0.400f }, { 0.2927f, -0.1056f, -0.2385f, 0.9199f }, { 0.013f, 0.106f, 0.021f }, 0.042f, "" },
+    { "basket_c#01", { 0.076f, 0.502f, 0.431f }, { -0.3484f, -0.3713f, 0.0789f, 0.8570f }, { 0.010f, 0.025f, 0.087f }, 0.050f, "" },
+    { "basket_c#01", { 0.078f, 0.504f, -0.431f }, { 0.3616f, 0.3583f, 0.1250f, 0.8516f }, { 0.015f, 0.019f, 0.082f }, 0.039f, "" },
+    { "basket_c#01", { -0.079f, 0.473f, -0.404f }, { -0.3339f, -0.0120f, -0.2705f, 0.9029f }, { 0.014f, 0.107f, 0.019f }, 0.038f, "" },
     { "box_plastic", { 0.244f, 0.084f, 0.001f }, { -0.0020f, 0.0000f, -0.0004f, 1.0000f }, { 0.007f, 0.082f, 0.147f }, 0.000f, "" },
     { "box_plastic", { 0.000f, 0.084f, 0.157f }, { 0.0009f, 0.0000f, -0.0015f, 1.0000f }, { 0.236f, 0.083f, 0.007f }, 0.000f, "" },
     { "box_plastic", { -0.244f, 0.083f, 0.000f }, { -0.0022f, 0.0000f, 0.0053f, 1.0000f }, { 0.007f, 0.083f, 0.148f }, 0.000f, "" },
@@ -972,18 +1059,17 @@ const ShapeBox kShapeBoxes[] = {
     { "tools_box_b", { 0.320f, 0.335f, -0.137f }, { -0.3010f, 0.0668f, -0.0337f, 0.9507f }, { 0.011f, 0.163f, 0.032f }, 0.063f, "" },
     { "tools_box_b", { -0.323f, 0.344f, -0.128f }, { -0.3050f, -0.0451f, 0.0176f, 0.9511f }, { 0.008f, 0.161f, 0.017f }, 0.035f, "" },
     { "tools_box_b", { 0.000f, 0.308f, -0.164f }, { -0.1301f, 0.0004f, 0.0034f, 0.9915f }, { 0.154f, 0.016f, 0.019f }, 0.039f, "" },
-    { "tools_box_d", { 0.003f, 0.320f, -0.168f }, { -0.3008f, 0.0005f, 0.0015f, 0.9537f }, { 0.329f, 0.166f, 0.019f }, 0.000f, "" },
-    { "tools_box_d", { 0.001f, 0.008f, 0.163f }, { 0.0000f, -0.0016f, 0.0000f, 1.0000f }, { 0.314f, 0.008f, 0.159f }, 0.000f, "" },
-    { "tools_box_d", { -0.005f, 0.112f, 0.002f }, { -0.0270f, -0.0016f, 0.0006f, 0.9996f }, { 0.318f, 0.111f, 0.011f }, 0.000f, "" },
+    { "tools_box_d", { 0.001f, 0.320f, -0.158f }, { -0.3042f, -0.0009f, 0.0020f, 0.9526f }, { 0.327f, 0.169f, 0.026f }, 0.000f, "" },
+    { "tools_box_d", { 0.001f, 0.008f, 0.167f }, { 0.0000f, -0.0016f, 0.0000f, 1.0000f }, { 0.314f, 0.008f, 0.155f }, 0.000f, "" },
+    { "tools_box_d", { -0.002f, 0.116f, 0.000f }, { -0.0356f, -0.0016f, 0.0006f, 0.9994f }, { 0.313f, 0.115f, 0.014f }, 0.000f, "" },
     { "tools_box_d", { 0.001f, 0.115f, 0.322f }, { 0.0344f, 0.0000f, 0.0111f, 0.9993f }, { 0.315f, 0.108f, 0.011f }, 0.000f, "" },
-    { "tools_box_d", { 0.323f, 0.109f, 0.162f }, { 0.0000f, -0.0031f, -0.0094f, 0.9999f }, { 0.007f, 0.109f, 0.161f }, 0.000f, "" },
-    { "tools_box_d", { -0.321f, 0.109f, 0.160f }, { 0.0000f, 0.0000f, 0.0097f, 1.0000f }, { 0.007f, 0.109f, 0.159f }, 0.000f, "" },
-    { "tools_box_d", { 0.003f, 0.473f, -0.235f }, { -0.3188f, -0.0026f, -0.0024f, 0.9478f }, { 0.316f, 0.013f, 0.031f }, 0.062f, "" },
-    { "tools_box_d", { 0.001f, 0.240f, -0.178f }, { 0.1974f, 0.0251f, -0.0009f, 0.9800f }, { 0.101f, 0.016f, 0.013f }, 0.033f, "" },
-    { "tools_box_d", { 0.323f, 0.343f, -0.135f }, { -0.3007f, 0.0545f, -0.0169f, 0.9520f }, { 0.007f, 0.155f, 0.025f }, 0.049f, "" },
-    { "tools_box_d", { -0.324f, 0.342f, -0.136f }, { -0.3052f, -0.0529f, 0.0153f, 0.9507f }, { 0.007f, 0.161f, 0.025f }, 0.050f, "" },
-    { "tools_box_d", { 0.004f, 0.205f, -0.047f }, { -0.2733f, -0.0021f, 0.0007f, 0.9619f }, { 0.317f, 0.012f, 0.032f }, 0.064f, "" },
-    { "tools_box_d", { 0.022f, 0.358f, -0.201f }, { -0.1853f, 0.0193f, 0.0195f, 0.9823f }, { 0.129f, 0.070f, 0.007f }, 0.000f, "" },
+    { "tools_box_d", { 0.323f, 0.110f, 0.162f }, { -0.0031f, -0.0031f, -0.0094f, 0.9999f }, { 0.007f, 0.108f, 0.161f }, 0.000f, "" },
+    { "tools_box_d", { -0.321f, 0.109f, 0.158f }, { 0.0000f, 0.0000f, 0.0097f, 1.0000f }, { 0.007f, 0.109f, 0.161f }, 0.000f, "" },
+    { "tools_box_d", { 0.003f, 0.472f, -0.236f }, { -0.3188f, -0.0026f, -0.0024f, 0.9478f }, { 0.316f, 0.013f, 0.032f }, 0.065f, "" },
+    { "tools_box_d", { 0.004f, 0.243f, -0.179f }, { -0.0146f, 0.0014f, -0.0002f, 0.9999f }, { 0.106f, 0.017f, 0.008f }, 0.034f, "" },
+    { "tools_box_d", { 0.322f, 0.338f, -0.131f }, { -0.3007f, 0.0545f, -0.0169f, 0.9520f }, { 0.009f, 0.161f, 0.025f }, 0.049f, "" },
+    { "tools_box_d", { -0.316f, 0.340f, -0.134f }, { -0.3028f, -0.1506f, 0.0603f, 0.9391f }, { 0.014f, 0.163f, 0.025f }, 0.051f, "" },
+    { "tools_box_d", { 0.021f, 0.350f, -0.197f }, { -0.1861f, -0.0006f, -0.0010f, 0.9825f }, { 0.134f, 0.065f, 0.009f }, 0.000f, "" },
     { "barrel_c", { 0.414f, 1.030f, 0.013f }, { -0.0006f, -0.0263f, 0.0011f, 0.9997f }, { 0.018f, 0.234f, 0.133f }, 0.000f, "" },
     { "barrel_c", { 0.320f, 0.994f, 0.270f }, { 0.0039f, -0.3187f, 0.0111f, 0.9478f }, { 0.017f, 0.274f, 0.134f }, 0.000f, "" },
     { "barrel_c", { 0.112f, 1.045f, 0.409f }, { 0.0252f, 0.1095f, 0.0235f, 0.9934f }, { 0.119f, 0.226f, 0.011f }, 0.000f, "" },
@@ -1014,33 +1100,32 @@ const ShapeBox kShapeBoxes[] = {
     { "dlc_wl_barrel_c", { -0.002f, 0.406f, -0.002f }, { 0.0013f, 0.0000f, 0.0011f, 1.0000f }, { 0.313f, 0.412f, 0.346f }, 0.000f, "" },
     { "dlc_wl_barrel_c", { -0.004f, 0.408f, 0.000f }, { 0.0002f, 0.0011f, 0.0023f, 1.0000f }, { 0.230f, 0.415f, 0.404f }, 0.000f, "" },
     { "dlc_wl_barrel_c", { 0.007f, 0.413f, -0.002f }, { -0.0036f, -0.0001f, -0.0026f, 1.0000f }, { 0.115f, 0.417f, 0.431f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.293f, 0.488f, 0.001f }, { -0.0012f, 0.0003f, -0.0161f, 0.9999f }, { 0.009f, 0.433f, 0.104f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.207f, 0.487f, 0.207f }, { 0.0148f, 0.3823f, -0.0062f, 0.9239f }, { 0.114f, 0.433f, 0.008f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.002f, 0.488f, 0.294f }, { 0.0159f, -0.0007f, -0.0013f, 0.9999f }, { 0.101f, 0.432f, 0.009f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.208f, 0.491f, 0.208f }, { 0.0124f, -0.3827f, 0.0052f, 0.9238f }, { 0.115f, 0.428f, 0.009f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.294f, 0.489f, -0.002f }, { -0.0011f, -0.0047f, 0.0149f, 0.9999f }, { 0.009f, 0.431f, 0.105f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.203f, 0.490f, -0.213f }, { -0.0142f, 0.3742f, 0.0046f, 0.9272f }, { 0.106f, 0.430f, 0.009f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.008f, 0.491f, -0.295f }, { -0.0123f, -0.0093f, 0.0001f, 0.9999f }, { 0.110f, 0.427f, 0.008f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.211f, 0.490f, -0.205f }, { -0.0046f, 0.3787f, -0.0141f, 0.9254f }, { 0.009f, 0.431f, 0.107f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.002f, 0.014f, 0.002f }, { 0.0001f, 0.0056f, -0.0020f, 1.0000f }, { 0.249f, 0.011f, 0.077f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.004f, 0.015f, -0.007f }, { 0.0066f, 0.3736f, -0.0004f, 0.9276f }, { 0.250f, 0.010f, 0.087f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.001f, 0.014f, -0.001f }, { 0.0003f, -0.0062f, -0.0010f, 1.0000f }, { 0.086f, 0.011f, 0.246f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.000f, 0.013f, 0.000f }, { 0.0000f, -0.3822f, 0.0000f, 0.9241f }, { 0.244f, 0.011f, 0.091f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.284f, 1.001f, 0.056f }, { 0.0256f, -0.0951f, -0.2923f, 0.9512f }, { 0.099f, 0.011f, 0.129f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.161f, 1.003f, 0.236f }, { 0.2769f, 0.2821f, -0.0880f, 0.9143f }, { 0.123f, 0.012f, 0.104f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.050f, 0.999f, 0.291f }, { 0.3018f, -0.0783f, 0.0271f, 0.9497f }, { 0.126f, 0.011f, 0.095f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.231f, 1.005f, 0.162f }, { 0.0878f, 0.2919f, 0.2730f, 0.9124f }, { 0.107f, 0.011f, 0.127f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.290f, 1.000f, -0.051f }, { -0.0296f, -0.0784f, 0.2988f, 0.9506f }, { 0.095f, 0.011f, 0.127f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.165f, 1.006f, -0.230f }, { -0.2782f, 0.2969f, 0.0860f, 0.9094f }, { 0.122f, 0.011f, 0.109f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.049f, 0.997f, -0.291f }, { -0.3058f, -0.0743f, -0.0260f, 0.9488f }, { 0.133f, 0.010f, 0.093f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.237f, 1.003f, -0.159f }, { -0.0819f, 0.2796f, -0.2758f, 0.9160f }, { 0.103f, 0.011f, 0.127f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.160f, 1.032f, 0.011f }, { 0.0171f, -0.0237f, -0.2798f, 0.9596f }, { 0.009f, 0.043f, 0.057f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.098f, 1.034f, 0.121f }, { 0.2322f, 0.3154f, -0.0845f, 0.9162f }, { 0.073f, 0.042f, 0.009f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.047f, 1.033f, 0.147f }, { 0.2422f, -0.1519f, 0.0493f, 0.9570f }, { 0.082f, 0.044f, 0.011f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.150f, 1.033f, 0.032f }, { 0.0105f, 0.1018f, 0.2599f, 0.9602f }, { 0.010f, 0.045f, 0.081f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.121f, 1.032f, -0.100f }, { -0.2345f, 0.3855f, 0.0895f, 0.8879f }, { 0.080f, 0.044f, 0.007f }, 0.000f, "" },
-    { "park_trash_bin_b", { -0.002f, 1.034f, -0.162f }, { -0.3085f, 0.0104f, -0.0201f, 0.9510f }, { 0.060f, 0.044f, 0.012f }, 0.000f, "" },
-    { "park_trash_bin_b", { 0.116f, 1.033f, -0.106f }, { -0.2539f, -0.3895f, -0.1119f, 0.8783f }, { 0.075f, 0.044f, 0.010f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.293f, 0.489f, 0.000f }, { 0.0000f, 0.0003f, -0.0161f, 0.9999f }, { 0.009f, 0.433f, 0.117f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.201f, 0.487f, 0.213f }, { 0.0143f, 0.3738f, -0.0074f, 0.9274f }, { 0.107f, 0.434f, 0.011f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.000f, 0.485f, 0.293f }, { 0.0159f, -0.0007f, -0.0002f, 0.9999f }, { 0.105f, 0.433f, 0.011f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.208f, 0.490f, 0.208f }, { 0.0135f, -0.3827f, 0.0056f, 0.9238f }, { 0.116f, 0.431f, 0.009f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.294f, 0.489f, -0.006f }, { -0.0010f, -0.0047f, 0.0149f, 0.9999f }, { 0.009f, 0.432f, 0.112f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.201f, 0.488f, -0.214f }, { -0.0148f, 0.3742f, 0.0061f, 0.9272f }, { 0.108f, 0.433f, 0.011f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.009f, 0.488f, -0.293f }, { -0.0169f, -0.0093f, -0.0011f, 0.9998f }, { 0.107f, 0.434f, 0.011f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.211f, 0.488f, -0.204f }, { -0.0067f, 0.3788f, -0.0132f, 0.9254f }, { 0.009f, 0.432f, 0.109f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.004f, 0.014f, 0.004f }, { 0.0002f, 0.0355f, -0.0040f, 0.9994f }, { 0.248f, 0.009f, 0.093f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.000f, 0.014f, 0.006f }, { -0.0029f, -0.3650f, -0.0027f, 0.9310f }, { 0.080f, 0.009f, 0.247f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.005f, 0.013f, 0.000f }, { 0.0004f, -0.0165f, -0.0073f, 0.9998f }, { 0.078f, 0.009f, 0.249f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.002f, 0.013f, 0.002f }, { -0.0019f, 0.3772f, -0.0046f, 0.9261f }, { 0.104f, 0.009f, 0.244f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.275f, 1.006f, 0.054f }, { 0.0217f, -0.1042f, -0.2907f, 0.9509f }, { 0.111f, 0.013f, 0.129f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.162f, 0.999f, 0.242f }, { 0.2861f, 0.2766f, -0.0882f, 0.9132f }, { 0.132f, 0.013f, 0.097f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.049f, 1.000f, 0.288f }, { 0.3069f, -0.0817f, 0.0263f, 0.9479f }, { 0.120f, 0.013f, 0.099f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.223f, 1.008f, 0.161f }, { 0.0888f, 0.2971f, 0.2688f, 0.9119f }, { 0.117f, 0.013f, 0.129f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.289f, 0.998f, -0.050f }, { -0.0312f, -0.0744f, 0.3035f, 0.9494f }, { 0.096f, 0.013f, 0.131f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.163f, 1.003f, -0.233f }, { -0.2832f, 0.2919f, 0.0849f, 0.9096f }, { 0.130f, 0.013f, 0.107f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.054f, 0.999f, -0.287f }, { -0.3056f, -0.0875f, -0.0294f, 0.9477f }, { 0.130f, 0.013f, 0.098f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.236f, 1.003f, -0.158f }, { -0.0830f, 0.2789f, -0.2801f, 0.9148f }, { 0.105f, 0.013f, 0.133f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.117f, 1.034f, 0.097f }, { 0.0837f, -0.3120f, -0.2118f, 0.9224f }, { 0.009f, 0.044f, 0.088f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.021f, 1.032f, 0.154f }, { 0.2652f, -0.0976f, 0.0379f, 0.9585f }, { 0.086f, 0.044f, 0.011f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.150f, 1.031f, 0.025f }, { 0.0089f, 0.1030f, 0.2275f, 0.9683f }, { 0.007f, 0.046f, 0.087f }, 0.000f, "" },
+    { "park_trash_bin_b", { -0.114f, 1.032f, -0.107f }, { -0.2037f, 0.3819f, 0.0778f, 0.8981f }, { 0.073f, 0.044f, 0.007f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.015f, 1.034f, -0.158f }, { -0.2743f, -0.0457f, -0.0123f, 0.9605f }, { 0.074f, 0.042f, 0.011f }, 0.000f, "" },
+    { "park_trash_bin_b", { 0.132f, 1.032f, -0.076f }, { -0.0574f, 0.2530f, -0.2150f, 0.9415f }, { 0.009f, 0.045f, 0.086f }, 0.000f, "" },
     { "carton_box_b", { -0.005f, 0.010f, 0.002f }, { -0.0019f, 0.0000f, -0.0034f, 1.0000f }, { 0.160f, 0.007f, 0.260f }, 0.000f, "" },
     { "carton_box_b", { -0.159f, 0.138f, -0.006f }, { 0.0012f, -0.0005f, -0.0091f, 1.0000f }, { 0.007f, 0.132f, 0.250f }, 0.000f, "" },
     { "carton_box_b", { 0.160f, 0.143f, -0.001f }, { -0.0058f, -0.0022f, -0.0006f, 1.0000f }, { 0.007f, 0.135f, 0.257f }, 0.000f, "" },
@@ -1049,18 +1134,15 @@ const ShapeBox kShapeBoxes[] = {
     { "carton_box_b", { -0.081f, 0.266f, -0.006f }, { 0.0025f, 0.0091f, -0.0180f, 0.9998f }, { 0.073f, 0.007f, 0.218f }, 0.000f, "" },
     { "carton_box_b", { 0.135f, 0.355f, 0.217f }, { -0.0171f, 0.1399f, 0.1312f, 0.9813f }, { 0.007f, 0.067f, 0.044f }, 0.000f, "" },
     { "carton_box_b", { 0.004f, 0.141f, -0.260f }, { 0.0083f, 0.0104f, -0.0111f, 0.9998f }, { 0.144f, 0.133f, 0.007f }, 0.000f, "" },
-    { "carton_box_e", { 0.003f, 0.009f, -0.001f }, { -0.0016f, 0.0020f, 0.0000f, 1.0000f }, { 0.164f, 0.007f, 0.257f }, 0.000f, "" },
-    { "carton_box_e", { -0.159f, 0.138f, 0.001f }, { 0.0000f, -0.0003f, -0.0031f, 1.0000f }, { 0.007f, 0.132f, 0.249f }, 0.000f, "" },
-    { "carton_box_e", { 0.161f, 0.141f, 0.000f }, { -0.0020f, -0.0040f, 0.0000f, 1.0000f }, { 0.007f, 0.135f, 0.255f }, 0.000f, "" },
-    { "carton_box_e", { -0.007f, 0.137f, 0.254f }, { 0.0002f, 0.0069f, -0.0033f, 1.0000f }, { 0.160f, 0.130f, 0.007f }, 0.000f, "" },
-    { "carton_box_e", { -0.005f, 0.137f, -0.257f }, { -0.0040f, 0.0127f, -0.0029f, 0.9999f }, { 0.161f, 0.131f, 0.007f }, 0.000f, "" },
-    { "carton_box_e", { 0.124f, 0.342f, -0.066f }, { -0.0021f, -0.0035f, 0.2430f, 0.9700f }, { 0.007f, 0.081f, 0.122f }, 0.000f, "" },
-    { "carton_box_e", { 0.129f, 0.350f, 0.140f }, { -0.0157f, 0.0237f, 0.2106f, 0.9772f }, { 0.007f, 0.073f, 0.076f }, 0.000f, "" },
-    { "carton_box_e", { 0.116f, 0.341f, -0.227f }, { -0.0194f, 0.0795f, 0.2814f, 0.9561f }, { 0.007f, 0.074f, 0.032f }, 0.064f, "" },
-    { "carton_box_e", { -0.079f, 0.259f, -0.019f }, { 0.0077f, 0.0001f, -0.0337f, 0.9994f }, { 0.072f, 0.007f, 0.130f }, 0.000f, "" },
-    { "carton_box_e", { 0.139f, 0.353f, 0.242f }, { -0.0360f, 0.1606f, 0.1099f, 0.9802f }, { 0.007f, 0.069f, 0.020f }, 0.040f, "" },
-    { "carton_box_e", { -0.068f, 0.272f, -0.211f }, { 0.0371f, -0.0015f, 0.0155f, 0.9992f }, { 0.067f, 0.007f, 0.050f }, 0.000f, "" },
-    { "carton_box_e", { -0.078f, 0.268f, 0.190f }, { -0.0287f, 0.0072f, 0.0121f, 0.9995f }, { 0.074f, 0.007f, 0.071f }, 0.000f, "" },
+    { "carton_box_e", { 0.007f, 0.011f, -0.004f }, { 0.0004f, 0.0016f, 0.0032f, 1.0000f }, { 0.161f, 0.009f, 0.259f }, 0.000f, "" },
+    { "carton_box_e", { -0.159f, 0.137f, -0.003f }, { 0.0009f, -0.0006f, -0.0040f, 1.0000f }, { 0.007f, 0.132f, 0.259f }, 0.000f, "" },
+    { "carton_box_e", { 0.161f, 0.143f, -0.004f }, { -0.0012f, -0.0041f, 0.0013f, 1.0000f }, { 0.007f, 0.137f, 0.249f }, 0.000f, "" },
+    { "carton_box_e", { 0.006f, 0.137f, 0.254f }, { 0.0002f, 0.0100f, -0.0065f, 0.9999f }, { 0.159f, 0.130f, 0.007f }, 0.000f, "" },
+    { "carton_box_e", { 0.010f, 0.137f, -0.257f }, { -0.0058f, 0.0073f, 0.0031f, 1.0000f }, { 0.146f, 0.131f, 0.007f }, 0.000f, "" },
+    { "carton_box_e", { 0.127f, 0.343f, -0.079f }, { -0.0101f, 0.0133f, 0.2553f, 0.9667f }, { 0.007f, 0.081f, 0.180f }, 0.000f, "" },
+    { "carton_box_e", { 0.136f, 0.351f, 0.185f }, { 0.0040f, 0.0694f, 0.1516f, 0.9860f }, { 0.007f, 0.071f, 0.074f }, 0.000f, "" },
+    { "carton_box_e", { -0.071f, 0.267f, -0.090f }, { 0.0272f, -0.0074f, -0.0338f, 0.9990f }, { 0.066f, 0.007f, 0.169f }, 0.000f, "" },
+    { "carton_box_e", { -0.071f, 0.268f, 0.176f }, { -0.0346f, 0.0068f, -0.0023f, 0.9994f }, { 0.068f, 0.007f, 0.086f }, 0.000f, "" },
     { "crate_b", { -0.001f, 0.101f, -0.312f }, { 0.0000f, -0.0021f, 0.0000f, 1.0000f }, { 0.527f, 0.078f, 0.013f }, 0.000f, "" },
     { "crate_b", { -0.001f, 0.087f, 0.319f }, { 0.0055f, 0.0045f, 0.0000f, 1.0000f }, { 0.526f, 0.092f, 0.013f }, 0.000f, "" },
     { "crate_b", { -0.001f, 0.009f, 0.007f }, { 0.0000f, 0.0177f, 0.0000f, 0.9998f }, { 0.519f, 0.014f, 0.068f }, 0.000f, "" },
@@ -1291,23 +1373,20 @@ const ShapeBox kShapeBoxes[] = {
     { "carton_box_h", { -0.008f, 1.065f, -0.603f }, { 0.0828f, 0.0012f, -0.0033f, 0.9966f }, { 0.271f, 0.079f, 0.007f }, 0.000f, "" },
     { "carton_box_h", { -0.005f, 1.070f, 0.607f }, { -0.0841f, -0.0013f, -0.0236f, 0.9962f }, { 0.271f, 0.072f, 0.007f }, 0.000f, "" },
     { "carton_box_h", { 0.310f, 0.662f, 0.291f }, { 0.0041f, -0.0277f, 0.0069f, 0.9996f }, { 0.007f, 0.471f, 0.301f }, 0.000f, "" },
-    { "carton_box_g", { -0.291f, 0.293f, 0.005f }, { 0.0008f, 0.0000f, -0.0017f, 1.0000f }, { 0.007f, 0.292f, 0.591f }, 0.000f, "" },
-    { "carton_box_g", { 0.291f, 0.292f, -0.001f }, { 0.0000f, 0.0000f, 0.0017f, 1.0000f }, { 0.007f, 0.292f, 0.596f }, 0.000f, "" },
-    { "carton_box_g", { -0.001f, 0.571f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.247f, 0.007f, 0.594f }, 0.000f, "" },
-    { "carton_box_g", { -0.006f, 0.009f, 0.002f }, { -0.0008f, 0.0000f, -0.0018f, 1.0000f }, { 0.280f, 0.007f, 0.598f }, 0.000f, "" },
-    { "carton_box_g", { 0.045f, 0.389f, -0.611f }, { 0.0035f, -0.0022f, -0.0028f, 1.0000f }, { 0.215f, 0.157f, 0.007f }, 0.000f, "" },
-    { "carton_box_g", { 0.052f, 0.115f, -0.607f }, { -0.0100f, 0.0011f, 0.0041f, 0.9999f }, { 0.223f, 0.108f, 0.007f }, 0.000f, "" },
-    { "carton_box_g", { 0.151f, 0.296f, 0.607f }, { 0.0001f, 0.0091f, -0.0046f, 0.9999f }, { 0.120f, 0.254f, 0.007f }, 0.000f, "" },
-    { "carton_box_g", { -0.121f, 0.288f, 0.611f }, { 0.0000f, 0.0000f, -0.0123f, 0.9999f }, { 0.134f, 0.247f, 0.007f }, 0.000f, "" },
-    { "carton_box_g", { -0.235f, 0.290f, -0.596f }, { -0.0013f, 0.0470f, 0.0025f, 0.9989f }, { 0.053f, 0.290f, 0.007f }, 0.000f, "" },
-    { "carton_box_i", { 0.000f, 0.064f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.605f, 0.064f, 0.600f }, 0.000f, "" },
-    { "carton_box_i", { 0.004f, 0.295f, -0.005f }, { 0.0001f, -0.0017f, 0.0066f, 1.0000f }, { 0.612f, 0.155f, 0.607f }, 0.000f, "" },
-    { "carton_box_i", { 0.008f, 0.603f, -0.010f }, { -0.0114f, -0.0018f, -0.0032f, 0.9999f }, { 0.614f, 0.189f, 0.610f }, 0.000f, "" },
-    { "carton_box_i", { -0.003f, 0.837f, -0.009f }, { -0.0283f, -0.0044f, -0.0002f, 0.9996f }, { 0.607f, 0.152f, 0.602f }, 0.000f, "" },
-    { "carton_box_i", { -0.224f, 1.019f, -0.317f }, { 0.0492f, 0.0028f, 0.0204f, 0.9986f }, { 0.378f, 0.110f, 0.287f }, 0.000f, "" },
-    { "carton_box_i", { -0.299f, 0.968f, 0.287f }, { -0.0164f, -0.0027f, 0.0136f, 0.9998f }, { 0.301f, 0.134f, 0.312f }, 0.000f, "" },
-    { "carton_box_i", { 0.380f, 1.050f, -0.314f }, { 0.0327f, -0.0144f, -0.0067f, 0.9993f }, { 0.217f, 0.092f, 0.290f }, 0.000f, "" },
-    { "carton_box_i", { 0.292f, 1.049f, 0.291f }, { -0.0187f, 0.0035f, 0.0178f, 0.9997f }, { 0.291f, 0.072f, 0.302f }, 0.000f, "" },
+    { "carton_box_g", { -0.291f, 0.292f, -0.001f }, { -0.0009f, 0.0001f, -0.0034f, 1.0000f }, { 0.007f, 0.291f, 0.597f }, 0.000f, "" },
+    { "carton_box_g", { 0.291f, 0.292f, -0.001f }, { 0.0000f, 0.0000f, 0.0034f, 1.0000f }, { 0.007f, 0.292f, 0.596f }, 0.000f, "" },
+    { "carton_box_g", { 0.000f, 0.571f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.249f, 0.007f, 0.595f }, 0.000f, "" },
+    { "carton_box_g", { -0.014f, 0.008f, 0.001f }, { -0.0008f, 0.0000f, -0.0018f, 1.0000f }, { 0.288f, 0.007f, 0.598f }, 0.000f, "" },
+    { "carton_box_g", { 0.011f, 0.421f, -0.610f }, { 0.0035f, -0.0022f, -0.0054f, 1.0000f }, { 0.259f, 0.131f, 0.007f }, 0.000f, "" },
+    { "carton_box_g", { 0.001f, 0.149f, -0.607f }, { -0.0100f, 0.0010f, -0.0012f, 0.9999f }, { 0.267f, 0.123f, 0.007f }, 0.000f, "" },
+    { "carton_box_g", { 0.148f, 0.297f, 0.607f }, { 0.0002f, 0.0091f, 0.0031f, 1.0000f }, { 0.125f, 0.257f, 0.007f }, 0.000f, "" },
+    { "carton_box_g", { -0.126f, 0.286f, 0.611f }, { 0.0000f, 0.0000f, -0.0045f, 1.0000f }, { 0.135f, 0.253f, 0.007f }, 0.000f, "" },
+    { "carton_box_i", { -0.001f, 0.137f, -0.001f }, { 0.0000f, -0.0008f, 0.0000f, 1.0000f }, { 0.610f, 0.137f, 0.603f }, 0.000f, "" },
+    { "carton_box_i", { 0.007f, 0.513f, -0.009f }, { -0.0020f, -0.0019f, -0.0090f, 1.0000f }, { 0.615f, 0.261f, 0.609f }, 0.000f, "" },
+    { "carton_box_i", { -0.217f, 0.952f, -0.347f }, { 0.0436f, 0.0001f, 0.0178f, 0.9989f }, { 0.395f, 0.182f, 0.261f }, 0.000f, "" },
+    { "carton_box_i", { -0.305f, 0.919f, 0.259f }, { -0.0028f, 0.0064f, 0.0118f, 0.9999f }, { 0.306f, 0.189f, 0.346f }, 0.000f, "" },
+    { "carton_box_i", { 0.389f, 0.951f, -0.342f }, { 0.0286f, -0.0095f, 0.0040f, 0.9995f }, { 0.219f, 0.194f, 0.265f }, 0.000f, "" },
+    { "carton_box_i", { 0.303f, 0.922f, 0.261f }, { -0.0171f, 0.0045f, 0.0290f, 0.9994f }, { 0.288f, 0.202f, 0.334f }, 0.000f, "" },
     { "carton_box_a", { -0.158f, 0.172f, 0.001f }, { -0.0024f, 0.0030f, 0.0000f, 1.0000f }, { 0.007f, 0.163f, 0.170f }, 0.000f, "" },
     { "carton_box_a", { 0.159f, 0.166f, -0.001f }, { 0.0000f, -0.0060f, -0.0032f, 1.0000f }, { 0.007f, 0.158f, 0.166f }, 0.000f, "" },
     { "carton_box_a", { 0.005f, 0.176f, 0.166f }, { -0.0010f, 0.0091f, -0.0364f, 0.9993f }, { 0.154f, 0.158f, 0.007f }, 0.000f, "" },
@@ -1385,20 +1464,17 @@ const ShapeBox kShapeBoxes[] = {
     { "school_table_a", { 0.321f, 0.367f, 0.652f }, { 0.0000f, 0.0000f, 0.0014f, 1.0000f }, { 0.011f, 0.367f, 0.011f }, 0.022f, "" },
     { "school_table_a", { -0.321f, 0.367f, -0.652f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.011f, 0.367f, 0.011f }, 0.022f, "" },
     { "school_table_a", { 0.322f, 0.369f, -0.652f }, { 0.0014f, 0.0194f, 0.0001f, 0.9998f }, { 0.011f, 0.369f, 0.011f }, 0.022f, "" },
-    { "dlc_fence_old_b", { -2.887f, 0.657f, -0.046f }, { -0.0125f, 0.0054f, 0.0001f, 0.9999f }, { 2.930f, 0.052f, 0.011f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -3.024f, 0.647f, 0.001f }, { -0.0025f, 0.0001f, 0.0000f, 1.0000f }, { 0.067f, 0.797f, 0.067f }, 0.000f, "" },
-    { "dlc_fence_old_b", { 0.015f, 0.670f, -0.020f }, { 0.0038f, 0.0222f, -0.0071f, 0.9997f }, { 0.061f, 0.821f, 0.052f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -2.880f, 1.455f, 0.008f }, { -0.0464f, -0.0016f, -0.0007f, 0.9989f }, { 2.979f, 0.040f, 0.044f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -1.879f, 0.655f, -0.030f }, { -0.0055f, 0.0023f, 0.0022f, 1.0000f }, { 1.980f, 0.048f, 0.056f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -4.034f, 0.655f, -0.002f }, { 0.3756f, 0.0086f, -0.0058f, 0.9267f }, { 1.792f, 0.057f, 0.055f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -4.217f, 1.464f, -0.005f }, { -0.0312f, 0.0002f, -0.0139f, 0.9994f }, { 1.804f, 0.034f, 0.065f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -2.958f, 0.653f, 0.004f }, { -0.0631f, 0.0091f, 0.0021f, 0.9980f }, { 3.061f, 0.061f, 0.024f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -2.352f, 1.443f, -0.005f }, { -0.1281f, -0.0007f, 0.0010f, 0.9918f }, { 2.256f, 0.064f, 0.036f }, 0.000f, "" },
-    { "dlc_fence_old_b", { 0.009f, 0.217f, 0.007f }, { 0.0000f, 0.0145f, 0.0000f, 0.9999f }, { 0.071f, 0.369f, 0.059f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -0.001f, 1.109f, -0.003f }, { 0.0000f, 0.0286f, 0.0000f, 0.9996f }, { 0.059f, 0.371f, 0.071f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -3.859f, 0.660f, 0.005f }, { -0.1126f, 0.0158f, -0.0021f, 0.9935f }, { 2.158f, 0.048f, 0.034f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -5.324f, 1.452f, 0.003f }, { -0.0240f, 0.0034f, -0.0337f, 0.9991f }, { 0.721f, 0.021f, 0.057f }, 0.000f, "" },
-    { "dlc_fence_old_b", { -2.737f, 1.449f, -0.010f }, { -0.0399f, 0.0019f, -0.0006f, 0.9992f }, { 2.643f, 0.048f, 0.054f }, 0.000f, "" },
+    { "dlc_fence_old_b", { -3.025f, 0.639f, 0.002f }, { -0.0019f, 0.0001f, 0.0000f, 1.0000f }, { 0.070f, 0.789f, 0.068f }, 0.000f, "" },
+    { "dlc_fence_old_b", { 0.018f, 0.667f, -0.019f }, { 0.0046f, 0.0468f, -0.0071f, 0.9989f }, { 0.061f, 0.817f, 0.053f }, 0.000f, "" },
+    { "dlc_fence_old_b", { -2.877f, 1.449f, 0.007f }, { -0.0294f, -0.0016f, -0.0007f, 0.9996f }, { 2.980f, 0.032f, 0.054f }, 0.000f, "" },
+    { "dlc_fence_old_b", { -1.881f, 0.654f, -0.031f }, { -0.0055f, 0.0023f, 0.0025f, 1.0000f }, { 1.978f, 0.056f, 0.054f }, 0.000f, "" },
+    { "dlc_fence_old_b", { -4.053f, 0.651f, -0.002f }, { -0.3737f, 0.0102f, 0.0018f, 0.9275f }, { 1.771f, 0.060f, 0.058f }, 0.000f, "" },
+    { "dlc_fence_old_b", { -4.232f, 1.463f, -0.005f }, { -0.0157f, 0.0000f, -0.0139f, 0.9998f }, { 1.805f, 0.038f, 0.065f }, 0.000f, "" },
+    { "dlc_fence_old_b", { -2.983f, 0.658f, 0.005f }, { -0.0082f, 0.0109f, 0.0001f, 0.9999f }, { 3.042f, 0.058f, 0.026f }, 0.000f, "" },
+    { "dlc_fence_old_b", { -2.456f, 1.444f, -0.003f }, { -0.1053f, 0.0003f, 0.0008f, 0.9944f }, { 2.377f, 0.065f, 0.035f }, 0.000f, "" },
+    { "dlc_fence_old_b", { 0.010f, 0.213f, 0.009f }, { 0.0000f, 0.0989f, 0.0000f, 0.9951f }, { 0.071f, 0.365f, 0.057f }, 0.000f, "" },
+    { "dlc_fence_old_b", { 0.000f, 1.108f, -0.003f }, { 0.0000f, -0.0111f, 0.0000f, 0.9999f }, { 0.060f, 0.371f, 0.075f }, 0.000f, "" },
+    { "dlc_fence_old_b", { -2.730f, 1.449f, -0.007f }, { -0.0479f, 0.0013f, -0.0003f, 0.9989f }, { 2.647f, 0.047f, 0.059f }, 0.000f, "" },
     { "crate_destr_a", { -0.057f, 0.595f, -0.447f }, { 0.0017f, 0.0013f, 0.0025f, 1.0000f }, { 0.385f, 0.588f, 0.024f }, 0.000f, "" },
     { "crate_destr_a", { -0.450f, 0.451f, -0.016f }, { 0.0000f, -0.0100f, 0.0000f, 0.9999f }, { 0.018f, 0.461f, 0.449f }, 0.000f, "" },
     { "crate_destr_a", { -0.070f, 1.175f, -0.046f }, { -0.0072f, 0.0055f, -0.0086f, 0.9999f }, { 0.400f, 0.020f, 0.413f }, 0.000f, "" },
@@ -1566,73 +1642,59 @@ const ShapeBox kShapeBoxes[] = {
     { "books_b", { -0.035f, 0.021f, -0.007f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.121f, 0.020f, 0.091f }, 0.000f, "" },
     { "books_b", { 0.121f, 0.057f, -0.009f }, { -0.0125f, 0.0012f, -0.0964f, 0.9953f }, { 0.054f, 0.007f, 0.040f }, 0.000f, "" },
     { "books_b", { 0.180f, 0.022f, -0.038f }, { 0.0000f, -0.3007f, 0.0000f, 0.9537f }, { 0.043f, 0.022f, 0.057f }, 0.000f, "" },
-    { "hotel_chair", { 0.046f, 0.442f, -0.002f }, { 0.0007f, 0.0000f, 0.0000f, 1.0000f }, { 0.246f, 0.015f, 0.197f }, 0.000f, "" },
-    { "hotel_chair", { 0.299f, 0.518f, -0.180f }, { -0.0039f, -0.0649f, -0.0006f, 0.9979f }, { 0.015f, 0.517f, 0.015f }, 0.030f, "" },
-    { "hotel_chair", { 0.299f, 0.519f, 0.180f }, { 0.0058f, 0.0000f, -0.0009f, 1.0000f }, { 0.015f, 0.519f, 0.016f }, 0.031f, "" },
-    { "hotel_chair", { 0.305f, 0.760f, -0.004f }, { -0.0158f, 0.0005f, -0.0281f, 0.9995f }, { 0.015f, 0.258f, 0.192f }, 0.000f, "" },
-    { "hotel_chair", { -0.172f, 0.231f, -0.201f }, { -0.0022f, -0.0010f, 0.0044f, 1.0000f }, { 0.016f, 0.230f, 0.015f }, 0.033f, "" },
-    { "hotel_chair", { -0.172f, 0.230f, 0.201f }, { 0.0022f, 0.0000f, 0.0088f, 1.0000f }, { 0.017f, 0.230f, 0.014f }, 0.035f, "" },
+    { "hotel_chair", { 0.046f, 0.435f, 0.001f }, { -0.0021f, -0.0001f, 0.0007f, 1.0000f }, { 0.243f, 0.023f, 0.200f }, 0.000f, "" },
+    { "hotel_chair", { 0.298f, 0.516f, -0.180f }, { -0.0038f, -0.0033f, -0.0008f, 1.0000f }, { 0.017f, 0.516f, 0.015f }, 0.033f, "" },
+    { "hotel_chair", { 0.298f, 0.516f, 0.180f }, { 0.0067f, 0.0308f, 0.0011f, 0.9995f }, { 0.016f, 0.514f, 0.016f }, 0.032f, "" },
+    { "hotel_chair", { 0.306f, 0.763f, -0.004f }, { -0.0100f, 0.0003f, -0.0281f, 0.9996f }, { 0.015f, 0.255f, 0.194f }, 0.000f, "" },
+    { "hotel_chair", { -0.166f, 0.231f, -0.201f }, { -0.0067f, -0.0214f, -0.0132f, 0.9997f }, { 0.024f, 0.230f, 0.014f }, 0.049f, "" },
+    { "hotel_chair", { -0.167f, 0.233f, 0.201f }, { 0.0032f, -0.0001f, -0.0248f, 0.9997f }, { 0.024f, 0.231f, 0.014f }, 0.048f, "" },
     { "hotel_chair", { 0.067f, 0.105f, -0.190f }, { 0.0000f, -0.0237f, 0.0000f, 0.9997f }, { 0.223f, 0.017f, 0.007f }, 0.035f, "" },
     { "hotel_chair", { 0.067f, 0.105f, 0.191f }, { 0.0000f, 0.0237f, 0.0000f, 0.9997f }, { 0.223f, 0.017f, 0.008f }, 0.035f, "" },
     { "hotel_chair", { 0.058f, 0.104f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.008f, 0.014f, 0.184f }, 0.028f, "" },
-    { "hotel_chair", { 0.068f, 0.426f, -0.189f }, { -0.0606f, -0.0391f, -0.0157f, 0.9973f }, { 0.232f, 0.032f, 0.011f }, 0.064f, "" },
-    { "hotel_chair", { 0.060f, 0.428f, 0.191f }, { 0.0877f, 0.0387f, -0.0068f, 0.9954f }, { 0.240f, 0.034f, 0.010f }, 0.068f, "" },
     { "dlc_wl_traffic_cone_a", { 0.000f, 0.009f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.232f, 0.009f, 0.233f }, 0.000f, "" },
-    { "dlc_wl_traffic_cone_a", { 0.082f, 0.408f, -0.066f }, { 0.0358f, 0.3137f, 0.0860f, 0.9449f }, { 0.007f, 0.413f, 0.040f }, 0.000f, "" },
-    { "dlc_wl_traffic_cone_a", { -0.073f, 0.434f, 0.072f }, { -0.0847f, -0.3447f, -0.0417f, 0.9339f }, { 0.038f, 0.440f, 0.008f }, 0.000f, "" },
-    { "dlc_wl_traffic_cone_a", { -0.070f, 0.343f, -0.093f }, { 0.0863f, 0.3094f, -0.0376f, 0.9463f }, { 0.050f, 0.347f, 0.007f }, 0.000f, "" },
+    { "dlc_wl_traffic_cone_a", { 0.079f, 0.396f, -0.073f }, { 0.0344f, 0.3562f, 0.0878f, 0.9296f }, { 0.007f, 0.401f, 0.046f }, 0.000f, "" },
+    { "dlc_wl_traffic_cone_a", { -0.075f, 0.436f, 0.070f }, { -0.0884f, -0.3806f, -0.0392f, 0.9197f }, { 0.037f, 0.442f, 0.007f }, 0.074f, "" },
+    { "dlc_wl_traffic_cone_a", { -0.061f, 0.338f, -0.100f }, { 0.0923f, 0.2904f, -0.0202f, 0.9522f }, { 0.055f, 0.342f, 0.007f }, 0.000f, "" },
     { "dlc_wl_traffic_cone_a", { 0.053f, 0.351f, 0.102f }, { -0.0921f, 0.2510f, 0.0190f, 0.9634f }, { 0.053f, 0.356f, 0.007f }, 0.000f, "" },
-    { "dlc_wl_traffic_cone_a", { 0.121f, 0.289f, 0.039f }, { -0.0422f, -0.1324f, 0.0896f, 0.9862f }, { 0.007f, 0.289f, 0.047f }, 0.000f, "" },
-    { "dlc_wl_traffic_cone_a", { -0.121f, 0.312f, -0.034f }, { 0.0270f, -0.1485f, -0.0963f, 0.9838f }, { 0.007f, 0.316f, 0.040f }, 0.000f, "" },
-    { "dlc_wl_traffic_cone_a", { 0.028f, 0.428f, -0.100f }, { 0.0941f, -0.1242f, 0.0159f, 0.9877f }, { 0.038f, 0.434f, 0.007f }, 0.000f, "" },
-    { "dlc_wl_traffic_cone_a", { -0.023f, 0.378f, 0.111f }, { -0.0943f, -0.0978f, -0.0093f, 0.9907f }, { 0.045f, 0.383f, 0.007f }, 0.000f, "" },
-    { "dlc_wl_traffic_cone_a", { 0.101f, 0.433f, -0.014f }, { 0.0137f, 0.0674f, 0.0929f, 0.9933f }, { 0.008f, 0.439f, 0.033f }, 0.065f, "" },
-    { "dlc_wl_traffic_cone_a", { -0.104f, 0.427f, 0.016f }, { -0.0175f, 0.0117f, -0.0940f, 0.9954f }, { 0.007f, 0.432f, 0.038f }, 0.000f, "" },
-    { "dlc_wl_traffic_cone_a", { -0.017f, 0.436f, -0.102f }, { 0.0934f, 0.0052f, -0.0231f, 0.9954f }, { 0.030f, 0.442f, 0.007f }, 0.060f, "" },
+    { "dlc_wl_traffic_cone_a", { 0.125f, 0.264f, 0.043f }, { -0.0406f, -0.1529f, 0.0921f, 0.9831f }, { 0.007f, 0.266f, 0.049f }, 0.000f, "" },
+    { "dlc_wl_traffic_cone_a", { -0.120f, 0.308f, -0.041f }, { 0.0183f, -0.1694f, -0.0974f, 0.9806f }, { 0.007f, 0.312f, 0.048f }, 0.000f, "" },
+    { "dlc_wl_traffic_cone_a", { 0.023f, 0.428f, -0.101f }, { 0.0964f, -0.1233f, 0.0069f, 0.9877f }, { 0.037f, 0.434f, 0.007f }, 0.075f, "" },
+    { "dlc_wl_traffic_cone_a", { -0.026f, 0.385f, 0.109f }, { -0.0956f, -0.0977f, -0.0094f, 0.9906f }, { 0.042f, 0.391f, 0.007f }, 0.000f, "" },
+    { "dlc_wl_traffic_cone_a", { 0.102f, 0.435f, -0.016f }, { 0.0161f, 0.0657f, 0.0962f, 0.9931f }, { 0.007f, 0.441f, 0.035f }, 0.069f, "" },
+    { "dlc_wl_traffic_cone_a", { -0.104f, 0.427f, 0.020f }, { -0.0114f, 0.0771f, -0.0961f, 0.9923f }, { 0.007f, 0.432f, 0.038f }, 0.000f, "" },
     { "traffic_cone_a", { 0.000f, 0.009f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.232f, 0.009f, 0.233f }, 0.000f, "" },
-    { "traffic_cone_a", { 0.082f, 0.408f, -0.066f }, { 0.0358f, 0.3137f, 0.0860f, 0.9449f }, { 0.007f, 0.413f, 0.040f }, 0.000f, "" },
-    { "traffic_cone_a", { -0.073f, 0.434f, 0.072f }, { -0.0847f, -0.3447f, -0.0417f, 0.9339f }, { 0.038f, 0.440f, 0.008f }, 0.000f, "" },
-    { "traffic_cone_a", { -0.070f, 0.343f, -0.093f }, { 0.0863f, 0.3094f, -0.0376f, 0.9463f }, { 0.050f, 0.347f, 0.007f }, 0.000f, "" },
+    { "traffic_cone_a", { 0.079f, 0.396f, -0.073f }, { 0.0344f, 0.3562f, 0.0878f, 0.9296f }, { 0.007f, 0.401f, 0.046f }, 0.000f, "" },
+    { "traffic_cone_a", { -0.075f, 0.436f, 0.070f }, { -0.0884f, -0.3806f, -0.0392f, 0.9197f }, { 0.037f, 0.442f, 0.007f }, 0.074f, "" },
+    { "traffic_cone_a", { -0.061f, 0.338f, -0.100f }, { 0.0923f, 0.2904f, -0.0202f, 0.9522f }, { 0.055f, 0.342f, 0.007f }, 0.000f, "" },
     { "traffic_cone_a", { 0.053f, 0.351f, 0.102f }, { -0.0921f, 0.2510f, 0.0190f, 0.9634f }, { 0.053f, 0.356f, 0.007f }, 0.000f, "" },
-    { "traffic_cone_a", { 0.121f, 0.289f, 0.039f }, { -0.0422f, -0.1324f, 0.0896f, 0.9862f }, { 0.007f, 0.289f, 0.047f }, 0.000f, "" },
-    { "traffic_cone_a", { -0.121f, 0.312f, -0.034f }, { 0.0270f, -0.1485f, -0.0963f, 0.9838f }, { 0.007f, 0.316f, 0.040f }, 0.000f, "" },
-    { "traffic_cone_a", { 0.028f, 0.428f, -0.100f }, { 0.0941f, -0.1242f, 0.0159f, 0.9877f }, { 0.038f, 0.434f, 0.007f }, 0.000f, "" },
-    { "traffic_cone_a", { -0.023f, 0.378f, 0.111f }, { -0.0943f, -0.0978f, -0.0093f, 0.9907f }, { 0.045f, 0.383f, 0.007f }, 0.000f, "" },
-    { "traffic_cone_a", { 0.101f, 0.433f, -0.014f }, { 0.0137f, 0.0674f, 0.0929f, 0.9933f }, { 0.008f, 0.439f, 0.033f }, 0.065f, "" },
-    { "traffic_cone_a", { -0.104f, 0.427f, 0.016f }, { -0.0175f, 0.0117f, -0.0940f, 0.9954f }, { 0.007f, 0.432f, 0.038f }, 0.000f, "" },
-    { "traffic_cone_a", { -0.017f, 0.436f, -0.102f }, { 0.0934f, 0.0052f, -0.0231f, 0.9954f }, { 0.030f, 0.442f, 0.007f }, 0.060f, "" },
+    { "traffic_cone_a", { 0.125f, 0.264f, 0.043f }, { -0.0406f, -0.1529f, 0.0921f, 0.9831f }, { 0.007f, 0.266f, 0.049f }, 0.000f, "" },
+    { "traffic_cone_a", { -0.120f, 0.308f, -0.041f }, { 0.0183f, -0.1694f, -0.0974f, 0.9806f }, { 0.007f, 0.312f, 0.048f }, 0.000f, "" },
+    { "traffic_cone_a", { 0.023f, 0.428f, -0.101f }, { 0.0964f, -0.1233f, 0.0069f, 0.9877f }, { 0.037f, 0.434f, 0.007f }, 0.075f, "" },
+    { "traffic_cone_a", { -0.026f, 0.385f, 0.109f }, { -0.0956f, -0.0977f, -0.0094f, 0.9906f }, { 0.042f, 0.391f, 0.007f }, 0.000f, "" },
+    { "traffic_cone_a", { 0.102f, 0.435f, -0.016f }, { 0.0161f, 0.0657f, 0.0962f, 0.9931f }, { 0.007f, 0.441f, 0.035f }, 0.069f, "" },
+    { "traffic_cone_a", { -0.104f, 0.427f, 0.020f }, { -0.0114f, 0.0771f, -0.0961f, 0.9923f }, { 0.007f, 0.432f, 0.038f }, 0.000f, "" },
     { "magazine_stacks_a", { -0.031f, 0.072f, 0.011f }, { -0.0043f, 0.1278f, -0.0008f, 0.9918f }, { 0.127f, 0.007f, 0.184f }, 0.000f, "" },
     { "magazine_stacks_a", { -0.027f, 0.023f, -0.001f }, { -0.0027f, 0.0714f, 0.0002f, 0.9974f }, { 0.098f, 0.014f, 0.184f }, 0.000f, "" },
     { "magazine_stacks_a", { -0.008f, 0.062f, 0.035f }, { -0.0052f, -0.0767f, -0.0043f, 0.9970f }, { 0.125f, 0.007f, 0.181f }, 0.000f, "" },
     { "magazine_stacks_a", { -0.008f, 0.066f, 0.011f }, { 0.0001f, -0.0054f, -0.0038f, 1.0000f }, { 0.124f, 0.007f, 0.183f }, 0.000f, "" },
     { "magazine_stacks_a", { 0.002f, 0.016f, -0.006f }, { 0.0000f, 0.0303f, 0.0000f, 0.9995f }, { 0.134f, 0.016f, 0.189f }, 0.000f, "" },
     { "magazine_stacks_a", { 0.000f, 0.045f, -0.004f }, { 0.0001f, -0.0349f, -0.0039f, 0.9994f }, { 0.128f, 0.014f, 0.185f }, 0.000f, "" },
-    { "fence_old_a", { -1.818f, 0.193f, 0.280f }, { -0.0607f, 0.0369f, 0.0009f, 0.9975f }, { 1.421f, 0.128f, 0.022f }, 0.000f, "" },
-    { "fence_old_a", { 2.050f, 0.197f, 0.319f }, { -0.1677f, 0.0009f, -0.0127f, 0.9858f }, { 1.065f, 0.115f, 0.015f }, 0.000f, "" },
-    { "fence_old_a", { -2.603f, 0.869f, 0.261f }, { -0.0691f, 0.0809f, -0.0035f, 0.9943f }, { 0.714f, 0.088f, 0.026f }, 0.000f, "" },
+    { "fence_old_a", { -2.132f, 0.202f, 0.307f }, { -0.0714f, 0.0400f, 0.0059f, 0.9966f }, { 1.101f, 0.137f, 0.024f }, 0.000f, "" },
+    { "fence_old_a", { -2.516f, 0.864f, 0.248f }, { -0.0905f, 0.0810f, -0.0110f, 0.9925f }, { 0.806f, 0.092f, 0.028f }, 0.000f, "" },
     { "fence_old_a", { -0.446f, 0.332f, 0.254f }, { -0.1105f, 0.0180f, -0.0082f, 0.9937f }, { 0.064f, 0.975f, 0.060f }, 0.000f, "" },
-    { "fence_old_a", { 2.984f, 0.378f, 0.194f }, { -0.0279f, -0.0172f, -0.0153f, 0.9993f }, { 0.059f, 0.888f, 0.059f }, 0.000f, "" },
-    { "fence_old_a", { -3.021f, 0.395f, 0.272f }, { -0.0299f, 0.0641f, 0.0178f, 0.9973f }, { 0.067f, 0.908f, 0.066f }, 0.000f, "" },
-    { "fence_old_a", { 0.361f, 0.299f, 0.359f }, { -0.1351f, -0.0452f, 0.0105f, 0.9897f }, { 0.061f, 1.053f, 0.052f }, 0.000f, "" },
-    { "fence_old_a", { -0.976f, 0.879f, 0.061f }, { -0.1207f, 0.0255f, 0.0282f, 0.9920f }, { 0.721f, 0.108f, 0.021f }, 0.000f, "" },
-    { "fence_old_a", { 0.525f, 0.236f, 0.292f }, { -0.0890f, -0.0349f, -0.0138f, 0.9953f }, { 0.616f, 0.106f, 0.022f }, 0.000f, "" },
-    { "fence_old_a", { 0.352f, -0.030f, 0.424f }, { -0.0955f, -0.0081f, 0.0014f, 0.9954f }, { 0.079f, 0.717f, 0.057f }, 0.000f, "" },
-    { "fence_old_a", { 2.106f, 0.902f, 0.032f }, { -0.0682f, -0.0014f, -0.0017f, 0.9977f }, { 0.842f, 0.078f, 0.010f }, 0.000f, "" },
-    { "fence_old_a", { 1.003f, 0.942f, 0.070f }, { -0.1416f, 0.0219f, 0.0001f, 0.9897f }, { 1.273f, 0.108f, 0.019f }, 0.000f, "" },
-    { "fence_old_a", { -1.564f, 0.876f, 0.113f }, { -0.1246f, 0.0499f, 0.0112f, 0.9909f }, { 0.797f, 0.126f, 0.013f }, 0.000f, "" },
-    { "fence_old_a", { -2.444f, 0.998f, 0.214f }, { -0.0584f, 0.0884f, -0.0119f, 0.9943f }, { 0.913f, 0.043f, 0.025f }, 0.000f, "" },
-    { "fence_old_a", { -1.068f, 0.218f, 0.227f }, { -0.0642f, 0.0325f, -0.0149f, 0.9973f }, { 0.958f, 0.113f, 0.020f }, 0.000f, "" },
-    { "fence_old_a", { 2.160f, 0.907f, 0.060f }, { -0.1289f, -0.0071f, -0.0592f, 0.9899f }, { 0.978f, 0.057f, 0.011f }, 0.000f, "" },
-    { "fence_old_a", { 2.974f, 0.427f, 0.210f }, { -0.0406f, -0.1054f, -0.0171f, 0.9935f }, { 0.067f, 0.935f, 0.038f }, 0.000f, "" },
-    { "fence_old_a", { 2.160f, 0.183f, 0.333f }, { -0.2016f, 0.0029f, -0.0236f, 0.9792f }, { 0.981f, 0.117f, 0.022f }, 0.000f, "" },
-    { "fence_old_a", { 2.696f, 0.957f, 0.037f }, { -0.1126f, -0.0647f, -0.0266f, 0.9912f }, { 0.394f, 0.048f, 0.017f }, 0.000f, "" },
-    { "fence_old_a", { 0.318f, 0.295f, 0.385f }, { -0.1223f, 0.1526f, -0.0287f, 0.9803f }, { 0.038f, 1.046f, 0.027f }, 0.000f, "" },
-    { "fence_old_a", { 0.411f, 1.041f, 0.071f }, { -0.1229f, 0.0199f, 0.0047f, 0.9922f }, { 0.718f, 0.024f, 0.018f }, 0.048f, "" },
-    { "fence_old_a", { -3.038f, 0.843f, 0.230f }, { -0.0105f, 0.0000f, 0.0021f, 0.9999f }, { 0.069f, 0.474f, 0.056f }, 0.000f, "" },
-    { "fence_old_a", { -2.509f, 0.872f, 0.235f }, { -0.1454f, 0.0885f, -0.0194f, 0.9852f }, { 0.806f, 0.097f, 0.009f }, 0.000f, "" },
-    { "fence_old_a", { -0.501f, 0.189f, 0.195f }, { -0.1013f, 0.0226f, 0.0060f, 0.9946f }, { 0.498f, 0.126f, 0.020f }, 0.000f, "" },
-    { "fence_old_a", { 2.968f, 0.429f, 0.236f }, { -0.0192f, -0.0773f, -0.0060f, 0.9968f }, { 0.060f, 0.936f, 0.019f }, 0.000f, "" },
-    { "fence_old_a", { 2.937f, 0.850f, 0.071f }, { -0.0630f, -0.0406f, -0.0199f, 0.9970f }, { 0.184f, 0.074f, 0.021f }, 0.000f, "" },
+    { "fence_old_a", { -3.021f, 0.401f, 0.271f }, { -0.0281f, 0.0496f, 0.0160f, 0.9982f }, { 0.067f, 0.912f, 0.068f }, 0.000f, "" },
+    { "fence_old_a", { 0.365f, 0.295f, 0.355f }, { -0.1316f, 0.0330f, 0.0031f, 0.9908f }, { 0.064f, 1.052f, 0.057f }, 0.000f, "" },
+    { "fence_old_a", { -0.975f, 0.886f, 0.061f }, { -0.1044f, 0.0267f, 0.0207f, 0.9940f }, { 0.714f, 0.115f, 0.022f }, 0.000f, "" },
+    { "fence_old_a", { 0.528f, 0.235f, 0.292f }, { -0.0889f, -0.0316f, -0.0149f, 0.9954f }, { 0.614f, 0.106f, 0.026f }, 0.000f, "" },
+    { "fence_old_a", { 0.347f, -0.032f, 0.428f }, { -0.1060f, -0.0021f, -0.0013f, 0.9944f }, { 0.075f, 0.716f, 0.070f }, 0.000f, "" },
+    { "fence_old_a", { 1.009f, 0.938f, 0.067f }, { -0.1415f, 0.0201f, 0.0016f, 0.9897f }, { 1.275f, 0.105f, 0.021f }, 0.000f, "" },
+    { "fence_old_a", { -2.411f, 0.996f, 0.212f }, { -0.0738f, 0.0870f, -0.0134f, 0.9934f }, { 0.946f, 0.044f, 0.024f }, 0.000f, "" },
+    { "fence_old_a", { 2.158f, 0.907f, 0.058f }, { -0.2051f, -0.0010f, -0.0657f, 0.9765f }, { 0.975f, 0.040f, 0.023f }, 0.000f, "" },
+    { "fence_old_a", { 2.977f, 0.427f, 0.200f }, { -0.0279f, -0.0688f, -0.0130f, 0.9972f }, { 0.070f, 0.933f, 0.065f }, 0.000f, "" },
+    { "fence_old_a", { 2.149f, 0.187f, 0.330f }, { -0.1779f, 0.0012f, -0.0193f, 0.9839f }, { 0.992f, 0.126f, 0.023f }, 0.000f, "" },
+    { "fence_old_a", { 2.707f, 0.942f, 0.039f }, { -0.0917f, -0.0470f, -0.0418f, 0.9938f }, { 0.402f, 0.063f, 0.022f }, 0.000f, "" },
+    { "fence_old_a", { 0.411f, 1.031f, 0.073f }, { -0.1229f, 0.0199f, 0.0047f, 0.9922f }, { 0.718f, 0.034f, 0.018f }, 0.068f, "" },
+    { "fence_old_a", { -0.509f, 0.189f, 0.195f }, { -0.0896f, 0.0222f, 0.0017f, 0.9957f }, { 0.505f, 0.128f, 0.022f }, 0.000f, "" },
     { "books_c", { -0.137f, 0.085f, -0.020f }, { 0.0000f, -0.0059f, -0.0055f, 1.0000f }, { 0.019f, 0.084f, 0.085f }, 0.000f, "" },
     { "books_c", { -0.008f, 0.095f, 0.002f }, { 0.0220f, -0.0853f, -0.2978f, 0.9506f }, { 0.012f, 0.106f, 0.078f }, 0.000f, "" },
     { "books_c", { 0.059f, 0.023f, 0.011f }, { -0.0090f, 0.2485f, -0.0031f, 0.9686f }, { 0.096f, 0.022f, 0.058f }, 0.000f, "" },
@@ -1986,24 +2048,21 @@ const ShapeBox kShapeBoxes[] = {
     { "int_fan_a", { -0.211f, 1.389f, 0.160f }, { 0.0150f, 0.1649f, -0.0779f, 0.9831f }, { 0.015f, 0.134f, 0.059f }, 0.000f, "" },
     { "int_fan_a", { -0.001f, 1.293f, -0.004f }, { 0.0588f, -0.0127f, -0.0048f, 0.9982f }, { 0.058f, 0.027f, 0.083f }, 0.000f, "" },
     { "int_fan_a", { 0.069f, 1.350f, 0.072f }, { -0.0161f, -0.0828f, -0.0340f, 0.9959f }, { 0.154f, 0.131f, 0.015f }, 0.000f, "" },
-    { "item_explosive_a_ho", { 0.121f, 0.469f, -0.093f }, { 0.4053f, -0.2886f, -0.2200f, 0.8391f }, { 0.116f, 0.119f, 0.014f }, 0.000f, "" },
-    { "item_explosive_a_ho", { -0.120f, 0.506f, -0.037f }, { 0.1089f, -0.1252f, -0.2820f, 0.9450f }, { 0.011f, 0.135f, 0.078f }, 0.000f, "" },
-    { "item_explosive_a_ho", { -0.013f, 0.334f, 0.201f }, { -0.0429f, -0.0211f, -0.0116f, 0.9988f }, { 0.102f, 0.139f, 0.009f }, 0.000f, "" },
-    { "item_explosive_a_ho", { 0.000f, 0.015f, -0.001f }, { 0.0076f, 0.1156f, -0.0007f, 0.9933f }, { 0.123f, 0.014f, 0.128f }, 0.000f, "" },
-    { "item_explosive_a_ho", { 0.022f, 0.282f, -0.202f }, { -0.0018f, -0.0603f, -0.0821f, 0.9948f }, { 0.100f, 0.139f, 0.008f }, 0.000f, "" },
-    { "item_explosive_a_ho", { 0.205f, 0.279f, -0.002f }, { -0.1846f, 0.0057f, -0.0170f, 0.9826f }, { 0.009f, 0.117f, 0.118f }, 0.000f, "" },
-    { "item_explosive_a_ho", { -0.169f, 0.172f, 0.075f }, { -0.3153f, 0.1220f, 0.2235f, 0.9142f }, { 0.013f, 0.076f, 0.137f }, 0.000f, "" },
-    { "item_explosive_a_ho", { -0.065f, 0.560f, 0.088f }, { -0.2241f, -0.2920f, -0.0791f, 0.9264f }, { 0.052f, 0.284f, 0.009f }, 0.000f, "" },
-    { "item_explosive_a_ho", { 0.101f, 0.494f, 0.094f }, { -0.2495f, 0.3883f, 0.1102f, 0.8802f }, { 0.066f, 0.200f, 0.012f }, 0.000f, "" },
-    { "item_explosive_a_ho", { -0.144f, 0.178f, -0.124f }, { -0.1011f, -0.3566f, 0.1409f, 0.9180f }, { 0.013f, 0.116f, 0.085f }, 0.000f, "" },
-    { "item_explosive_a_ho", { 0.148f, 0.151f, -0.090f }, { 0.1623f, 0.1883f, -0.2269f, 0.9417f }, { 0.008f, 0.102f, 0.119f }, 0.000f, "" },
-    { "item_explosive_a_ho", { 0.113f, 0.145f, 0.133f }, { -0.1228f, -0.3368f, -0.2752f, 0.8920f }, { 0.008f, 0.128f, 0.091f }, 0.000f, "" },
-    { "item_explosive_a_ho", { -0.017f, 0.627f, -0.069f }, { 0.2295f, 0.1124f, -0.0034f, 0.9668f }, { 0.041f, 0.207f, 0.013f }, 0.000f, "" },
-    { "item_explosive_a_ho", { -0.199f, 0.361f, 0.029f }, { -0.0045f, 0.0667f, -0.0787f, 0.9947f }, { 0.013f, 0.132f, 0.086f }, 0.000f, "" },
-    { "item_explosive_a_ho", { -0.070f, 0.093f, 0.142f }, { 0.2369f, -0.2299f, 0.0491f, 0.9427f }, { 0.096f, 0.097f, 0.011f }, 0.000f, "" },
-    { "item_explosive_a_ho", { -0.041f, 0.100f, -0.154f }, { -0.2656f, 0.1188f, 0.0477f, 0.9555f }, { 0.100f, 0.065f, 0.012f }, 0.000f, "" },
-    { "item_explosive_a_ho", { 0.021f, 0.577f, 0.095f }, { -0.2887f, -0.2287f, 0.0271f, 0.9293f }, { 0.017f, 0.237f, 0.014f }, 0.034f, "" },
-    { "item_explosive_a_ho", { -0.126f, 0.403f, -0.145f }, { -0.0660f, -0.3587f, -0.1905f, 0.9114f }, { 0.011f, 0.106f, 0.102f }, 0.000f, "" },
+    { "item_explosive_a_ho", { 0.119f, 0.472f, -0.091f }, { 0.4065f, -0.2871f, -0.2232f, 0.8382f }, { 0.120f, 0.119f, 0.015f }, 0.000f, "" },
+    { "item_explosive_a_ho", { -0.110f, 0.529f, 0.003f }, { -0.0548f, 0.0074f, -0.3137f, 0.9479f }, { 0.015f, 0.100f, 0.085f }, 0.000f, "" },
+    { "item_explosive_a_ho", { -0.006f, 0.316f, 0.201f }, { -0.0417f, -0.0107f, 0.0294f, 0.9986f }, { 0.093f, 0.172f, 0.010f }, 0.000f, "" },
+    { "item_explosive_a_ho", { 0.000f, 0.017f, -0.001f }, { -0.0056f, 0.1087f, -0.0057f, 0.9940f }, { 0.126f, 0.014f, 0.128f }, 0.000f, "" },
+    { "item_explosive_a_ho", { 0.037f, 0.314f, -0.203f }, { -0.0120f, -0.0856f, 0.1459f, 0.9855f }, { 0.096f, 0.139f, 0.010f }, 0.000f, "" },
+    { "item_explosive_a_ho", { 0.203f, 0.268f, -0.010f }, { -0.1794f, 0.0188f, -0.0150f, 0.9835f }, { 0.011f, 0.126f, 0.112f }, 0.000f, "" },
+    { "item_explosive_a_ho", { -0.145f, 0.149f, 0.092f }, { -0.1424f, 0.2221f, 0.2282f, 0.9372f }, { 0.010f, 0.098f, 0.115f }, 0.000f, "" },
+    { "item_explosive_a_ho", { -0.054f, 0.566f, 0.090f }, { -0.2351f, -0.2769f, -0.0573f, 0.9299f }, { 0.049f, 0.280f, 0.013f }, 0.000f, "" },
+    { "item_explosive_a_ho", { 0.100f, 0.492f, 0.097f }, { -0.2498f, 0.3749f, 0.1094f, 0.8861f }, { 0.068f, 0.204f, 0.013f }, 0.000f, "" },
+    { "item_explosive_a_ho", { -0.117f, 0.154f, -0.130f }, { -0.1636f, 0.3724f, 0.1267f, 0.9047f }, { 0.112f, 0.113f, 0.011f }, 0.000f, "" },
+    { "item_explosive_a_ho", { 0.137f, 0.140f, -0.098f }, { 0.1361f, 0.2589f, -0.2373f, 0.9264f }, { 0.010f, 0.111f, 0.106f }, 0.000f, "" },
+    { "item_explosive_a_ho", { 0.098f, 0.142f, 0.137f }, { 0.1876f, 0.3090f, -0.0799f, 0.9290f }, { 0.105f, 0.148f, 0.009f }, 0.000f, "" },
+    { "item_explosive_a_ho", { -0.017f, 0.628f, -0.069f }, { 0.2268f, 0.1222f, -0.0253f, 0.9659f }, { 0.043f, 0.209f, 0.015f }, 0.000f, "" },
+    { "item_explosive_a_ho", { -0.198f, 0.348f, 0.039f }, { -0.0423f, 0.0807f, -0.0681f, 0.9935f }, { 0.013f, 0.129f, 0.103f }, 0.000f, "" },
+    { "item_explosive_a_ho", { -0.128f, 0.397f, -0.145f }, { 0.1086f, 0.3805f, -0.1317f, 0.9089f }, { 0.090f, 0.121f, 0.012f }, 0.000f, "" },
     { "to_carton_box_a", { -0.004f, 0.035f, -0.005f }, { 0.0846f, -0.0024f, -0.0032f, 0.9964f }, { 0.118f, 0.012f, 0.171f }, 0.000f, "" },
     { "to_carton_box_a", { -0.002f, 0.021f, -0.195f }, { -0.3010f, 0.0000f, 0.0000f, 0.9536f }, { 0.118f, 0.007f, 0.035f }, 0.070f, "" },
     { "to_carton_box_a", { 0.114f, 0.015f, -0.021f }, { 0.0086f, 0.0104f, 0.0598f, 0.9981f }, { 0.007f, 0.018f, 0.171f }, 0.036f, "" },
@@ -2051,10 +2110,9 @@ const ShapeBox kShapeBoxes[] = {
     { "files_c", { -0.010f, 0.199f, -0.184f }, { -0.1736f, 0.0000f, 0.0000f, 0.9848f }, { 0.102f, 0.142f, 0.028f }, 0.000f, "" },
     { "files_c", { -0.010f, 0.201f, -0.263f }, { -0.1002f, 0.0000f, 0.0000f, 0.9950f }, { 0.102f, 0.142f, 0.028f }, 0.000f, "" },
     { "files_c", { -0.009f, 0.144f, -0.061f }, { 0.0958f, 0.0000f, 0.0000f, 0.9954f }, { 0.103f, 0.142f, 0.028f }, 0.000f, "" },
-    { "files_c", { -0.002f, 0.142f, 0.078f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.102f, 0.142f, 0.029f }, 0.000f, "" },
-    { "files_c", { 0.000f, 0.145f, 0.219f }, { -0.1002f, 0.0000f, 0.0000f, 0.9950f }, { 0.103f, 0.142f, 0.028f }, 0.000f, "" },
-    { "files_c", { 0.000f, 0.142f, 0.134f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.103f, 0.142f, 0.028f }, 0.000f, "" },
-    { "files_c", { 0.002f, 0.142f, 0.022f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.102f, 0.142f, 0.028f }, 0.000f, "" },
+    { "files_c", { 0.000f, 0.142f, 0.120f }, { 0.0004f, 0.0000f, 0.0000f, 1.0000f }, { 0.102f, 0.141f, 0.042f }, 0.000f, "" },
+    { "files_c", { 0.000f, 0.145f, 0.219f }, { -0.1010f, 0.0000f, 0.0000f, 0.9949f }, { 0.103f, 0.141f, 0.028f }, 0.000f, "" },
+    { "files_c", { -0.001f, 0.142f, 0.049f }, { 0.0002f, -0.0001f, 0.0000f, 1.0000f }, { 0.103f, 0.141f, 0.056f }, 0.000f, "" },
     { "files_c", { 0.071f, 0.028f, -0.217f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.141f, 0.028f, 0.102f }, 0.000f, "" },
     { "ot_planks_deco_a#01", { -0.155f, 0.011f, 0.045f }, { 0.0000f, -0.2249f, 0.0000f, 0.9744f }, { 0.084f, 0.014f, 0.950f }, 0.000f, "" },
     { "furniture_table_a", { 0.001f, 0.863f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.951f, 0.021f, 0.514f }, 0.000f, "" },
@@ -2150,14 +2208,12 @@ const ShapeBox kShapeBoxes[] = {
     { "lab_stool_wheels_a", { -0.084f, 0.050f, -0.218f }, { 0.3003f, 0.0457f, 0.3667f, 0.8794f }, { 0.038f, 0.021f, 0.026f }, 0.052f, "" },
     { "lab_stool_wheels_a", { -0.237f, 0.043f, 0.019f }, { -0.2291f, 0.0543f, 0.0089f, 0.9719f }, { 0.019f, 0.037f, 0.022f }, 0.044f, "" },
     { "lab_stool_wheels_a", { 0.187f, 0.051f, 0.124f }, { 0.0773f, -0.0681f, 0.3560f, 0.9288f }, { 0.028f, 0.039f, 0.025f }, 0.055f, "" },
-    { "bus_c_door_static", { -0.123f, -0.411f, 0.521f }, { 0.0000f, 0.0000f, -0.0120f, 0.9999f }, { 0.009f, 0.480f, 0.494f }, 0.000f, "" },
-    { "bus_c_door_static", { -0.065f, 0.662f, 0.521f }, { -0.0007f, 0.0000f, 0.0344f, 0.9994f }, { 0.011f, 0.731f, 0.498f }, 0.000f, "" },
-    { "bus_c_door_static", { -0.128f, -1.092f, 0.525f }, { -0.0031f, -0.0005f, 0.0583f, 0.9983f }, { 0.009f, 0.193f, 0.490f }, 0.000f, "" },
-    { "bus_c_door_static", { -0.041f, -0.905f, 0.512f }, { 0.0000f, -0.0001f, -0.0553f, 0.9985f }, { 0.007f, 0.343f, 0.508f }, 0.000f, "" },
-    { "bus_c_door_static", { -0.087f, 0.158f, 0.521f }, { -0.0004f, -0.0024f, -0.1182f, 0.9930f }, { 0.009f, 0.161f, 0.502f }, 0.000f, "" },
-    { "bus_c_door_static", { -0.027f, -0.327f, 0.524f }, { 0.0022f, -0.0025f, 0.0022f, 1.0000f }, { 0.009f, 0.457f, 0.499f }, 0.000f, "" },
-    { "bus_c_door_static", { -0.063f, -0.617f, 0.022f }, { -0.0057f, -0.1174f, -0.0291f, 0.9926f }, { 0.032f, 0.667f, 0.013f }, 0.063f, "" },
-    { "bus_c_door_static", { -0.083f, 0.000f, 1.016f }, { -0.0029f, -0.3146f, 0.0015f, 0.9492f }, { 0.013f, 1.255f, 0.008f }, 0.027f, "" },
+    { "bus_c_door_static", { -0.123f, -0.486f, 0.514f }, { -0.0011f, -0.0004f, -0.0135f, 0.9999f }, { 0.008f, 0.675f, 0.486f }, 0.000f, "" },
+    { "bus_c_door_static", { -0.066f, 0.667f, 0.520f }, { 0.0006f, 0.0021f, 0.0303f, 0.9995f }, { 0.011f, 0.726f, 0.500f }, 0.000f, "" },
+    { "bus_c_door_static", { -0.063f, -1.036f, 0.517f }, { 0.0000f, 0.0010f, -0.0844f, 0.9964f }, { 0.013f, 0.253f, 0.502f }, 0.000f, "" },
+    { "bus_c_door_static", { -0.023f, -0.363f, 0.528f }, { 0.0210f, -0.0146f, -0.0059f, 0.9997f }, { 0.008f, 0.402f, 0.503f }, 0.000f, "" },
+    { "bus_c_door_static", { -0.066f, -0.544f, 0.026f }, { -0.0027f, 0.0665f, -0.0399f, 0.9970f }, { 0.041f, 0.574f, 0.007f }, 0.000f, "" },
+    { "bus_c_door_static", { -0.081f, -0.014f, 1.015f }, { -0.0061f, -0.0087f, -0.0036f, 0.9999f }, { 0.015f, 1.160f, 0.016f }, 0.033f, "" },
     { "dlc_fence_old_b_cracked", { -1.809f, 1.443f, -0.005f }, { 0.0084f, 0.0000f, 0.0026f, 1.0000f }, { 1.722f, 0.055f, 0.064f }, 0.000f, "" },
     { "dlc_fence_old_b_cracked", { -1.412f, 0.489f, -0.073f }, { 0.1160f, -0.0058f, 0.0629f, 0.9912f }, { 1.522f, 0.061f, 0.041f }, 0.000f, "" },
     { "dlc_fence_old_b_cracked", { -4.531f, 0.125f, -0.079f }, { -0.0343f, -0.0045f, 0.0556f, 0.9979f }, { 1.445f, 0.052f, 0.017f }, 0.000f, "" },
@@ -2203,26 +2259,20 @@ const ShapeBox kShapeBoxes[] = {
     { "cardboard_d", { -0.137f, 0.013f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.205f, 0.007f, 0.392f }, 0.000f, "" },
     { "cardboard_d", { 0.026f, 0.086f, -0.081f }, { -0.0019f, 0.0020f, -0.1103f, 0.9939f }, { 0.207f, 0.007f, 0.300f }, 0.000f, "" },
     { "cardboard_d", { 0.289f, 0.026f, -0.039f }, { -0.0010f, 0.0019f, -0.1745f, 0.9847f }, { 0.057f, 0.007f, 0.257f }, 0.000f, "" },
-    { "comercial_stand_b", { -0.015f, 0.712f, -0.024f }, { 0.1407f, 0.0000f, 0.0000f, 0.9900f }, { 0.368f, 0.586f, 0.012f }, 0.000f, "" },
-    { "comercial_stand_b", { 0.000f, 0.711f, 0.321f }, { -0.1407f, 0.0000f, 0.0000f, 0.9901f }, { 0.368f, 0.586f, 0.012f }, 0.000f, "" },
+    { "comercial_stand_b", { -0.014f, 0.707f, -0.024f }, { 0.1407f, 0.0000f, 0.0000f, 0.9900f }, { 0.368f, 0.583f, 0.014f }, 0.000f, "" },
+    { "comercial_stand_b", { 0.000f, 0.708f, 0.321f }, { -0.1407f, 0.0000f, 0.0000f, 0.9901f }, { 0.368f, 0.584f, 0.014f }, 0.000f, "" },
     { "comercial_stand_b", { -0.286f, 0.641f, 0.155f }, { 0.0557f, 0.0001f, 0.0044f, 0.9984f }, { 0.007f, 0.007f, 0.181f }, 0.014f, "" },
     { "comercial_stand_b", { -0.264f, 0.612f, -0.035f }, { 0.1392f, 0.0000f, 0.0000f, 0.9903f }, { 0.017f, 0.637f, 0.007f }, 0.034f, "" },
     { "comercial_stand_b", { -0.263f, 0.603f, 0.334f }, { -0.1392f, 0.0000f, 0.0000f, 0.9903f }, { 0.017f, 0.628f, 0.007f }, 0.034f, "" },
     { "comercial_stand_b", { 0.276f, 0.605f, 0.334f }, { -0.1392f, 0.0000f, 0.0000f, 0.9903f }, { 0.017f, 0.629f, 0.007f }, 0.034f, "" },
-    { "comercial_stand_b", { 0.270f, 0.613f, -0.035f }, { 0.1384f, -0.0502f, -0.0039f, 0.9891f }, { 0.020f, 0.637f, 0.007f }, 0.040f, "" },
+    { "comercial_stand_b", { 0.273f, 0.593f, -0.041f }, { 0.1392f, 0.0053f, 0.0022f, 0.9902f }, { 0.017f, 0.616f, 0.007f }, 0.034f, "" },
     { "comercial_stand_b", { 0.299f, 0.672f, 0.147f }, { 0.0503f, -0.0041f, -0.0002f, 0.9987f }, { 0.007f, 0.007f, 0.179f }, 0.014f, "" },
-    { "comercial_stand_b", { 0.029f, 0.253f, 0.459f }, { 0.3350f, 0.0012f, 0.0023f, 0.9422f }, { 0.262f, 0.007f, 0.007f }, 0.015f, "" },
-    { "comercial_stand_b", { 0.006f, 0.688f, 0.315f }, { -0.1392f, 0.0000f, 0.0000f, 0.9903f }, { 0.261f, 0.007f, 0.007f }, 0.015f, "" },
-    { "comercial_stand_b", { -0.036f, 0.695f, 0.330f }, { -0.1408f, 0.0003f, 0.0021f, 0.9900f }, { 0.283f, 0.466f, 0.007f }, 0.000f, "" },
-    { "comercial_stand_b", { -0.018f, 0.715f, -0.012f }, { 0.1406f, 0.0020f, 0.0011f, 0.9901f }, { 0.238f, 0.273f, 0.007f }, 0.000f, "" },
-    { "wl_traffic_sign_j", { -0.054f, 2.554f, 0.026f }, { 0.3271f, 0.0035f, 0.0035f, 0.9450f }, { 0.015f, 0.230f, 0.226f }, 0.000f, "" },
-    { "wl_traffic_sign_j", { 0.008f, 1.459f, -0.018f }, { 0.0000f, -0.1739f, -0.0004f, 0.9848f }, { 0.023f, 1.463f, 0.007f }, 0.046f, "" },
-    { "wl_traffic_sign_j", { -0.052f, 2.786f, 0.037f }, { -0.0015f, 0.0000f, 0.0043f, 1.0000f }, { 0.015f, 0.116f, 0.333f }, 0.000f, "" },
-    { "wl_traffic_sign_j", { 0.006f, 1.459f, 0.021f }, { 0.0008f, 0.1852f, 0.0010f, 0.9827f }, { 0.023f, 1.463f, 0.007f }, 0.046f, "" },
-    { "wl_traffic_sign_j", { -0.052f, 2.485f, -0.197f }, { -0.2596f, 0.0000f, 0.0000f, 0.9657f }, { 0.015f, 0.430f, 0.075f }, 0.000f, "" },
-    { "wl_traffic_sign_j", { -0.056f, 2.463f, 0.225f }, { 0.2588f, -0.0002f, 0.0007f, 0.9659f }, { 0.010f, 0.492f, 0.038f }, 0.000f, "" },
-    { "wl_traffic_sign_j", { -0.055f, 2.870f, -0.001f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.010f, 0.037f, 0.499f }, 0.073f, "" },
-    { "wl_traffic_sign_j", { -0.019f, 1.461f, -0.011f }, { -0.0012f, -0.2405f, 0.0010f, 0.9706f }, { 0.007f, 1.464f, 0.024f }, 0.048f, "" },
+    { "wl_traffic_sign_j", { -0.054f, 2.560f, 0.006f }, { 0.3716f, 0.0033f, 0.0033f, 0.9284f }, { 0.015f, 0.246f, 0.240f }, 0.000f, "" },
+    { "wl_traffic_sign_j", { -0.053f, 2.785f, 0.005f }, { -0.0035f, 0.0002f, 0.0028f, 1.0000f }, { 0.015f, 0.120f, 0.392f }, 0.000f, "" },
+    { "wl_traffic_sign_j", { 0.011f, 1.463f, 0.014f }, { 0.0002f, 0.3511f, -0.0002f, 0.9363f }, { 0.031f, 1.467f, 0.007f }, 0.062f, "" },
+    { "wl_traffic_sign_j", { -0.055f, 2.507f, -0.247f }, { -0.2539f, -0.0105f, 0.0030f, 0.9672f }, { 0.011f, 0.449f, 0.046f }, 0.000f, "" },
+    { "wl_traffic_sign_j", { -0.056f, 2.474f, 0.221f }, { 0.2587f, 0.0033f, 0.0001f, 0.9660f }, { 0.010f, 0.489f, 0.048f }, 0.000f, "" },
+    { "wl_traffic_sign_j", { -0.014f, 1.459f, -0.018f }, { -0.0006f, 0.3309f, 0.0001f, 0.9437f }, { 0.028f, 1.463f, 0.012f }, 0.056f, "" },
     { "roof_cut_0303_ot_t_historic_barrier", { -2.461f, 0.041f, 0.140f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.801f, 0.041f, 0.140f }, 0.000f, "" },
     { "roof_cut_0303_ot_t_historic_barrier", { -2.478f, 0.438f, 0.110f }, { 0.0001f, -0.0001f, 0.0000f, 1.0000f }, { 0.818f, 0.349f, 0.063f }, 0.000f, "" },
     { "roof_cut_0303_ot_t_historic_barrier", { -2.481f, 0.819f, 0.136f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.821f, 0.032f, 0.117f }, 0.000f, "" },
@@ -2293,18 +2343,14 @@ const ShapeBox kShapeBoxes[] = {
     { "trash_chute", { 0.426f, 0.330f, 0.006f }, { 0.0000f, 0.0320f, -0.0012f, 0.9995f }, { 0.032f, 0.383f, 0.007f }, 0.064f, "" },
     { "ot_office_table_cover_c", { -0.003f, 0.602f, 0.066f }, { 0.0000f, -0.1282f, 0.0000f, 0.9918f }, { 0.010f, 0.603f, 0.224f }, 0.000f, "" },
     { "ot_office_table_cover_c", { 0.093f, 0.601f, -0.172f }, { 0.0000f, -0.2774f, 0.0000f, 0.9608f }, { 0.013f, 0.601f, 0.195f }, 0.000f, "" },
-    { "hotel_crate_b", { 0.000f, 0.833f, -0.001f }, { 0.0000f, 0.0008f, 0.0000f, 1.0000f }, { 0.663f, 0.715f, 0.007f }, 0.000f, "" },
-    { "hotel_crate_b", { -0.073f, 1.723f, 0.000f }, { 0.0003f, 0.0001f, 0.2911f, 0.9567f }, { 0.489f, 0.273f, 0.007f }, 0.000f, "" },
-    { "hotel_crate_b", { 0.469f, 1.866f, 0.000f }, { -0.0030f, 0.0128f, 0.2641f, 0.9644f }, { 0.043f, 0.250f, 0.008f }, 0.000f, "" },
-    { "hotel_crate_b", { 0.121f, 1.181f, -0.003f }, { 0.0018f, -0.0026f, 0.1336f, 0.9910f }, { 0.190f, 1.050f, 0.007f }, 0.000f, "" },
-    { "hotel_crate_b", { 0.034f, 1.572f, 0.000f }, { 0.0000f, 0.0000f, -0.2632f, 0.9648f }, { 0.636f, 0.194f, 0.007f }, 0.000f, "" },
-    { "hotel_crate_b", { 0.003f, 0.460f, 0.011f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.728f, 0.019f, 0.007f }, 0.037f, "" },
-    { "hotel_crate_b", { -0.176f, 1.276f, -0.001f }, { -0.0003f, -0.0018f, -0.1985f, 0.9801f }, { 0.160f, 0.982f, 0.007f }, 0.000f, "" },
-    { "hotel_crate_b", { 0.006f, 1.059f, 0.011f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.730f, 0.020f, 0.007f }, 0.040f, "" },
-    { "hotel_crate_b", { 0.080f, 1.152f, 0.002f }, { -0.0009f, -0.0016f, 0.0758f, 0.9971f }, { 0.323f, 0.997f, 0.007f }, 0.000f, "" },
-    { "hotel_crate_b", { -0.003f, 1.590f, -0.001f }, { 0.0012f, -0.0004f, -0.3215f, 0.9469f }, { 0.509f, 0.408f, 0.007f }, 0.000f, "" },
-    { "hotel_crate_b", { 0.006f, 1.059f, -0.011f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.730f, 0.019f, 0.007f }, 0.038f, "" },
-    { "hotel_crate_b", { -0.001f, 0.460f, -0.010f }, { -0.0006f, 0.0000f, 0.0000f, 1.0000f }, { 0.732f, 0.020f, 0.007f }, 0.041f, "" },
+    { "hotel_crate_b", { 0.000f, 0.838f, 0.000f }, { 0.0007f, 0.0000f, 0.0000f, 1.0000f }, { 0.661f, 0.719f, 0.007f }, 0.000f, "" },
+    { "hotel_crate_b", { 0.445f, 1.819f, 0.000f }, { 0.0015f, -0.0038f, 0.2469f, 0.9690f }, { 0.087f, 0.243f, 0.007f }, 0.000f, "" },
+    { "hotel_crate_b", { 0.105f, 1.299f, 0.002f }, { -0.0002f, -0.0028f, 0.1444f, 0.9895f }, { 0.194f, 0.932f, 0.007f }, 0.000f, "" },
+    { "hotel_crate_b", { 0.018f, 1.576f, 0.000f }, { -0.0019f, 0.0006f, -0.2614f, 0.9652f }, { 0.611f, 0.247f, 0.007f }, 0.000f, "" },
+    { "hotel_crate_b", { 0.003f, 0.460f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.728f, 0.021f, 0.018f }, 0.043f, "" },
+    { "hotel_crate_b", { -0.165f, 1.274f, 0.000f }, { -0.0002f, -0.0003f, -0.2001f, 0.9798f }, { 0.174f, 0.977f, 0.007f }, 0.000f, "" },
+    { "hotel_crate_b", { -0.002f, 1.596f, -0.001f }, { -0.0026f, -0.0002f, -0.3271f, 0.9450f }, { 0.506f, 0.410f, 0.007f }, 0.000f, "" },
+    { "hotel_crate_b", { 0.007f, 1.059f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.730f, 0.019f, 0.018f }, 0.037f, "" },
     { "sun_blinds_c", { -0.001f, 1.571f, 0.025f }, { 0.0003f, 0.0000f, -0.0006f, 1.0000f }, { 1.297f, 1.570f, 0.010f }, 0.000f, "" },
     { "sun_blinds_c", { 0.003f, 1.517f, -0.003f }, { 0.0000f, 0.0003f, 0.0014f, 1.0000f }, { 1.167f, 1.435f, 0.031f }, 0.000f, "" },
     { "sun_blinds_c", { -1.176f, 1.468f, 0.001f }, { 0.0001f, -0.1650f, -0.0008f, 0.9863f }, { 0.011f, 1.475f, 0.040f }, 0.000f, "" },
@@ -2329,27 +2375,23 @@ const ShapeBox kShapeBoxes[] = {
     { "garbage_can_a", { -0.003f, 1.079f, -0.326f }, { -0.3810f, -0.0034f, 0.0014f, 0.9246f }, { 0.267f, 0.014f, 0.043f }, 0.000f, "" },
     { "garbage_can_a", { 0.014f, 1.092f, 0.303f }, { -0.1811f, -0.0663f, -0.0263f, 0.9809f }, { 0.281f, 0.007f, 0.025f }, 0.051f, "" },
     { "garbage_can_a", { 0.159f, 1.106f, 0.275f }, { 0.0812f, 0.0983f, -0.0065f, 0.9918f }, { 0.108f, 0.019f, 0.019f }, 0.039f, "" },
-    { "ot_pillar_office#02", { 0.296f, 2.386f, 0.403f }, { -0.0002f, -0.0165f, -0.0115f, 0.9998f }, { 0.120f, 0.343f, 0.008f }, 0.000f, "" },
-    { "ot_pillar_office#02", { 0.396f, 2.423f, 0.368f }, { 0.0072f, 0.0213f, 0.0001f, 0.9997f }, { 0.011f, 0.452f, 0.048f }, 0.000f, "" },
-    { "ot_pillar_office#02", { 0.239f, 2.392f, 0.400f }, { 0.0082f, -0.0005f, -0.0646f, 0.9979f }, { 0.128f, 0.239f, 0.007f }, 0.000f, "" },
-    { "ot_pillar_office#02", { 0.285f, 2.764f, 0.403f }, { -0.1141f, -0.0567f, 0.3858f, 0.9138f }, { 0.168f, 0.038f, 0.008f }, 0.000f, "" },
-    { "ot_pillar_office#02", { 0.403f, 2.118f, 0.330f }, { 0.2526f, 0.0265f, 0.0027f, 0.9672f }, { 0.007f, 0.134f, 0.038f }, 0.000f, "" },
-    { "ot_pillar_office#02", { 0.345f, 2.417f, 0.396f }, { -0.0045f, -0.0289f, -0.0350f, 0.9990f }, { 0.053f, 0.419f, 0.007f }, 0.000f, "" },
-    { "ot_pillar_office#02", { 0.401f, 2.846f, 0.348f }, { 0.3460f, 0.0092f, 0.0148f, 0.9381f }, { 0.010f, 0.099f, 0.023f }, 0.046f, "" },
-    { "ot_pillar_office#02", { 0.258f, 2.301f, 0.403f }, { 0.0003f, -0.0072f, 0.0461f, 0.9989f }, { 0.140f, 0.195f, 0.007f }, 0.000f, "" },
-    { "ot_pillar_office#02", { 0.408f, 2.568f, 0.359f }, { -0.0741f, 0.2186f, -0.0122f, 0.9729f }, { 0.008f, 0.224f, 0.026f }, 0.052f, "" },
+    { "ot_pillar_office#02", { 0.294f, 2.385f, 0.403f }, { -0.0002f, -0.0165f, -0.0086f, 0.9998f }, { 0.118f, 0.344f, 0.008f }, 0.000f, "" },
+    { "ot_pillar_office#02", { 0.396f, 2.423f, 0.368f }, { 0.0049f, 0.0213f, 0.0002f, 0.9998f }, { 0.011f, 0.452f, 0.047f }, 0.000f, "" },
+    { "ot_pillar_office#02", { 0.230f, 2.395f, 0.400f }, { 0.0082f, -0.0005f, -0.0646f, 0.9979f }, { 0.120f, 0.241f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#02", { 0.288f, 2.765f, 0.403f }, { -0.0098f, -0.0368f, -0.3756f, 0.9260f }, { 0.039f, 0.165f, 0.008f }, 0.000f, "" },
+    { "ot_pillar_office#02", { 0.403f, 2.114f, 0.330f }, { 0.2490f, 0.0265f, 0.0028f, 0.9681f }, { 0.007f, 0.130f, 0.040f }, 0.000f, "" },
+    { "ot_pillar_office#02", { 0.343f, 2.397f, 0.396f }, { -0.0045f, -0.0289f, -0.0364f, 0.9989f }, { 0.054f, 0.399f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#02", { 0.401f, 2.840f, 0.350f }, { 0.2991f, 0.0116f, 0.0068f, 0.9541f }, { 0.010f, 0.102f, 0.027f }, 0.054f, "" },
+    { "ot_pillar_office#02", { 0.258f, 2.300f, 0.403f }, { 0.0003f, -0.0072f, 0.0461f, 0.9989f }, { 0.140f, 0.196f, 0.007f }, 0.000f, "" },
     { "ot_pillar_office#06", { 0.249f, 1.856f, 0.394f }, { 0.0000f, 0.0000f, 0.1130f, 0.9936f }, { 0.115f, 0.172f, 0.007f }, 0.000f, "" },
     { "ot_pillar_office#06", { 0.228f, 1.928f, 0.399f }, { 0.0145f, -0.0033f, -0.2017f, 0.9793f }, { 0.106f, 0.136f, 0.007f }, 0.000f, "" },
     { "ot_pillar_office#06", { 0.271f, 1.871f, 0.403f }, { 0.0000f, 0.0000f, -0.1250f, 0.9922f }, { 0.124f, 0.139f, 0.010f }, 0.000f, "" },
     { "ot_pillar_office#06", { 0.236f, 1.817f, 0.403f }, { 0.0000f, 0.0000f, 0.2516f, 0.9678f }, { 0.085f, 0.163f, 0.009f }, 0.000f, "" },
-    { "ot_pillar_office#09", { -0.277f, 2.394f, -0.400f }, { -0.0046f, 0.0018f, -0.0115f, 0.9999f }, { 0.129f, 0.354f, 0.007f }, 0.000f, "" },
-    { "ot_pillar_office#09", { -0.402f, 2.245f, -0.280f }, { 0.1563f, 0.0050f, -0.0053f, 0.9877f }, { 0.007f, 0.226f, 0.076f }, 0.000f, "" },
-    { "ot_pillar_office#09", { -0.169f, 2.559f, -0.407f }, { -0.0014f, -0.0615f, -0.0232f, 0.9978f }, { 0.040f, 0.250f, 0.007f }, 0.000f, "" },
-    { "ot_pillar_office#09", { -0.404f, 2.364f, -0.264f }, { 0.1283f, 0.0083f, 0.0196f, 0.9915f }, { 0.009f, 0.194f, 0.112f }, 0.000f, "" },
-    { "ot_pillar_office#09", { -0.332f, 2.348f, -0.403f }, { -0.0027f, -0.0232f, 0.0213f, 0.9995f }, { 0.073f, 0.342f, 0.007f }, 0.000f, "" },
-    { "ot_pillar_office#09", { -0.402f, 2.384f, -0.359f }, { -0.0601f, -0.0009f, 0.0027f, 0.9982f }, { 0.008f, 0.410f, 0.013f }, 0.026f, "" },
-    { "ot_pillar_office#09", { -0.281f, 2.416f, -0.408f }, { -0.0014f, -0.0042f, 0.0127f, 0.9999f }, { 0.119f, 0.355f, 0.007f }, 0.000f, "" },
-    { "ot_pillar_office#09", { -0.407f, 2.301f, -0.365f }, { -0.0011f, 0.0850f, 0.0125f, 0.9963f }, { 0.007f, 0.325f, 0.045f }, 0.000f, "" },
+    { "ot_pillar_office#09", { -0.181f, 2.432f, -0.405f }, { -0.0059f, -0.0397f, -0.0250f, 0.9989f }, { 0.046f, 0.373f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#09", { -0.404f, 2.329f, -0.267f }, { 0.1337f, 0.0033f, 0.0198f, 0.9908f }, { 0.011f, 0.226f, 0.099f }, 0.000f, "" },
+    { "ot_pillar_office#09", { -0.403f, 2.415f, -0.340f }, { -0.0963f, 0.2278f, -0.0131f, 0.9689f }, { 0.010f, 0.385f, 0.014f }, 0.028f, "" },
+    { "ot_pillar_office#09", { -0.303f, 2.395f, -0.404f }, { -0.0085f, -0.0201f, 0.0421f, 0.9989f }, { 0.094f, 0.376f, 0.010f }, 0.000f, "" },
+    { "ot_pillar_office#09", { -0.402f, 2.297f, -0.362f }, { -0.0116f, -0.0561f, 0.0122f, 0.9983f }, { 0.013f, 0.322f, 0.057f }, 0.000f, "" },
     { "ot_pillar_office#10", { 0.404f, 1.964f, -0.317f }, { 0.0734f, -0.0066f, -0.0007f, 0.9973f }, { 0.009f, 0.255f, 0.076f }, 0.000f, "" },
     { "ot_pillar_office#10", { 0.306f, 1.910f, -0.405f }, { -0.0128f, 0.0131f, 0.0070f, 0.9998f }, { 0.107f, 0.293f, 0.010f }, 0.000f, "" },
     { "ot_pillar_office#10", { 0.403f, 1.868f, -0.280f }, { 0.2208f, -0.0064f, -0.0002f, 0.9753f }, { 0.008f, 0.252f, 0.035f }, 0.070f, "" },
@@ -2463,14 +2505,13 @@ const ShapeBox kShapeBoxes[] = {
     { "ot_pillar_office#21", { -0.399f, 1.866f, -0.198f }, { -0.1812f, 0.0000f, 0.0000f, 0.9834f }, { 0.007f, 0.187f, 0.145f }, 0.000f, "" },
     { "ot_pillar_office#21", { -0.400f, 1.803f, -0.225f }, { -0.0289f, -0.0002f, 0.0032f, 0.9996f }, { 0.007f, 0.268f, 0.111f }, 0.000f, "" },
     { "ot_pillar_office#21", { -0.401f, 1.682f, -0.188f }, { -0.0460f, 0.0003f, 0.0136f, 0.9989f }, { 0.007f, 0.149f, 0.173f }, 0.000f, "" },
-    { "ot_pillar_office#27", { 0.406f, 0.562f, 0.272f }, { 0.1202f, 0.0017f, -0.0142f, 0.9926f }, { 0.007f, 0.176f, 0.119f }, 0.000f, "" },
-    { "ot_pillar_office#27", { 0.208f, 0.636f, 0.403f }, { 0.0094f, 0.0033f, 0.3785f, 0.9255f }, { 0.217f, 0.081f, 0.009f }, 0.000f, "" },
-    { "ot_pillar_office#27", { 0.403f, 0.614f, 0.261f }, { 0.1984f, 0.0074f, -0.0006f, 0.9801f }, { 0.009f, 0.247f, 0.070f }, 0.000f, "" },
-    { "ot_pillar_office#27", { 0.374f, 0.560f, 0.402f }, { 0.0012f, 0.0792f, 0.0188f, 0.9967f }, { 0.040f, 0.285f, 0.013f }, 0.000f, "" },
-    { "ot_pillar_office#27", { 0.102f, 0.502f, 0.404f }, { 0.0091f, -0.0159f, 0.3801f, 0.9248f }, { 0.059f, 0.127f, 0.008f }, 0.000f, "" },
-    { "ot_pillar_office#27", { 0.404f, 0.384f, 0.235f }, { -0.0236f, 0.0063f, -0.1705f, 0.9851f }, { 0.011f, 0.021f, 0.154f }, 0.043f, "" },
-    { "ot_pillar_office#27", { 0.403f, 0.411f, 0.275f }, { -0.3686f, 0.0120f, -0.0073f, 0.9295f }, { 0.009f, 0.208f, 0.020f }, 0.040f, "" },
-    { "ot_pillar_office#27", { 0.290f, 0.480f, 0.403f }, { -0.0001f, -0.0014f, -0.1381f, 0.9904f }, { 0.089f, 0.155f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#27", { 0.405f, 0.590f, 0.279f }, { 0.1202f, 0.0024f, -0.0198f, 0.9926f }, { 0.009f, 0.147f, 0.119f }, 0.000f, "" },
+    { "ot_pillar_office#27", { 0.198f, 0.613f, 0.403f }, { 0.0283f, 0.0094f, 0.3485f, 0.9368f }, { 0.208f, 0.095f, 0.010f }, 0.000f, "" },
+    { "ot_pillar_office#27", { 0.404f, 0.621f, 0.267f }, { 0.2025f, 0.0070f, 0.0014f, 0.9793f }, { 0.009f, 0.240f, 0.074f }, 0.000f, "" },
+    { "ot_pillar_office#27", { 0.361f, 0.567f, 0.402f }, { 0.0019f, 0.0330f, 0.0258f, 0.9991f }, { 0.052f, 0.278f, 0.011f }, 0.000f, "" },
+    { "ot_pillar_office#27", { 0.404f, 0.395f, 0.235f }, { -0.0221f, 0.0037f, 0.0031f, 0.9997f }, { 0.008f, 0.033f, 0.153f }, 0.065f, "" },
+    { "ot_pillar_office#27", { 0.403f, 0.411f, 0.273f }, { -0.3679f, -0.0561f, 0.0146f, 0.9281f }, { 0.011f, 0.207f, 0.021f }, 0.042f, "" },
+    { "ot_pillar_office#27", { 0.268f, 0.482f, 0.403f }, { 0.0000f, -0.0014f, -0.1901f, 0.9818f }, { 0.104f, 0.142f, 0.009f }, 0.000f, "" },
     { "ot_pillar_office#29", { -0.164f, 0.411f, 0.399f }, { 0.0000f, 0.0000f, 0.2034f, 0.9791f }, { 0.189f, 0.119f, 0.007f }, 0.000f, "" },
     { "ot_pillar_office#29", { -0.154f, 0.529f, 0.399f }, { -0.0492f, 0.0128f, -0.2511f, 0.9666f }, { 0.258f, 0.057f, 0.007f }, 0.000f, "" },
     { "ot_pillar_office#29", { -0.271f, 0.505f, 0.406f }, { -0.0068f, -0.0001f, 0.0000f, 1.0000f }, { 0.134f, 0.147f, 0.007f }, 0.000f, "" },
@@ -2515,32 +2556,30 @@ const ShapeBox kShapeBoxes[] = {
     { "furniture_mk_chair", { 0.004f, 0.393f, -0.132f }, { -0.0435f, -0.0006f, 0.0000f, 0.9991f }, { 0.018f, 0.097f, 0.015f }, 0.036f, "" },
     { "furniture_mk_chair", { 0.099f, 0.393f, -0.132f }, { -0.0435f, -0.0006f, 0.0000f, 0.9991f }, { 0.018f, 0.097f, 0.014f }, 0.037f, "" },
     { "trash_chute_flap", { 0.000f, 0.331f, 0.025f }, { 0.0033f, 0.0000f, 0.0000f, 1.0000f }, { 0.313f, 0.312f, 0.008f }, 0.000f, "" },
-    { "trash_chute_flap", { -0.279f, 0.217f, -0.073f }, { 0.1146f, 0.0093f, 0.0011f, 0.9934f }, { 0.007f, 0.196f, 0.051f }, 0.000f, "" },
+    { "trash_chute_flap", { -0.278f, 0.211f, -0.052f }, { 0.0600f, 0.0097f, -0.0014f, 0.9982f }, { 0.007f, 0.186f, 0.070f }, 0.000f, "" },
     { "trash_chute_flap", { 0.000f, 0.032f, -0.050f }, { 0.2837f, 0.0000f, 0.0000f, 0.9589f }, { 0.082f, 0.053f, 0.007f }, 0.000f, "" },
-    { "trash_chute_flap", { 0.001f, 0.512f, 0.077f }, { 0.0225f, 0.0000f, 0.0000f, 0.9997f }, { 0.082f, 0.010f, 0.017f }, 0.033f, "" },
+    { "trash_chute_flap", { 0.001f, 0.512f, 0.077f }, { 0.0225f, 0.0000f, 0.0000f, 0.9997f }, { 0.082f, 0.011f, 0.017f }, 0.033f, "" },
     { "trash_chute_flap", { 0.283f, 0.278f, -0.087f }, { 0.1742f, 0.0137f, 0.0005f, 0.9846f }, { 0.007f, 0.264f, 0.037f }, 0.073f, "" },
-    { "trash_chute_flap", { -0.276f, 0.280f, -0.016f }, { 0.0040f, 0.0296f, -0.0004f, 0.9996f }, { 0.007f, 0.248f, 0.034f }, 0.069f, "" },
-    { "trash_chute_flap", { 0.283f, 0.214f, -0.045f }, { 0.0441f, 0.0017f, 0.0002f, 0.9990f }, { 0.007f, 0.185f, 0.061f }, 0.000f, "" },
-    { "trash_chute_flap", { -0.281f, 0.248f, -0.121f }, { 0.1725f, 0.0706f, 0.0104f, 0.9824f }, { 0.007f, 0.234f, 0.014f }, 0.028f, "" },
+    { "trash_chute_flap", { 0.283f, 0.217f, -0.045f }, { 0.0441f, 0.0017f, 0.0002f, 0.9990f }, { 0.007f, 0.189f, 0.061f }, 0.000f, "" },
+    { "trash_chute_flap", { -0.282f, 0.277f, -0.098f }, { 0.1905f, -0.0084f, -0.0020f, 0.9816f }, { 0.007f, 0.270f, 0.031f }, 0.062f, "" },
     { "trash_chute_flap", { 0.082f, 0.028f, -0.022f }, { 0.2429f, -0.2798f, -0.0168f, 0.9287f }, { 0.009f, 0.050f, 0.009f }, 0.018f, "" },
-    { "trash_chute_flap", { -0.082f, 0.029f, -0.023f }, { 0.2372f, -0.3311f, -0.1592f, 0.8993f }, { 0.007f, 0.051f, 0.010f }, 0.020f, "" },
-    { "slums_table_c", { -0.001f, 1.166f, 0.078f }, { -0.0123f, -0.0124f, -0.0054f, 0.9998f }, { 0.861f, 0.018f, 0.492f }, 0.000f, "" },
+    { "trash_chute_flap", { -0.082f, 0.028f, -0.024f }, { 0.2372f, -0.3311f, -0.1592f, 0.8993f }, { 0.007f, 0.052f, 0.011f }, 0.021f, "" },
     { "slums_table_c", { -0.730f, 0.589f, -0.393f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.034f, 0.589f, 0.037f }, 0.074f, "" },
-    { "slums_table_c", { 0.646f, 0.595f, -0.401f }, { -0.0039f, 0.0000f, 0.0000f, 1.0000f }, { 0.034f, 0.595f, 0.044f }, 0.000f, "" },
+    { "slums_table_c", { 0.646f, 0.595f, -0.401f }, { -0.0039f, 0.0000f, 0.0000f, 1.0000f }, { 0.033f, 0.595f, 0.044f }, 0.000f, "" },
     { "slums_table_c", { -0.731f, 0.596f, 0.418f }, { 0.0000f, 0.0000f, 0.0002f, 1.0000f }, { 0.034f, 0.596f, 0.038f }, 0.000f, "" },
-    { "slums_table_c", { 0.640f, 0.589f, 0.432f }, { 0.0005f, 0.0001f, -0.0001f, 1.0000f }, { 0.034f, 0.589f, 0.037f }, 0.075f, "" },
-    { "slums_table_c", { -0.052f, 0.355f, -0.447f }, { 0.0070f, -0.0002f, -0.0186f, 0.9998f }, { 0.757f, 0.036f, 0.016f }, 0.071f, "" },
+    { "slums_table_c", { 0.640f, 0.591f, 0.432f }, { 0.0005f, 0.0001f, -0.0001f, 1.0000f }, { 0.034f, 0.591f, 0.037f }, 0.075f, "" },
+    { "slums_table_c", { -0.052f, 0.355f, -0.447f }, { 0.0070f, -0.0002f, -0.0186f, 0.9998f }, { 0.757f, 0.035f, 0.016f }, 0.070f, "" },
     { "slums_table_c", { -0.377f, 0.328f, 0.460f }, { -0.0187f, 0.0143f, -0.0415f, 0.9989f }, { 0.430f, 0.036f, 0.020f }, 0.071f, "" },
-    { "slums_table_c", { -0.045f, 1.125f, -0.435f }, { -0.0236f, -0.0049f, -0.0010f, 0.9997f }, { 0.747f, 0.062f, 0.017f }, 0.000f, "" },
+    { "slums_table_c", { -0.050f, 1.121f, -0.435f }, { -0.0487f, -0.0040f, -0.0092f, 0.9988f }, { 0.741f, 0.058f, 0.016f }, 0.000f, "" },
     { "slums_table_c", { -0.787f, 0.371f, 0.027f }, { 0.0107f, 0.0023f, 0.0001f, 0.9999f }, { 0.030f, 0.036f, 0.455f }, 0.071f, "" },
-    { "slums_table_c", { -0.030f, 1.134f, 0.477f }, { 0.0000f, -0.0054f, 0.0013f, 1.0000f }, { 0.761f, 0.056f, 0.012f }, 0.000f, "" },
-    { "slums_table_c", { -0.776f, 1.107f, 0.015f }, { 0.0010f, 0.0028f, -0.0069f, 1.0000f }, { 0.013f, 0.070f, 0.484f }, 0.000f, "" },
-    { "slums_table_c", { 0.322f, 0.286f, 0.467f }, { -0.0271f, -0.0204f, -0.0156f, 0.9993f }, { 0.399f, 0.036f, 0.016f }, 0.072f, "" },
-    { "slums_table_c", { 0.666f, 1.089f, 0.266f }, { -0.1068f, 0.0321f, 0.0012f, 0.9938f }, { 0.015f, 0.044f, 0.221f }, 0.000f, "" },
-    { "slums_table_c", { 0.010f, 1.159f, -0.175f }, { 0.0217f, 0.0004f, -0.0011f, 0.9998f }, { 0.858f, 0.017f, 0.361f }, 0.000f, "" },
-    { "slums_table_c", { 0.685f, 1.107f, -0.315f }, { 0.0182f, -0.0842f, 0.0153f, 0.9962f }, { 0.007f, 0.050f, 0.145f }, 0.000f, "" },
-    { "slums_table_c", { 0.650f, 1.027f, 0.050f }, { -0.3800f, -0.0363f, 0.0141f, 0.9241f }, { 0.007f, 0.018f, 0.057f }, 0.036f, "" },
-    { "slums_table_c", { -0.038f, 1.154f, 0.219f }, { -0.0167f, 0.0023f, -0.0102f, 0.9998f }, { 0.827f, 0.015f, 0.355f }, 0.000f, "" },
+    { "slums_table_c", { -0.030f, 1.135f, 0.477f }, { -0.0190f, -0.0056f, -0.0015f, 0.9998f }, { 0.761f, 0.057f, 0.011f }, 0.000f, "" },
+    { "slums_table_c", { -0.776f, 1.109f, 0.017f }, { 0.0010f, 0.0028f, -0.0069f, 1.0000f }, { 0.013f, 0.072f, 0.486f }, 0.000f, "" },
+    { "slums_table_c", { 0.321f, 0.286f, 0.467f }, { -0.0271f, -0.0204f, -0.0156f, 0.9993f }, { 0.400f, 0.036f, 0.016f }, 0.072f, "" },
+    { "slums_table_c", { 0.666f, 1.090f, 0.264f }, { -0.1041f, 0.0399f, 0.0111f, 0.9937f }, { 0.013f, 0.045f, 0.223f }, 0.000f, "" },
+    { "slums_table_c", { 0.016f, 1.157f, -0.172f }, { 0.0158f, -0.0013f, -0.0023f, 0.9999f }, { 0.860f, 0.024f, 0.369f }, 0.000f, "" },
+    { "slums_table_c", { 0.684f, 1.107f, -0.318f }, { 0.0173f, -0.0810f, 0.0258f, 0.9962f }, { 0.011f, 0.050f, 0.144f }, 0.000f, "" },
+    { "slums_table_c", { 0.650f, 1.021f, 0.043f }, { 0.3591f, -0.0398f, 0.0157f, 0.9323f }, { 0.007f, 0.050f, 0.018f }, 0.035f, "" },
+    { "slums_table_c", { -0.005f, 1.164f, 0.214f }, { -0.0165f, -0.0006f, -0.0070f, 0.9998f }, { 0.858f, 0.025f, 0.360f }, 0.000f, "" },
     { "dlc_wl_door_barn_b", { -0.905f, 1.448f, -0.050f }, { 0.0051f, -0.0074f, 0.0160f, 0.9998f }, { 0.870f, 0.801f, 0.013f }, 0.000f, "" },
     { "dlc_wl_door_barn_b", { -1.380f, 1.410f, -0.038f }, { -0.0051f, -0.0049f, 0.0184f, 0.9998f }, { 0.399f, 1.254f, 0.016f }, 0.000f, "" },
     { "dlc_wl_door_barn_b", { -0.180f, 1.408f, -0.057f }, { 0.0004f, -0.0042f, -0.0132f, 0.9999f }, { 0.120f, 1.283f, 0.025f }, 0.000f, "" },
@@ -2558,15 +2597,14 @@ const ShapeBox kShapeBoxes[] = {
     { "dlc_wl_door_barn_b", { -1.162f, 1.411f, -0.048f }, { -0.0007f, -0.0035f, 0.0548f, 0.9985f }, { 0.247f, 1.256f, 0.015f }, 0.000f, "" },
     { "dlc_wl_door_barn_b", { -1.406f, 1.689f, -0.041f }, { 0.0002f, 0.0025f, -0.0040f, 1.0000f }, { 0.399f, 0.999f, 0.016f }, 0.000f, "" },
     { "dlc_wl_door_barn_b", { -0.231f, 0.521f, -0.053f }, { 0.0290f, -0.0044f, 0.0055f, 0.9996f }, { 0.221f, 0.024f, 0.051f }, 0.000f, "" },
-    { "tv_lcd_a", { 0.002f, 0.326f, 0.051f }, { 0.0020f, 0.0000f, 0.0000f, 1.0000f }, { 0.387f, 0.251f, 0.007f }, 0.000f, "" },
-    { "tv_lcd_a", { 0.000f, 0.330f, -0.013f }, { 0.0044f, 0.0000f, 0.0000f, 1.0000f }, { 0.362f, 0.224f, 0.007f }, 0.000f, "" },
-    { "tv_lcd_a", { 0.001f, 0.071f, 0.002f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.113f, 0.016f, 0.048f }, 0.000f, "" },
-    { "tv_lcd_a", { 0.005f, 0.092f, 0.011f }, { -0.2641f, -0.0013f, -0.0003f, 0.9645f }, { 0.378f, 0.015f, 0.007f }, 0.030f, "" },
-    { "tv_lcd_a", { 0.000f, 0.007f, 0.001f }, { 0.0000f, 0.0018f, 0.0000f, 1.0000f }, { 0.230f, 0.007f, 0.046f }, 0.000f, "" },
-    { "tv_lcd_a", { 0.002f, 0.574f, 0.016f }, { -0.2570f, 0.0000f, -0.0012f, 0.9664f }, { 0.384f, 0.007f, 0.018f }, 0.036f, "" },
-    { "tv_lcd_a", { 0.383f, 0.328f, 0.014f }, { -0.0039f, 0.2671f, 0.0010f, 0.9637f }, { 0.007f, 0.227f, 0.019f }, 0.037f, "" },
-    { "tv_lcd_a", { -0.380f, 0.333f, 0.024f }, { 0.0011f, -0.1378f, 0.0010f, 0.9905f }, { 0.007f, 0.240f, 0.025f }, 0.051f, "" },
-    { "tv_lcd_a", { -0.003f, 0.010f, 0.001f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.171f, 0.008f, 0.075f }, 0.000f, "" },
+    { "tv_lcd_a", { -0.004f, 0.327f, 0.051f }, { 0.0000f, -0.0049f, -0.0001f, 1.0000f }, { 0.387f, 0.251f, 0.007f }, 0.000f, "" },
+    { "tv_lcd_a", { -0.019f, 0.323f, -0.014f }, { 0.0021f, 0.0096f, 0.0014f, 1.0000f }, { 0.363f, 0.212f, 0.007f }, 0.000f, "" },
+    { "tv_lcd_a", { -0.001f, 0.071f, 0.002f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.111f, 0.016f, 0.048f }, 0.000f, "" },
+    { "tv_lcd_a", { 0.000f, 0.095f, 0.013f }, { -0.3087f, 0.0000f, -0.0007f, 0.9512f }, { 0.383f, 0.021f, 0.007f }, 0.043f, "" },
+    { "tv_lcd_a", { 0.001f, 0.007f, 0.001f }, { 0.0000f, 0.0018f, 0.0000f, 1.0000f }, { 0.231f, 0.007f, 0.047f }, 0.000f, "" },
+    { "tv_lcd_a", { -0.002f, 0.564f, 0.016f }, { -0.3177f, 0.0011f, 0.0039f, 0.9482f }, { 0.387f, 0.007f, 0.025f }, 0.051f, "" },
+    { "tv_lcd_a", { 0.379f, 0.337f, 0.014f }, { 0.0002f, 0.2818f, -0.0001f, 0.9595f }, { 0.007f, 0.231f, 0.032f }, 0.065f, "" },
+    { "tv_lcd_a", { 0.000f, 0.010f, 0.001f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.174f, 0.009f, 0.075f }, 0.000f, "" },
     { "dlc_wl_door_barn_a", { 0.926f, 1.389f, -0.054f }, { -0.0068f, -0.0030f, 0.0086f, 0.9999f }, { 0.872f, 1.071f, 0.011f }, 0.000f, "" },
     { "dlc_wl_door_barn_a", { 1.193f, 1.533f, -0.053f }, { 0.0018f, -0.0016f, 0.0000f, 1.0000f }, { 0.616f, 1.064f, 0.025f }, 0.000f, "" },
     { "dlc_wl_door_barn_a", { 0.655f, 1.406f, -0.041f }, { -0.0002f, -0.0052f, -0.0344f, 0.9994f }, { 0.384f, 1.254f, 0.017f }, 0.000f, "" },
@@ -2582,14 +2620,13 @@ const ShapeBox kShapeBoxes[] = {
     { "files_g", { 0.002f, 0.144f, 0.147f }, { -0.1305f, 0.0000f, 0.0000f, 0.9914f }, { 0.102f, 0.142f, 0.028f }, 0.000f, "" },
     { "files_g", { 0.002f, 0.142f, 0.054f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.102f, 0.141f, 0.028f }, 0.000f, "" },
     { "files_g", { 0.003f, 0.142f, -0.059f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.102f, 0.141f, 0.028f }, 0.000f, "" },
-    { "road_sign_noleftturn", { -0.053f, 2.571f, -0.001f }, { 0.0210f, 0.0016f, 0.0001f, 0.9998f }, { 0.009f, 0.308f, 0.306f }, 0.000f, "" },
-    { "road_sign_noleftturn", { 0.018f, 1.459f, 0.000f }, { 0.0000f, -0.0075f, 0.0000f, 1.0000f }, { 0.007f, 1.463f, 0.035f }, 0.070f, "" },
-    { "road_sign_noleftturn", { -0.018f, 1.458f, 0.002f }, { -0.0003f, 0.0573f, 0.0002f, 0.9984f }, { 0.007f, 1.462f, 0.035f }, 0.070f, "" },
-    { "road_sign_noleftturn", { -0.050f, 2.571f, 0.000f }, { 0.0187f, 0.0000f, 0.0001f, 0.9998f }, { 0.008f, 0.171f, 0.401f }, 0.000f, "" },
-    { "road_sign_noleftturn", { -0.053f, 2.571f, -0.001f }, { 0.0183f, 0.0000f, 0.0000f, 0.9998f }, { 0.007f, 0.359f, 0.245f }, 0.000f, "" },
-    { "road_sign_noleftturn", { -0.051f, 2.569f, 0.000f }, { 0.0197f, 0.0000f, 0.0000f, 0.9998f }, { 0.013f, 0.246f, 0.357f }, 0.000f, "" },
-    { "road_sign_noleftturn", { -0.052f, 2.570f, -0.001f }, { -0.3695f, 0.0000f, 0.0000f, 0.9292f }, { 0.007f, 0.312f, 0.303f }, 0.000f, "" },
-    { "road_sign_noleftturn", { -0.051f, 2.571f, 0.000f }, { 0.0199f, 0.0000f, 0.0000f, 0.9998f }, { 0.007f, 0.402f, 0.168f }, 0.000f, "" },
+    { "road_sign_noleftturn", { -0.056f, 2.571f, -0.001f }, { 0.0275f, 0.0000f, 0.0000f, 0.9996f }, { 0.009f, 0.308f, 0.308f }, 0.000f, "" },
+    { "road_sign_noleftturn", { 0.018f, 1.459f, 0.002f }, { 0.0000f, -0.0425f, -0.0003f, 0.9991f }, { 0.008f, 1.463f, 0.028f }, 0.057f, "" },
+    { "road_sign_noleftturn", { -0.018f, 1.458f, -0.002f }, { 0.0007f, -0.0709f, 0.0006f, 0.9975f }, { 0.008f, 1.462f, 0.033f }, 0.067f, "" },
+    { "road_sign_noleftturn", { -0.052f, 2.571f, -0.001f }, { 0.0387f, 0.0000f, 0.0001f, 0.9993f }, { 0.010f, 0.172f, 0.402f }, 0.000f, "" },
+    { "road_sign_noleftturn", { -0.056f, 2.571f, -0.001f }, { 0.0294f, 0.0000f, 0.0000f, 0.9996f }, { 0.009f, 0.360f, 0.246f }, 0.000f, "" },
+    { "road_sign_noleftturn", { -0.051f, 2.570f, 0.000f }, { 0.0309f, 0.0000f, 0.0000f, 0.9995f }, { 0.016f, 0.247f, 0.357f }, 0.000f, "" },
+    { "road_sign_noleftturn", { -0.053f, 2.571f, 0.000f }, { 0.0348f, 0.0000f, 0.0000f, 0.9994f }, { 0.011f, 0.402f, 0.170f }, 0.000f, "" },
     { "hay_slope_b", { -0.145f, 0.243f, -0.008f }, { -0.0367f, -0.0895f, -0.3211f, 0.9421f }, { 0.029f, 0.277f, 0.056f }, 0.000f, "" },
     { "hay_slope_b", { 0.082f, 0.190f, -0.065f }, { 0.2767f, -0.2294f, 0.0876f, 0.9290f }, { 0.128f, 0.178f, 0.044f }, 0.000f, "" },
     { "hay_slope_b", { 0.267f, 0.044f, -0.119f }, { -0.0538f, 0.2881f, -0.1060f, 0.9502f }, { 0.108f, 0.014f, 0.296f }, 0.000f, "" },
@@ -2646,15 +2683,14 @@ const ShapeBox kShapeBoxes[] = {
     { "intr_office_wall_ab#01", { 0.000f, 0.589f, 0.001f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.024f, 0.011f, 0.405f }, 0.049f, "" },
     { "intr_office_wall_ab#01", { 0.000f, 0.300f, -0.403f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.024f, 0.300f, 0.013f }, 0.048f, "" },
     { "intr_office_wall_ab#01", { 0.000f, 0.299f, 0.404f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.024f, 0.299f, 0.013f }, 0.048f, "" },
-    { "ot_pillar_office#04", { 0.396f, 2.535f, -0.315f }, { -0.0098f, -0.0135f, -0.0131f, 0.9998f }, { 0.007f, 0.300f, 0.085f }, 0.000f, "" },
-    { "ot_pillar_office#04", { 0.173f, 2.492f, -0.399f }, { 0.0033f, 0.0060f, 0.2541f, 0.9672f }, { 0.071f, 0.368f, 0.007f }, 0.000f, "" },
-    { "ot_pillar_office#04", { 0.310f, 2.552f, -0.403f }, { 0.0004f, 0.0046f, -0.1202f, 0.9927f }, { 0.033f, 0.372f, 0.009f }, 0.065f, "" },
-    { "ot_pillar_office#04", { 0.159f, 2.758f, -0.396f }, { -0.0013f, -0.0205f, -0.0644f, 0.9977f }, { 0.237f, 0.061f, 0.007f }, 0.000f, "" },
-    { "ot_pillar_office#04", { 0.401f, 2.576f, -0.304f }, { -0.0935f, -0.0086f, -0.0014f, 0.9956f }, { 0.007f, 0.334f, 0.043f }, 0.000f, "" },
-    { "ot_pillar_office#04", { 0.232f, 2.526f, -0.403f }, { -0.0007f, 0.0004f, 0.1188f, 0.9929f }, { 0.141f, 0.261f, 0.009f }, 0.000f, "" },
-    { "ot_pillar_office#04", { 0.401f, 2.537f, -0.354f }, { 0.0014f, 0.0252f, 0.0011f, 0.9997f }, { 0.012f, 0.333f, 0.060f }, 0.000f, "" },
-    { "ot_pillar_office#04", { 0.123f, 2.502f, -0.403f }, { 0.0000f, 0.0000f, 0.3042f, 0.9526f }, { 0.024f, 0.409f, 0.009f }, 0.049f, "" },
-    { "ot_pillar_office#04", { 0.277f, 2.743f, -0.399f }, { 0.0443f, 0.0755f, -0.2872f, 0.9539f }, { 0.017f, 0.234f, 0.015f }, 0.035f, "" },
+    { "ot_pillar_office#04", { 0.403f, 2.547f, -0.313f }, { -0.0180f, -0.0129f, -0.0004f, 0.9998f }, { 0.009f, 0.282f, 0.089f }, 0.000f, "" },
+    { "ot_pillar_office#04", { 0.183f, 2.497f, -0.399f }, { 0.0002f, 0.0175f, 0.2461f, 0.9691f }, { 0.084f, 0.364f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#04", { 0.307f, 2.538f, -0.401f }, { 0.0005f, -0.0065f, -0.1117f, 0.9937f }, { 0.045f, 0.355f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#04", { 0.167f, 2.737f, -0.403f }, { 0.0082f, 0.0006f, -0.0980f, 0.9951f }, { 0.234f, 0.069f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#04", { 0.398f, 2.585f, -0.319f }, { -0.0962f, -0.0008f, 0.0020f, 0.9954f }, { 0.011f, 0.357f, 0.032f }, 0.063f, "" },
+    { "ot_pillar_office#04", { 0.231f, 2.533f, -0.402f }, { 0.0005f, 0.0040f, 0.1167f, 0.9932f }, { 0.144f, 0.256f, 0.008f }, 0.000f, "" },
+    { "ot_pillar_office#04", { 0.401f, 2.542f, -0.350f }, { 0.0029f, -0.0256f, 0.0005f, 0.9997f }, { 0.009f, 0.341f, 0.062f }, 0.000f, "" },
+    { "ot_pillar_office#04", { 0.131f, 2.503f, -0.403f }, { -0.0060f, 0.0189f, 0.3053f, 0.9520f }, { 0.031f, 0.405f, 0.008f }, 0.061f, "" },
     { "ot_pillar_office#01", { 0.354f, 1.615f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.036f, 1.265f, 0.390f }, 0.000f, "" },
     { "ot_pillar_office#01", { -0.354f, 1.615f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.036f, 1.265f, 0.390f }, 0.000f, "" },
     { "ot_pillar_office#01", { 0.000f, 1.615f, 0.354f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.318f, 1.265f, 0.036f }, 0.000f, "" },
@@ -2686,17 +2722,16 @@ const ShapeBox kShapeBoxes[] = {
     { "dlc_fence_old_c_half_a", { 0.001f, 0.716f, 0.085f }, { -0.0009f, -0.0076f, 0.0002f, 1.0000f }, { 0.032f, 0.622f, 0.012f }, 0.064f, "" },
     { "dlc_fence_old_c_half_a", { -1.055f, 0.887f, 0.059f }, { 0.0303f, 0.0000f, -0.0001f, 0.9995f }, { 1.101f, 0.038f, 0.023f }, 0.000f, "" },
     { "dlc_fence_old_c_half_a", { -1.057f, 0.297f, 0.057f }, { 0.0024f, -0.0014f, 0.0012f, 1.0000f }, { 1.099f, 0.041f, 0.022f }, 0.000f, "" },
-    { "basket_b_seeds_a", { -0.154f, 0.027f, 0.005f }, { -0.0381f, 0.3703f, 0.1516f, 0.9157f }, { 0.112f, 0.007f, 0.119f }, 0.000f, "" },
-    { "basket_b_seeds_a", { 0.122f, 0.030f, -0.021f }, { 0.0373f, 0.3369f, -0.1317f, 0.9316f }, { 0.107f, 0.009f, 0.113f }, 0.000f, "" },
-    { "basket_b_seeds_a", { -0.024f, 0.029f, -0.162f }, { -0.1263f, 0.2555f, -0.0310f, 0.9580f }, { 0.103f, 0.009f, 0.093f }, 0.000f, "" },
-    { "basket_b_seeds_a", { 0.235f, -0.010f, -0.049f }, { -0.0171f, 0.0644f, -0.2555f, 0.9645f }, { 0.030f, 0.007f, 0.155f }, 0.060f, "" },
-    { "basket_b_seeds_a", { -0.158f, -0.008f, 0.201f }, { 0.2943f, -0.3237f, 0.1067f, 0.8928f }, { 0.118f, 0.007f, 0.028f }, 0.056f, "" },
-    { "basket_b_seeds_a", { -0.152f, -0.009f, -0.219f }, { -0.3098f, 0.3162f, 0.1166f, 0.8891f }, { 0.111f, 0.007f, 0.024f }, 0.048f, "" },
-    { "basket_b_seeds_a", { 0.069f, 0.004f, -0.233f }, { -0.2345f, -0.1504f, -0.0467f, 0.9593f }, { 0.127f, 0.007f, 0.045f }, 0.000f, "" },
-    { "basket_b_seeds_a", { 0.124f, 0.001f, 0.190f }, { 0.1934f, 0.2913f, -0.0654f, 0.9346f }, { 0.130f, 0.007f, 0.054f }, 0.000f, "" },
-    { "basket_b_seeds_a", { -0.271f, -0.021f, -0.003f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.011f, 0.008f, 0.117f }, 0.022f, "" },
-    { "basket_b_seeds_a", { -0.005f, 0.027f, 0.165f }, { 0.1455f, 0.3730f, 0.0488f, 0.9150f }, { 0.114f, 0.007f, 0.093f }, 0.000f, "" },
-    { "basket_b_seeds_a", { -0.211f, 0.005f, -0.125f }, { -0.0808f, 0.1100f, 0.2079f, 0.9686f }, { 0.059f, 0.007f, 0.030f }, 0.060f, "" },
+    { "basket_b_seeds_a", { -0.158f, 0.026f, 0.002f }, { 0.0644f, -0.3693f, 0.1434f, 0.9159f }, { 0.122f, 0.007f, 0.108f }, 0.000f, "" },
+    { "basket_b_seeds_a", { 0.130f, 0.028f, -0.020f }, { 0.0455f, 0.3418f, -0.1380f, 0.9285f }, { 0.116f, 0.009f, 0.112f }, 0.000f, "" },
+    { "basket_b_seeds_a", { -0.031f, 0.029f, -0.168f }, { -0.1381f, 0.3701f, -0.0457f, 0.9175f }, { 0.096f, 0.007f, 0.099f }, 0.000f, "" },
+    { "basket_b_seeds_a", { 0.234f, -0.010f, -0.048f }, { -0.0171f, 0.0644f, -0.2555f, 0.9645f }, { 0.029f, 0.007f, 0.160f }, 0.059f, "" },
+    { "basket_b_seeds_a", { -0.161f, -0.009f, 0.200f }, { 0.2785f, -0.3256f, 0.1010f, 0.8979f }, { 0.116f, 0.007f, 0.029f }, 0.059f, "" },
+    { "basket_b_seeds_a", { -0.160f, -0.010f, -0.213f }, { -0.2292f, 0.3226f, 0.0803f, 0.9148f }, { 0.112f, 0.007f, 0.026f }, 0.051f, "" },
+    { "basket_b_seeds_a", { 0.067f, 0.001f, -0.235f }, { -0.2349f, -0.1333f, -0.0428f, 0.9619f }, { 0.130f, 0.007f, 0.046f }, 0.000f, "" },
+    { "basket_b_seeds_a", { 0.127f, 0.002f, 0.192f }, { 0.1939f, 0.2989f, -0.0638f, 0.9322f }, { 0.129f, 0.007f, 0.051f }, 0.000f, "" },
+    { "basket_b_seeds_a", { -0.271f, -0.022f, -0.003f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.011f, 0.008f, 0.119f }, 0.022f, "" },
+    { "basket_b_seeds_a", { -0.012f, 0.029f, 0.167f }, { 0.1478f, 0.3571f, 0.0507f, 0.9209f }, { 0.108f, 0.007f, 0.097f }, 0.000f, "" },
     { "cardboard_e", { -0.006f, 0.097f, 0.022f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.404f, 0.007f, 0.380f }, 0.000f, "" },
     { "cardboard_e", { -0.432f, 0.052f, -0.040f }, { 0.0014f, -0.0015f, -0.1984f, 0.9801f }, { 0.007f, 0.051f, 0.438f }, 0.000f, "" },
     { "cardboard_e", { -0.012f, 0.051f, -0.391f }, { 0.2860f, -0.0006f, 0.0002f, 0.9582f }, { 0.399f, 0.052f, 0.007f }, 0.000f, "" },
@@ -2737,58 +2772,48 @@ const ShapeBox kShapeBoxes[] = {
     { "hay_slope_a", { 0.000f, 0.041f, -0.226f }, { -0.1790f, 0.0000f, 0.0000f, 0.9839f }, { 0.516f, 0.007f, 0.097f }, 0.000f, "" },
     { "hay_slope_a", { 0.000f, 0.392f, 0.007f }, { -0.0100f, 0.0000f, 0.0000f, 0.9999f }, { 0.517f, 0.099f, 0.007f }, 0.000f, "" },
     { "hay_slope_a", { 0.001f, 0.061f, -0.367f }, { -0.2013f, 0.0000f, 0.0000f, 0.9795f }, { 0.609f, 0.007f, 0.146f }, 0.000f, "" },
-    { "cardboard_h", { -0.034f, -0.017f, -0.004f }, { 0.0015f, 0.1116f, 0.0183f, 0.9936f }, { 0.303f, 0.008f, 0.480f }, 0.000f, "" },
-    { "cardboard_h", { 0.119f, 0.084f, -0.036f }, { -0.0508f, -0.0034f, -0.0370f, 0.9980f }, { 0.153f, 0.007f, 0.447f }, 0.000f, "" },
-    { "cardboard_h", { 0.168f, 0.050f, 0.470f }, { -0.3545f, 0.0015f, -0.0369f, 0.9343f }, { 0.230f, 0.074f, 0.007f }, 0.000f, "" },
-    { "cardboard_h", { -0.137f, 0.083f, -0.176f }, { -0.0005f, -0.0553f, -0.1117f, 0.9922f }, { 0.059f, 0.007f, 0.306f }, 0.000f, "" },
-    { "cardboard_h", { -0.127f, 0.081f, 0.112f }, { -0.0272f, -0.1223f, 0.0829f, 0.9887f }, { 0.029f, 0.007f, 0.283f }, 0.058f, "" },
-    { "cardboard_h", { 0.295f, 0.066f, -0.029f }, { -0.0467f, -0.0014f, -0.0950f, 0.9944f }, { 0.095f, 0.007f, 0.451f }, 0.000f, "" },
-    { "cardboard_h", { -0.142f, 0.064f, 0.441f }, { 0.3043f, -0.1877f, -0.0037f, 0.9339f }, { 0.071f, 0.007f, 0.057f }, 0.000f, "" },
-    { "cardboard_h", { -0.203f, 0.092f, -0.030f }, { 0.0135f, -0.0078f, 0.0428f, 0.9990f }, { 0.015f, 0.007f, 0.448f }, 0.030f, "" },
-    { "cardboard_h", { 0.123f, -0.013f, 0.471f }, { 0.0423f, 0.0190f, 0.0179f, 0.9988f }, { 0.254f, 0.007f, 0.045f }, 0.000f, "" },
-    { "cardboard_h", { -0.137f, 0.026f, 0.504f }, { 0.2472f, 0.0087f, -0.0129f, 0.9688f }, { 0.075f, 0.007f, 0.025f }, 0.050f, "" },
-    { "cardboard_h", { -0.051f, 0.088f, 0.010f }, { -0.0386f, -0.0624f, 0.0801f, 0.9941f }, { 0.046f, 0.007f, 0.400f }, 0.000f, "" },
-    { "hotel_round_table", { 0.000f, 0.725f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.258f, 0.009f, 0.256f }, 0.000f, "" },
-    { "hotel_round_table", { 0.016f, 0.367f, -0.007f }, { 0.0003f, 0.2145f, 0.0013f, 0.9767f }, { 0.007f, 0.368f, 0.025f }, 0.049f, "" },
-    { "hotel_round_table", { -0.015f, 0.371f, 0.006f }, { -0.0013f, 0.1949f, 0.0003f, 0.9808f }, { 0.008f, 0.371f, 0.028f }, 0.057f, "" },
-    { "hotel_round_table", { 0.000f, 0.726f, 0.000f }, { 0.0000f, -0.3731f, 0.0000f, 0.9278f }, { 0.332f, 0.011f, 0.143f }, 0.000f, "" },
-    { "hotel_round_table", { 0.002f, 0.009f, 0.000f }, { 0.0000f, 0.0000f, -0.0714f, 0.9974f }, { 0.014f, 0.007f, 0.235f }, 0.028f, "" },
-    { "hotel_round_table", { -0.001f, 0.010f, 0.000f }, { 0.0829f, 0.0000f, 0.0000f, 0.9966f }, { 0.236f, 0.007f, 0.019f }, 0.037f, "" },
-    { "hotel_round_table", { 0.000f, 0.725f, 0.000f }, { 0.0000f, 0.3763f, 0.0000f, 0.9265f }, { 0.332f, 0.011f, 0.145f }, 0.000f, "" },
-    { "hotel_round_table", { 0.000f, 0.725f, 0.000f }, { 0.0000f, 0.0031f, 0.0000f, 1.0000f }, { 0.114f, 0.011f, 0.343f }, 0.000f, "" },
-    { "hotel_round_table", { 0.000f, 0.725f, -0.001f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.343f, 0.011f, 0.102f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.522f, -0.611f, 0.004f }, { -0.0135f, 0.0029f, 0.0065f, 0.9999f }, { 0.013f, 0.192f, 0.223f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.019f, -0.605f, 0.531f }, { 0.0079f, 0.0163f, 0.1921f, 0.9812f }, { 0.204f, 0.179f, 0.017f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.000f, -0.602f, -0.530f }, { 0.0000f, 0.0000f, -0.0004f, 1.0000f }, { 0.168f, 0.224f, 0.016f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.229f, -0.198f, -0.269f }, { -0.2625f, 0.0140f, -0.2348f, 0.9358f }, { 0.176f, 0.020f, 0.185f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.228f, -0.198f, 0.267f }, { 0.2076f, -0.2085f, -0.2840f, 0.9125f }, { 0.194f, 0.022f, 0.164f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.294f, -0.315f, -0.341f }, { 0.2056f, 0.3725f, -0.2384f, 0.8730f }, { 0.187f, 0.175f, 0.021f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.236f, -0.192f, 0.252f }, { 0.3146f, -0.2304f, 0.1583f, 0.9072f }, { 0.172f, 0.021f, 0.182f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.337f, -0.753f, -0.381f }, { -0.1928f, -0.3159f, 0.1180f, 0.9215f }, { 0.196f, 0.186f, 0.019f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.300f, -0.877f, -0.347f }, { -0.3445f, 0.2522f, -0.1544f, 0.8910f }, { 0.195f, 0.157f, 0.024f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.299f, -0.892f, 0.329f }, { 0.2932f, -0.3175f, 0.0095f, 0.9017f }, { 0.204f, 0.170f, 0.019f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.190f, -0.088f, -0.056f }, { -0.0300f, -0.1409f, 0.2113f, 0.9668f }, { 0.231f, 0.011f, 0.147f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.378f, -0.982f, 0.000f }, { 0.0000f, 0.0000f, 0.3806f, 0.9248f }, { 0.134f, 0.021f, 0.212f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.358f, -0.500f, 0.383f }, { -0.1102f, -0.3521f, 0.0215f, 0.9292f }, { 0.180f, 0.179f, 0.021f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.396f, -0.962f, 0.002f }, { 0.0000f, 0.0000f, -0.3800f, 0.9250f }, { 0.162f, 0.020f, 0.172f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.345f, -0.447f, 0.376f }, { -0.1262f, 0.3571f, 0.0635f, 0.9233f }, { 0.207f, 0.139f, 0.022f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.348f, -0.193f, 0.003f }, { 0.0571f, 0.1517f, -0.3475f, 0.9236f }, { 0.200f, 0.023f, 0.155f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.048f, -0.971f, -0.388f }, { 0.3789f, -0.0665f, 0.0270f, 0.9226f }, { 0.177f, 0.017f, 0.151f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.342f, -0.449f, -0.375f }, { 0.1365f, -0.3528f, 0.0340f, 0.9251f }, { 0.204f, 0.163f, 0.019f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.063f, -0.887f, 0.447f }, { 0.2785f, 0.0723f, -0.0329f, 0.9571f }, { 0.114f, 0.225f, 0.023f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.353f, -0.606f, -0.400f }, { -0.0052f, 0.3518f, -0.0039f, 0.9360f }, { 0.201f, 0.141f, 0.024f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.460f, -0.328f, 0.003f }, { -0.2342f, 0.0681f, -0.2709f, 0.9312f }, { 0.023f, 0.168f, 0.185f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.049f, -0.198f, 0.348f }, { 0.3171f, -0.2804f, -0.1520f, 0.8931f }, { 0.183f, 0.021f, 0.178f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.053f, -0.197f, -0.346f }, { -0.3447f, -0.0805f, 0.0796f, 0.9319f }, { 0.142f, 0.022f, 0.214f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.512f, -0.747f, 0.004f }, { 0.2890f, -0.0413f, -0.1353f, 0.9468f }, { 0.019f, 0.184f, 0.193f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.016f, -0.032f, 0.002f }, { 0.0046f, 0.0924f, -0.0327f, 0.9952f }, { 0.144f, 0.013f, 0.145f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.357f, -0.754f, 0.368f }, { 0.1189f, 0.3717f, -0.0826f, 0.9170f }, { 0.190f, 0.155f, 0.022f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.196f, -0.954f, -0.354f }, { 0.2595f, 0.2847f, 0.2357f, 0.8922f }, { 0.099f, 0.019f, 0.189f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.192f, -0.886f, 0.402f }, { 0.2681f, -0.2178f, 0.0943f, 0.9337f }, { 0.145f, 0.222f, 0.018f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.515f, -0.479f, -0.025f }, { -0.0692f, 0.0097f, 0.1156f, 0.9908f }, { 0.016f, 0.155f, 0.225f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.080f, -0.470f, 0.521f }, { -0.1290f, -0.0663f, 0.0463f, 0.9883f }, { 0.126f, 0.192f, 0.018f }, 0.000f, "" },
-    { "office_hanging_lamp", { -0.298f, -0.979f, -0.269f }, { 0.3137f, 0.2598f, -0.1962f, 0.8920f }, { 0.125f, 0.013f, 0.118f }, 0.000f, "" },
-    { "office_hanging_lamp", { 0.268f, -0.977f, 0.294f }, { -0.3393f, 0.1711f, 0.1393f, 0.9144f }, { 0.127f, 0.018f, 0.123f }, 0.000f, "" },
+    { "cardboard_h", { -0.034f, -0.017f, -0.005f }, { 0.0015f, 0.1127f, 0.0183f, 0.9935f }, { 0.303f, 0.008f, 0.479f }, 0.000f, "" },
+    { "cardboard_h", { 0.085f, 0.086f, -0.034f }, { -0.0465f, -0.0089f, -0.0326f, 0.9983f }, { 0.123f, 0.007f, 0.449f }, 0.000f, "" },
+    { "cardboard_h", { 0.162f, 0.043f, 0.477f }, { -0.3543f, -0.0025f, -0.0346f, 0.9345f }, { 0.241f, 0.066f, 0.007f }, 0.000f, "" },
+    { "cardboard_h", { -0.137f, 0.083f, -0.171f }, { -0.0010f, -0.0600f, -0.1117f, 0.9919f }, { 0.060f, 0.007f, 0.313f }, 0.000f, "" },
+    { "cardboard_h", { 0.301f, 0.065f, -0.025f }, { -0.0455f, -0.0005f, -0.0953f, 0.9944f }, { 0.090f, 0.007f, 0.456f }, 0.000f, "" },
+    { "cardboard_h", { -0.198f, 0.093f, -0.032f }, { 0.0130f, 0.0034f, 0.1504f, 0.9885f }, { 0.019f, 0.009f, 0.448f }, 0.039f, "" },
+    { "cardboard_h", { 0.113f, -0.015f, 0.471f }, { 0.0423f, 0.0171f, 0.0178f, 0.9988f }, { 0.264f, 0.007f, 0.047f }, 0.000f, "" },
+    { "cardboard_h", { -0.149f, 0.045f, 0.475f }, { 0.2511f, 0.0701f, 0.0324f, 0.9649f }, { 0.067f, 0.007f, 0.061f }, 0.000f, "" },
+    { "cardboard_h", { -0.066f, 0.088f, 0.047f }, { -0.0376f, -0.0894f, 0.0810f, 0.9920f }, { 0.063f, 0.007f, 0.365f }, 0.000f, "" },
+    { "hotel_round_table", { 0.000f, 0.365f, 0.000f }, { -0.0004f, 0.0049f, 0.0005f, 1.0000f }, { 0.023f, 0.364f, 0.023f }, 0.046f, "" },
+    { "hotel_round_table", { 0.000f, 0.726f, 0.000f }, { 0.0000f, -0.3815f, 0.0000f, 0.9244f }, { 0.336f, 0.011f, 0.137f }, 0.000f, "" },
+    { "hotel_round_table", { 0.000f, 0.013f, 0.000f }, { 0.0000f, 0.0002f, -0.0003f, 1.0000f }, { 0.016f, 0.012f, 0.235f }, 0.032f, "" },
+    { "hotel_round_table", { 0.000f, 0.014f, 0.000f }, { -0.0087f, -0.0002f, 0.0007f, 1.0000f }, { 0.234f, 0.013f, 0.016f }, 0.033f, "" },
+    { "hotel_round_table", { 0.000f, 0.725f, 0.000f }, { 0.0000f, -0.3740f, -0.0001f, 0.9274f }, { 0.131f, 0.011f, 0.338f }, 0.000f, "" },
+    { "hotel_round_table", { 0.000f, 0.725f, 0.000f }, { 0.0000f, 0.0031f, 0.0001f, 1.0000f }, { 0.114f, 0.011f, 0.343f }, 0.000f, "" },
+    { "hotel_round_table", { 0.000f, 0.725f, 0.000f }, { 0.0000f, 0.0132f, 0.0000f, 0.9999f }, { 0.341f, 0.011f, 0.120f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.525f, -0.650f, 0.017f }, { -0.0346f, 0.0159f, 0.0459f, 0.9982f }, { 0.014f, 0.175f, 0.225f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.010f, -0.584f, 0.531f }, { -0.0157f, 0.0134f, -0.0002f, 0.9998f }, { 0.188f, 0.192f, 0.017f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.001f, -0.602f, -0.531f }, { 0.0000f, 0.0000f, 0.0018f, 1.0000f }, { 0.160f, 0.228f, 0.017f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.230f, -0.197f, -0.268f }, { -0.2619f, 0.0163f, -0.2354f, 0.9358f }, { 0.184f, 0.020f, 0.180f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.294f, -0.310f, -0.337f }, { 0.2449f, 0.3479f, -0.1420f, 0.8938f }, { 0.194f, 0.162f, 0.021f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.199f, -0.219f, 0.313f }, { 0.3647f, -0.2643f, 0.1049f, 0.8866f }, { 0.201f, 0.017f, 0.188f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.336f, -0.766f, -0.376f }, { -0.2329f, -0.3037f, 0.1761f, 0.9069f }, { 0.185f, 0.207f, 0.018f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.306f, -0.865f, -0.335f }, { -0.3528f, 0.2330f, -0.1776f, 0.8887f }, { 0.186f, 0.187f, 0.013f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.218f, -0.099f, -0.039f }, { -0.0217f, -0.1017f, 0.2326f, 0.9670f }, { 0.203f, 0.017f, 0.161f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.368f, -0.986f, -0.004f }, { 0.0025f, 0.0071f, 0.3731f, 0.9278f }, { 0.133f, 0.018f, 0.232f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.349f, -0.533f, 0.394f }, { -0.0536f, -0.3522f, -0.0239f, 0.9341f }, { 0.193f, 0.191f, 0.018f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.388f, -0.958f, -0.005f }, { -0.0021f, -0.0072f, 0.3713f, 0.9285f }, { 0.012f, 0.170f, 0.237f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.354f, -0.453f, 0.368f }, { 0.1062f, -0.3531f, 0.1949f, 0.9089f }, { 0.019f, 0.190f, 0.194f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.337f, -0.188f, 0.033f }, { 0.0655f, 0.0994f, -0.3361f, 0.9343f }, { 0.192f, 0.020f, 0.178f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.086f, -0.966f, -0.383f }, { -0.3788f, -0.0940f, -0.0370f, 0.9199f }, { 0.202f, 0.157f, 0.019f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.338f, -0.451f, -0.379f }, { 0.1408f, -0.3488f, 0.0229f, 0.9263f }, { 0.206f, 0.158f, 0.020f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.126f, -0.943f, 0.388f }, { 0.3336f, 0.1519f, -0.0581f, 0.9286f }, { 0.208f, 0.177f, 0.015f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.357f, -0.605f, -0.396f }, { -0.0019f, 0.3563f, 0.0052f, 0.9344f }, { 0.211f, 0.134f, 0.024f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.454f, -0.323f, 0.010f }, { -0.0360f, 0.0160f, -0.2677f, 0.9627f }, { 0.021f, 0.149f, 0.207f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.070f, -0.201f, 0.342f }, { 0.3035f, -0.3366f, -0.1885f, 0.8712f }, { 0.182f, 0.018f, 0.210f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.057f, -0.199f, -0.347f }, { -0.3439f, -0.0892f, 0.0828f, 0.9311f }, { 0.147f, 0.022f, 0.215f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.512f, -0.752f, -0.004f }, { -0.2511f, 0.0359f, -0.1368f, 0.9576f }, { 0.021f, 0.193f, 0.184f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.016f, -0.030f, 0.031f }, { 0.0678f, 0.1795f, -0.0199f, 0.9812f }, { 0.150f, 0.013f, 0.145f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.346f, -0.778f, 0.363f }, { 0.1289f, 0.3709f, -0.1165f, 0.9123f }, { 0.196f, 0.177f, 0.018f }, 0.000f, "" },
+    { "office_hanging_lamp", { -0.242f, -0.907f, 0.355f }, { 0.2676f, -0.2943f, 0.1330f, 0.9078f }, { 0.205f, 0.192f, 0.013f }, 0.000f, "" },
+    { "office_hanging_lamp", { 0.517f, -0.476f, -0.016f }, { 0.0211f, 0.0169f, 0.1078f, 0.9938f }, { 0.018f, 0.155f, 0.214f }, 0.000f, "" },
     { "pottery_i", { -0.031f, 0.140f, -0.010f }, { 0.0293f, -0.0569f, -0.0640f, 0.9959f }, { 0.011f, 0.084f, 0.063f }, 0.000f, "" },
     { "pottery_i", { 0.034f, 0.127f, -0.005f }, { 0.0134f, 0.0306f, 0.0433f, 0.9985f }, { 0.009f, 0.087f, 0.068f }, 0.000f, "" },
     { "pottery_i", { -0.025f, 0.102f, 0.060f }, { -0.0065f, 0.3463f, 0.0509f, 0.9367f }, { 0.007f, 0.090f, 0.041f }, 0.000f, "" },
@@ -2862,52 +2887,36 @@ const ShapeBox kShapeBoxes[] = {
     { "dlc_wl_ve_van_a_full_door_rr", { 0.125f, 1.235f, 0.127f }, { 0.0800f, 0.1063f, -0.1390f, 0.9813f }, { 0.009f, 0.126f, 0.037f }, 0.075f, "" },
     { "dlc_wl_ve_van_a_full_door_rr", { 0.818f, 1.035f, 0.095f }, { 0.0733f, -0.1499f, -0.0153f, 0.9859f }, { 0.007f, 0.352f, 0.030f }, 0.060f, "" },
     { "dlc_wl_ve_van_a_full_door_rr", { 0.050f, 0.720f, 0.063f }, { 0.0554f, 0.2130f, -0.0397f, 0.9747f }, { 0.007f, 0.386f, 0.040f }, 0.000f, "" },
-    { "item_acid_a_ho", { 0.205f, 0.280f, 0.021f }, { 0.0027f, -0.0427f, -0.0042f, 0.9991f }, { 0.012f, 0.232f, 0.088f }, 0.000f, "" },
-    { "item_acid_a_ho", { 0.000f, 0.017f, 0.002f }, { -0.0002f, -0.0844f, 0.0000f, 0.9964f }, { 0.151f, 0.009f, 0.140f }, 0.000f, "" },
-    { "item_acid_a_ho", { -0.074f, 0.582f, -0.084f }, { -0.1140f, -0.2829f, 0.1750f, 0.9361f }, { 0.079f, 0.009f, 0.097f }, 0.000f, "" },
-    { "item_acid_a_ho", { 0.014f, 0.580f, 0.110f }, { 0.1915f, 0.0692f, -0.0120f, 0.9790f }, { 0.089f, 0.011f, 0.092f }, 0.000f, "" },
-    { "item_acid_a_ho", { -0.084f, 0.284f, -0.192f }, { 0.0028f, 0.1977f, 0.0138f, 0.9802f }, { 0.081f, 0.232f, 0.010f }, 0.000f, "" },
-    { "item_acid_a_ho", { 0.155f, 0.289f, -0.138f }, { -0.0014f, 0.3516f, 0.0028f, 0.9361f }, { 0.011f, 0.241f, 0.074f }, 0.000f, "" },
-    { "item_acid_a_ho", { 0.077f, 0.289f, 0.188f }, { -0.0005f, 0.1998f, -0.0021f, 0.9798f }, { 0.111f, 0.226f, 0.009f }, 0.000f, "" },
-    { "item_acid_a_ho", { -0.187f, 0.265f, 0.086f }, { 0.0225f, 0.1942f, 0.0012f, 0.9807f }, { 0.011f, 0.216f, 0.097f }, 0.000f, "" },
-    { "item_acid_a_ho", { -0.002f, 0.682f, 0.011f }, { 0.1049f, -0.0453f, 0.0218f, 0.9932f }, { 0.043f, 0.025f, 0.043f }, 0.000f, "" },
-    { "item_acid_a_ho", { 0.146f, 0.565f, 0.025f }, { 0.0415f, -0.0381f, -0.3169f, 0.9468f }, { 0.057f, 0.009f, 0.108f }, 0.000f, "" },
-    { "item_acid_a_ho", { -0.145f, 0.546f, 0.091f }, { -0.0850f, 0.2461f, -0.3537f, 0.8984f }, { 0.009f, 0.067f, 0.098f }, 0.000f, "" },
-    { "item_acid_a_ho", { -0.191f, 0.285f, -0.075f }, { 0.0118f, -0.1932f, 0.0023f, 0.9811f }, { 0.013f, 0.243f, 0.068f }, 0.000f, "" },
-    { "item_acid_a_ho", { 0.024f, 0.268f, -0.209f }, { -0.0220f, -0.0595f, 0.0037f, 0.9980f }, { 0.065f, 0.234f, 0.012f }, 0.000f, "" },
-    { "item_acid_a_ho", { 0.035f, 0.579f, -0.110f }, { -0.2414f, -0.3104f, 0.0214f, 0.9192f }, { 0.090f, 0.011f, 0.090f }, 0.000f, "" },
-    { "item_acid_a_ho", { -0.023f, 0.272f, 0.208f }, { 0.0167f, -0.0523f, 0.0020f, 0.9985f }, { 0.089f, 0.236f, 0.009f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.000f, 1.011f, -0.015f }, { 0.0000f, 0.0000f, 0.0023f, 1.0000f }, { 1.096f, 0.961f, 0.015f }, 0.000f, "" },
-    { "museum_glass_wall_a", { -0.173f, 1.471f, -0.028f }, { 0.0001f, 0.0000f, 0.2650f, 0.9642f }, { 0.837f, 1.296f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { -0.428f, 1.411f, 0.003f }, { -0.0007f, -0.0003f, -0.1085f, 0.9941f }, { 1.102f, 0.775f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.642f, 1.407f, -0.032f }, { -0.0002f, 0.0008f, -0.3299f, 0.9440f }, { 0.774f, 1.022f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.278f, 1.034f, 0.001f }, { -0.0008f, -0.0012f, -0.2339f, 0.9723f }, { 1.060f, 1.016f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { -0.104f, 0.527f, -0.031f }, { -0.0003f, -0.0004f, -0.0240f, 0.9997f }, { 1.293f, 0.213f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.767f, 1.430f, -0.034f }, { -0.0007f, 0.0008f, 0.2850f, 0.9585f }, { 0.379f, 1.048f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.003f, 1.305f, -0.015f }, { 0.0000f, -0.0002f, -0.0004f, 1.0000f }, { 0.450f, 1.258f, 0.015f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.236f, 2.005f, 0.004f }, { 0.0027f, 0.0000f, 0.1901f, 0.9818f }, { 0.851f, 0.401f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.068f, 0.240f, -0.035f }, { 0.0024f, -0.0004f, 0.2249f, 0.9744f }, { 0.667f, 0.080f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.065f, 1.294f, -0.007f }, { 0.0000f, 0.0000f, 0.2758f, 0.9612f }, { 0.203f, 1.353f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.541f, 0.959f, -0.034f }, { 0.0004f, -0.0002f, -0.0361f, 0.9993f }, { 0.229f, 1.177f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { -0.249f, 1.236f, -0.031f }, { 0.0010f, 0.0003f, 0.2659f, 0.9640f }, { 0.621f, 1.451f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.010f, 1.012f, -0.017f }, { -0.0006f, -0.0004f, -0.0101f, 0.9999f }, { 1.147f, 0.838f, 0.015f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.006f, 1.329f, -0.018f }, { -0.0012f, 0.0000f, 0.0008f, 1.0000f }, { 0.326f, 1.261f, 0.019f }, 0.000f, "" },
-    { "museum_glass_wall_a", { -1.193f, 0.351f, -0.064f }, { 0.2274f, -0.0267f, 0.0829f, 0.9699f }, { 0.060f, 0.008f, 0.011f }, 0.022f, "" },
-    { "museum_glass_wall_a", { -0.043f, 1.348f, -0.031f }, { 0.0004f, 0.0006f, 0.2670f, 0.9637f }, { 1.067f, 0.750f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.512f, 1.333f, -0.005f }, { -0.0027f, -0.0004f, 0.2363f, 0.9717f }, { 0.277f, 1.301f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { -0.102f, 1.007f, 0.004f }, { -0.0007f, -0.0010f, -0.2896f, 0.9572f }, { 0.843f, 1.414f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { -0.004f, 0.949f, -0.016f }, { -0.0011f, -0.0001f, 0.0086f, 1.0000f }, { 1.196f, 0.644f, 0.015f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.506f, 1.309f, -0.001f }, { 0.0003f, -0.0023f, -0.2695f, 0.9630f }, { 0.917f, 0.887f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { -1.133f, 1.722f, -0.056f }, { 0.0300f, -0.0002f, -0.0089f, 0.9995f }, { 0.056f, 0.007f, 0.020f }, 0.040f, "" },
-    { "museum_glass_wall_a", { 1.152f, 1.721f, -0.069f }, { -0.0294f, 0.0030f, 0.0053f, 0.9995f }, { 0.065f, 0.009f, 0.008f }, 0.018f, "" },
-    { "museum_glass_wall_a", { 0.945f, 1.384f, -0.034f }, { -0.0001f, 0.0004f, 0.3411f, 0.9400f }, { 0.214f, 0.891f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { -0.097f, 1.039f, -0.032f }, { 0.0006f, 0.0004f, -0.0172f, 0.9999f }, { 1.280f, 0.250f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.227f, 0.798f, -0.031f }, { 0.0015f, 0.0013f, -0.0024f, 1.0000f }, { 1.483f, 0.013f, 0.007f }, 0.026f, "" },
-    { "museum_glass_wall_a", { 0.191f, 0.581f, 0.003f }, { -0.0008f, 0.0002f, -0.2574f, 0.9663f }, { 0.912f, 0.555f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.366f, 1.095f, 0.003f }, { -0.0031f, 0.0237f, 0.1224f, 0.9922f }, { 0.009f, 1.526f, 0.007f }, 0.018f, "" },
-    { "museum_glass_wall_a", { 0.079f, 0.830f, -0.032f }, { 0.0006f, 0.0009f, -0.1014f, 0.9948f }, { 1.046f, 0.905f, 0.007f }, 0.000f, "" },
-    { "museum_glass_wall_a", { 0.813f, 1.077f, -0.032f }, { 0.0004f, -0.0015f, 0.0513f, 0.9987f }, { 0.019f, 1.338f, 0.007f }, 0.039f, "" },
-    { "museum_glass_wall_a", { 1.195f, 0.345f, -0.068f }, { 0.0339f, -0.0070f, -0.1458f, 0.9887f }, { 0.065f, 0.007f, 0.007f }, 0.015f, "" },
+    { "item_acid_a_ho", { 0.205f, 0.278f, 0.032f }, { 0.0004f, -0.0711f, -0.0086f, 0.9974f }, { 0.012f, 0.234f, 0.086f }, 0.000f, "" },
+    { "item_acid_a_ho", { 0.000f, 0.017f, 0.002f }, { -0.0002f, -0.1078f, 0.0000f, 0.9942f }, { 0.150f, 0.009f, 0.142f }, 0.000f, "" },
+    { "item_acid_a_ho", { -0.055f, 0.579f, -0.094f }, { -0.1765f, -0.2470f, 0.1521f, 0.9406f }, { 0.081f, 0.009f, 0.111f }, 0.000f, "" },
+    { "item_acid_a_ho", { 0.018f, 0.579f, 0.110f }, { 0.2052f, 0.1506f, -0.0002f, 0.9671f }, { 0.090f, 0.010f, 0.095f }, 0.000f, "" },
+    { "item_acid_a_ho", { -0.082f, 0.288f, -0.197f }, { 0.0020f, 0.1977f, 0.0100f, 0.9802f }, { 0.084f, 0.223f, 0.009f }, 0.000f, "" },
+    { "item_acid_a_ho", { 0.152f, 0.289f, -0.134f }, { 0.0001f, 0.3516f, 0.0023f, 0.9361f }, { 0.010f, 0.248f, 0.080f }, 0.000f, "" },
+    { "item_acid_a_ho", { 0.077f, 0.288f, 0.188f }, { -0.0005f, 0.1956f, -0.0020f, 0.9807f }, { 0.113f, 0.223f, 0.009f }, 0.000f, "" },
+    { "item_acid_a_ho", { -0.189f, 0.266f, 0.088f }, { 0.0063f, 0.2135f, 0.0169f, 0.9768f }, { 0.010f, 0.222f, 0.098f }, 0.000f, "" },
+    { "item_acid_a_ho", { 0.002f, 0.685f, 0.003f }, { -0.0143f, -0.0492f, -0.1226f, 0.9911f }, { 0.040f, 0.026f, 0.044f }, 0.000f, "" },
+    { "item_acid_a_ho", { 0.113f, 0.577f, -0.003f }, { 0.0274f, 0.1075f, -0.2004f, 0.9734f }, { 0.069f, 0.007f, 0.119f }, 0.000f, "" },
+    { "item_acid_a_ho", { -0.143f, 0.547f, 0.091f }, { 0.1365f, 0.1814f, 0.3777f, 0.8977f }, { 0.056f, 0.009f, 0.103f }, 0.000f, "" },
+    { "item_acid_a_ho", { -0.190f, 0.286f, -0.076f }, { 0.0039f, -0.1932f, 0.0008f, 0.9811f }, { 0.013f, 0.244f, 0.067f }, 0.000f, "" },
+    { "item_acid_a_ho", { 0.031f, 0.284f, -0.202f }, { -0.0047f, -0.0749f, -0.0063f, 0.9972f }, { 0.065f, 0.250f, 0.011f }, 0.000f, "" },
+    { "item_acid_a_ho", { -0.027f, 0.272f, 0.208f }, { 0.0168f, -0.0631f, 0.0060f, 0.9979f }, { 0.092f, 0.234f, 0.009f }, 0.000f, "" },
+    { "museum_glass_wall_a", { 0.002f, 1.001f, -0.016f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 1.091f, 0.949f, 0.015f }, 0.000f, "" },
+    { "museum_glass_wall_a", { 0.002f, 0.979f, -0.015f }, { 0.0007f, 0.0000f, -0.0009f, 1.0000f }, { 1.168f, 0.754f, 0.014f }, 0.000f, "" },
+    { "museum_glass_wall_a", { 0.021f, 1.321f, -0.016f }, { 0.0004f, 0.0014f, -0.0051f, 1.0000f }, { 0.354f, 1.266f, 0.014f }, 0.000f, "" },
+    { "museum_glass_wall_a", { 0.001f, 0.801f, -0.015f }, { -0.0041f, -0.0004f, 0.0000f, 1.0000f }, { 1.200f, 0.495f, 0.015f }, 0.000f, "" },
+    { "museum_glass_wall_a", { -0.042f, 1.312f, -0.015f }, { 0.0000f, 0.0000f, -0.2642f, 0.9645f }, { 0.240f, 1.322f, 0.015f }, 0.000f, "" },
+    { "museum_glass_wall_a", { 0.069f, 1.415f, -0.015f }, { -0.0002f, -0.0003f, -0.3367f, 0.9416f }, { 1.249f, 0.278f, 0.014f }, 0.000f, "" },
+    { "museum_glass_wall_a", { 0.003f, 0.990f, -0.015f }, { 0.0006f, 0.0000f, -0.0009f, 1.0000f }, { 1.128f, 0.865f, 0.014f }, 0.000f, "" },
+    { "museum_glass_wall_a", { -0.062f, 1.380f, -0.016f }, { -0.0004f, -0.0002f, 0.3109f, 0.9505f }, { 1.275f, 0.200f, 0.014f }, 0.000f, "" },
+    { "museum_glass_wall_a", { -0.018f, 1.326f, -0.016f }, { 0.0000f, 0.0000f, 0.1466f, 0.9892f }, { 0.131f, 1.291f, 0.015f }, 0.000f, "" },
+    { "museum_glass_wall_a", { 1.196f, 0.348f, -0.065f }, { -0.1047f, 0.0371f, -0.1369f, 0.9843f }, { 0.066f, 0.007f, 0.009f }, 0.018f, "" },
+    { "museum_glass_wall_a", { 1.152f, 1.720f, -0.064f }, { -0.0037f, 0.0301f, 0.0000f, 0.9995f }, { 0.066f, 0.018f, 0.011f }, 0.036f, "" },
+    { "museum_glass_wall_a", { -1.043f, 1.717f, -0.038f }, { -0.2420f, -0.1243f, -0.0352f, 0.9616f }, { 0.163f, 0.009f, 0.013f }, 0.025f, "" },
+    { "museum_glass_wall_a", { -1.184f, 0.350f, -0.064f }, { 0.1241f, -0.0407f, 0.0894f, 0.9874f }, { 0.071f, 0.011f, 0.011f }, 0.023f, "" },
+    { "museum_glass_wall_a", { 0.114f, 1.285f, -0.016f }, { 0.0000f, 0.0000f, 0.3331f, 0.9429f }, { 0.260f, 1.376f, 0.014f }, 0.000f, "" },
+    { "museum_glass_wall_a", { 0.000f, 1.425f, -0.015f }, { -0.0011f, -0.0004f, 0.3172f, 0.9483f }, { 0.853f, 0.858f, 0.011f }, 0.000f, "" },
+    { "museum_glass_wall_a", { 0.026f, 1.397f, -0.014f }, { 0.0008f, 0.0019f, 0.3455f, 0.9384f }, { 0.666f, 1.044f, 0.013f }, 0.000f, "" },
     { "slums_table_a", { 0.259f, 0.608f, -0.268f }, { -0.0005f, 0.0000f, -0.0033f, 1.0000f }, { 0.062f, 0.609f, 0.012f }, 0.000f, "" },
     { "slums_table_a", { 0.252f, 0.604f, 0.287f }, { -0.0032f, -0.0237f, 0.0049f, 0.9997f }, { 0.061f, 0.605f, 0.013f }, 0.000f, "" },
     { "slums_table_a", { 0.316f, 0.606f, 0.020f }, { 0.0163f, 0.0000f, -0.0003f, 0.9999f }, { 0.011f, 0.609f, 0.059f }, 0.000f, "" },
@@ -3009,6 +3018,284 @@ const ShapeBox kShapeBoxes[] = {
     { "intr_office_wall_aa#15", { 0.034f, 1.088f, 0.309f }, { -0.3704f, 0.0000f, 0.0000f, 0.9289f }, { 0.007f, 0.108f, 0.040f }, 0.000f, "" },
     { "intr_office_wall_aa#19", { -0.033f, 1.106f, 0.280f }, { -0.0286f, 0.0000f, 0.0000f, 0.9996f }, { 0.007f, 0.082f, 0.124f }, 0.000f, "" },
     { "intr_office_wall_aa#19", { -0.034f, 1.034f, 0.207f }, { 0.3757f, 0.0000f, 0.0000f, 0.9267f }, { 0.007f, 0.057f, 0.077f }, 0.000f, "" },
+    { "carton_box_f", { 0.000f, 0.286f, 0.000f }, { 0.0000f, 0.0000f, 0.0006f, 1.0000f }, { 0.292f, 0.286f, 0.298f }, 0.000f, "" },
+    { "carton_box_d", { -0.002f, 0.082f, 0.004f }, { 0.0000f, 0.0000f, 0.0031f, 1.0000f }, { 0.160f, 0.074f, 0.263f }, 0.000f, "" },
+    { "box_plastic_closed", { 0.000f, 0.089f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.245f, 0.089f, 0.161f }, 0.000f, "" },
+    { "box_plastic_closed_ho", { 0.000f, 0.089f, 0.000f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.245f, 0.089f, 0.161f }, 0.000f, "" },
+    { "tools_box_a", { 0.000f, 0.149f, 0.163f }, { 0.0000f, -0.0003f, 0.0002f, 1.0000f }, { 0.324f, 0.149f, 0.172f }, 0.000f, "" },
+    { "crate_destr_a#01", { -0.064f, 0.023f, -0.009f }, { 0.0001f, -0.0066f, 0.0043f, 1.0000f }, { 0.401f, 0.019f, 0.456f }, 0.000f, "" },
+    { "crate_destr_a#01", { -0.458f, 0.090f, -0.004f }, { -0.0261f, -0.0023f, -0.0079f, 0.9996f }, { 0.015f, 0.061f, 0.452f }, 0.000f, "" },
+    { "crate_destr_a#01", { 0.322f, 0.094f, -0.020f }, { -0.0253f, -0.0032f, -0.0004f, 0.9997f }, { 0.025f, 0.061f, 0.448f }, 0.000f, "" },
+    { "crate_destr_a#01", { -0.077f, 0.088f, -0.448f }, { 0.0148f, 0.0032f, 0.0226f, 0.9996f }, { 0.382f, 0.065f, 0.017f }, 0.000f, "" },
+    { "crate_destr_a#01", { -0.425f, 0.203f, 0.367f }, { 0.0014f, 0.3603f, 0.0037f, 0.9328f }, { 0.018f, 0.200f, 0.048f }, 0.000f, "" },
+    { "crate_destr_a#01", { -0.065f, 0.092f, 0.398f }, { 0.0256f, 0.0005f, 0.0191f, 0.9995f }, { 0.416f, 0.057f, 0.023f }, 0.000f, "" },
+    { "crate_destr_a#01", { 0.259f, 0.151f, -0.409f }, { 0.0580f, 0.3247f, -0.0641f, 0.9419f }, { 0.018f, 0.127f, 0.065f }, 0.000f, "" },
+    { "crate_destr_a#01", { -0.434f, 0.138f, -0.403f }, { -0.0086f, -0.0787f, -0.0007f, 0.9969f }, { 0.033f, 0.116f, 0.048f }, 0.000f, "" },
+    { "crate_destr_a#01", { -0.450f, 0.175f, 0.349f }, { -0.0128f, 0.0189f, 0.0107f, 0.9997f }, { 0.015f, 0.169f, 0.068f }, 0.000f, "" },
+    { "crate_destr_a#01", { 0.260f, 0.258f, -0.467f }, { -0.0154f, 0.0579f, 0.0233f, 0.9979f }, { 0.014f, 0.192f, 0.007f }, 0.028f, "" },
+    { "crate_destr_a#02", { -0.456f, 0.825f, -0.002f }, { -0.0595f, -0.0061f, 0.0402f, 0.9974f }, { 0.011f, 0.058f, 0.459f }, 0.000f, "" },
+    { "crate_destr_a#02", { -0.449f, 0.821f, -0.040f }, { -0.0007f, -0.0244f, 0.0732f, 0.9970f }, { 0.017f, 0.106f, 0.326f }, 0.000f, "" },
+    { "crate_destr_a#03", { -0.454f, 0.451f, -0.029f }, { 0.0233f, 0.0101f, 0.0527f, 0.9983f }, { 0.011f, 0.062f, 0.459f }, 0.000f, "" },
+    { "crate_destr_a#03", { -0.461f, 0.431f, 0.010f }, { 0.0014f, 0.0098f, 0.0200f, 0.9998f }, { 0.010f, 0.102f, 0.427f }, 0.000f, "" },
+    { "crate_destr_a#03", { -0.461f, 0.577f, -0.034f }, { 0.0092f, 0.0000f, 0.0000f, 1.0000f }, { 0.012f, 0.037f, 0.385f }, 0.075f, "" },
+    { "crate_destr_a#04", { -0.071f, 1.027f, 0.416f }, { 0.0136f, 0.0144f, -0.0015f, 0.9998f }, { 0.387f, 0.142f, 0.017f }, 0.000f, "" },
+    { "crate_destr_a#05", { -0.079f, 0.740f, 0.399f }, { 0.0151f, -0.0181f, 0.0003f, 0.9997f }, { 0.272f, 0.126f, 0.018f }, 0.000f, "" },
+    { "crate_destr_a#05", { -0.057f, 0.748f, 0.397f }, { -0.0035f, -0.0151f, 0.1211f, 0.9925f }, { 0.387f, 0.044f, 0.016f }, 0.000f, "" },
+    { "crate_destr_a#05", { -0.062f, 0.681f, 0.398f }, { -0.0056f, -0.0189f, -0.0504f, 0.9985f }, { 0.381f, 0.033f, 0.013f }, 0.065f, "" },
+    { "crate_destr_a#06", { -0.117f, 0.496f, 0.400f }, { -0.0122f, -0.0243f, -0.0048f, 0.9996f }, { 0.329f, 0.095f, 0.013f }, 0.000f, "" },
+    { "crate_destr_a#06", { 0.083f, 0.433f, 0.404f }, { 0.0000f, -0.0185f, 0.0000f, 0.9998f }, { 0.229f, 0.034f, 0.014f }, 0.068f, "" },
+    { "crate_destr_a#07", { -0.064f, 0.233f, 0.398f }, { 0.0806f, -0.0164f, 0.0092f, 0.9966f }, { 0.378f, 0.053f, 0.017f }, 0.000f, "" },
+    { "crate_destr_a#07", { -0.029f, 0.313f, 0.405f }, { -0.0078f, -0.0230f, -0.0026f, 0.9997f }, { 0.334f, 0.063f, 0.015f }, 0.000f, "" },
+    { "crate_destr_a#07", { -0.276f, 0.379f, 0.383f }, { 0.0755f, -0.0171f, -0.0339f, 0.9964f }, { 0.083f, 0.007f, 0.007f }, 0.015f, "" },
+    { "crate_destr_a#08", { 0.318f, 0.908f, 0.020f }, { 0.0064f, 0.0041f, 0.0301f, 0.9995f }, { 0.013f, 0.126f, 0.348f }, 0.000f, "" },
+    { "crate_destr_a#08", { 0.318f, 0.918f, -0.005f }, { -0.0820f, -0.0034f, -0.0042f, 0.9966f }, { 0.010f, 0.032f, 0.463f }, 0.063f, "" },
+    { "crate_destr_a#08", { 0.317f, 0.764f, 0.034f }, { 0.0000f, 0.0025f, 0.0000f, 1.0000f }, { 0.011f, 0.015f, 0.388f }, 0.029f, "" },
+    { "crate_destr_a#08", { 0.313f, 0.883f, 0.023f }, { 0.0579f, 0.0069f, 0.0756f, 0.9954f }, { 0.007f, 0.009f, 0.402f }, 0.018f, "" },
+    { "crate_destr_a#09", { 0.320f, 0.704f, -0.055f }, { -0.0035f, 0.0075f, -0.0425f, 0.9991f }, { 0.009f, 0.049f, 0.414f }, 0.000f, "" },
+    { "crate_destr_a#09", { 0.306f, 0.741f, -0.021f }, { -0.0080f, 0.0043f, -0.2867f, 0.9580f }, { 0.007f, 0.015f, 0.447f }, 0.030f, "" },
+    { "crate_destr_a#10", { 0.327f, 0.243f, -0.065f }, { 0.0003f, 0.0108f, 0.0146f, 0.9998f }, { 0.009f, 0.077f, 0.372f }, 0.000f, "" },
+    { "crate_destr_a#10", { 0.329f, 0.318f, -0.020f }, { 0.0000f, 0.0099f, -0.0005f, 0.9999f }, { 0.011f, 0.034f, 0.450f }, 0.068f, "" },
+    { "crate_destr_a#10", { 0.334f, 0.194f, -0.025f }, { 0.0007f, 0.0136f, -0.0206f, 0.9997f }, { 0.009f, 0.026f, 0.440f }, 0.052f, "" },
+    { "crate_destr_a#11", { 0.327f, 0.406f, -0.064f }, { 0.0075f, 0.0026f, 0.0623f, 0.9980f }, { 0.015f, 0.032f, 0.408f }, 0.063f, "" },
+    { "crate_destr_a#11", { 0.336f, 0.424f, -0.010f }, { 0.0359f, 0.0000f, 0.0000f, 0.9994f }, { 0.009f, 0.025f, 0.444f }, 0.049f, "" },
+    { "crate_destr_a#11", { 0.326f, 0.529f, 0.036f }, { -0.0053f, 0.0031f, 0.0590f, 0.9982f }, { 0.011f, 0.043f, 0.368f }, 0.000f, "" },
+    { "crate_destr_a#12", { -0.128f, 0.503f, -0.435f }, { -0.0002f, 0.0104f, 0.0015f, 0.9999f }, { 0.327f, 0.142f, 0.013f }, 0.000f, "" },
+    { "crate_destr_a#12", { -0.082f, 0.467f, -0.439f }, { 0.0253f, 0.0039f, -0.0053f, 0.9997f }, { 0.387f, 0.100f, 0.017f }, 0.000f, "" },
+    { "crate_destr_a#12", { -0.039f, 0.634f, -0.435f }, { -0.0277f, 0.0041f, -0.0088f, 0.9996f }, { 0.260f, 0.010f, 0.013f }, 0.026f, "" },
+    { "crate_destr_a#13", { -0.104f, 0.751f, -0.449f }, { -0.0491f, -0.0184f, 0.0074f, 0.9986f }, { 0.299f, 0.100f, 0.011f }, 0.000f, "" },
+    { "crate_destr_a#13", { -0.069f, 0.754f, -0.442f }, { -0.0375f, -0.0016f, -0.0791f, 0.9962f }, { 0.381f, 0.073f, 0.017f }, 0.000f, "" },
+    { "crate_destr_a#13", { -0.208f, 0.727f, -0.444f }, { -0.0922f, -0.0242f, 0.2582f, 0.9614f }, { 0.280f, 0.012f, 0.012f }, 0.024f, "" },
+    { "crate_destr_a#14", { -0.130f, 1.065f, -0.436f }, { -0.0048f, 0.0015f, 0.0000f, 1.0000f }, { 0.333f, 0.106f, 0.013f }, 0.000f, "" },
+    { "crate_destr_a#14", { -0.077f, 1.113f, -0.434f }, { 0.0000f, 0.0040f, 0.0000f, 1.0000f }, { 0.382f, 0.054f, 0.013f }, 0.000f, "" },
+    { "crate_destr_a#14", { -0.102f, 0.976f, -0.449f }, { -0.0002f, 0.0000f, -0.0145f, 0.9999f }, { 0.367f, 0.007f, 0.007f }, 0.015f, "" },
+    { "crate_destr_a#15", { -0.071f, 0.909f, -0.448f }, { -0.1845f, 0.0024f, 0.0005f, 0.9828f }, { 0.371f, 0.046f, 0.013f }, 0.000f, "" },
+    { "crate_destr_a#16", { -0.198f, 1.187f, -0.006f }, { 0.0000f, 0.0044f, 0.0042f, 1.0000f }, { 0.120f, 0.012f, 0.446f }, 0.000f, "" },
+    { "crate_destr_a#16", { -0.174f, 1.163f, -0.296f }, { 0.0143f, 0.0000f, 0.0000f, 0.9999f }, { 0.275f, 0.014f, 0.067f }, 0.000f, "" },
+    { "crate_destr_a#16", { -0.224f, 1.163f, 0.278f }, { 0.0216f, 0.0086f, -0.0052f, 0.9997f }, { 0.225f, 0.011f, 0.067f }, 0.000f, "" },
+    { "crate_destr_a#17", { -0.432f, 0.760f, 0.364f }, { 0.0121f, 0.3622f, 0.0049f, 0.9320f }, { 0.021f, 0.411f, 0.053f }, 0.000f, "" },
+    { "crate_destr_a#17", { -0.401f, 0.576f, 0.398f }, { 0.0245f, -0.0285f, 0.0110f, 0.9992f }, { 0.050f, 0.291f, 0.013f }, 0.000f, "" },
+    { "crate_destr_a#17", { -0.430f, 0.026f, 0.358f }, { -0.0030f, 0.3498f, -0.0040f, 0.9368f }, { 0.017f, 0.007f, 0.050f }, 0.035f, "" },
+    { "crate_destr_a#17", { -0.472f, 0.642f, 0.289f }, { -0.0200f, -0.0060f, 0.0240f, 0.9995f }, { 0.012f, 0.021f, 0.145f }, 0.042f, "" },
+    { "crate_destr_a#17", { -0.380f, 0.809f, 0.375f }, { 0.1282f, -0.1675f, 0.1323f, 0.9685f }, { 0.102f, 0.039f, 0.011f }, 0.000f, "" },
+    { "crate_destr_a#17", { -0.459f, 0.763f, 0.318f }, { 0.0391f, -0.0374f, 0.0267f, 0.9982f }, { 0.011f, 0.048f, 0.101f }, 0.000f, "" },
+    { "crate_destr_a#17", { -0.453f, 0.565f, 0.338f }, { 0.0331f, 0.0003f, -0.0096f, 0.9994f }, { 0.010f, 0.051f, 0.108f }, 0.000f, "" },
+    { "crate_destr_a#17", { -0.400f, 0.663f, 0.404f }, { 0.0164f, 0.0094f, -0.0473f, 0.9987f }, { 0.084f, 0.019f, 0.029f }, 0.058f, "" },
+    { "crate_destr_a#18", { 0.300f, 0.713f, -0.382f }, { 0.0046f, 0.0382f, 0.0043f, 0.9993f }, { 0.021f, 0.457f, 0.062f }, 0.000f, "" },
+    { "crate_destr_a#18", { 0.317f, 0.897f, -0.366f }, { 0.0269f, 0.0477f, 0.0903f, 0.9944f }, { 0.009f, 0.105f, 0.119f }, 0.000f, "" },
+    { "crate_destr_a#18", { 0.187f, 0.607f, -0.436f }, { -0.0639f, -0.0159f, -0.3033f, 0.9506f }, { 0.037f, 0.071f, 0.013f }, 0.075f, "" },
+    { "crate_destr_a#18", { 0.229f, 0.811f, -0.450f }, { 0.0081f, 0.0208f, -0.0945f, 0.9953f }, { 0.104f, 0.036f, 0.014f }, 0.073f, "" },
+    { "crate_destr_a#18", { 0.230f, 1.000f, -0.440f }, { -0.0207f, -0.0377f, 0.0143f, 0.9990f }, { 0.096f, 0.028f, 0.015f }, 0.057f, "" },
+    { "crate_destr_a#18", { 0.220f, 0.316f, -0.449f }, { -0.0155f, 0.0093f, 0.0449f, 0.9988f }, { 0.086f, 0.035f, 0.015f }, 0.070f, "" },
+    { "crate_destr_a#18", { 0.267f, 0.670f, -0.397f }, { -0.0085f, 0.3372f, 0.0015f, 0.9414f }, { 0.015f, 0.502f, 0.052f }, 0.000f, "" },
+    { "crate_destr_a#19", { 0.283f, 0.672f, 0.381f }, { 0.0017f, -0.3328f, 0.0008f, 0.9430f }, { 0.023f, 0.502f, 0.054f }, 0.000f, "" },
+    { "crate_destr_a#19", { 0.320f, 0.668f, 0.353f }, { 0.0005f, -0.0323f, 0.0079f, 0.9994f }, { 0.011f, 0.499f, 0.076f }, 0.000f, "" },
+    { "crate_destr_a#19", { 0.321f, 0.772f, 0.327f }, { 0.3700f, 0.0012f, -0.0443f, 0.9280f }, { 0.008f, 0.140f, 0.052f }, 0.000f, "" },
+    { "crate_destr_a#19", { 0.253f, 0.822f, 0.366f }, { -0.2438f, -0.3481f, -0.0942f, 0.9003f }, { 0.022f, 0.153f, 0.049f }, 0.000f, "" },
+    { "crate_destr_a#19", { 0.246f, 0.555f, 0.411f }, { 0.0161f, -0.0089f, -0.1750f, 0.9844f }, { 0.061f, 0.096f, 0.013f }, 0.000f, "" },
+    { "crate_destr_a#21", { -0.469f, 0.658f, 0.051f }, { -0.0270f, -0.0046f, -0.0002f, 0.9996f }, { 0.009f, 0.012f, 0.337f }, 0.025f, "" },
+    { "crate_destr_a#21", { -0.463f, 0.660f, 0.010f }, { 0.0001f, -0.0073f, -0.0170f, 0.9998f }, { 0.012f, 0.037f, 0.272f }, 0.073f, "" },
+    { "crate_destr_a#22", { -0.450f, 0.231f, -0.015f }, { 0.0044f, -0.0111f, 0.0992f, 0.9950f }, { 0.017f, 0.009f, 0.435f }, 0.034f, "" },
+    { "crate_destr_a#22", { -0.463f, 0.211f, -0.039f }, { -0.0828f, 0.0097f, 0.1416f, 0.9864f }, { 0.007f, 0.010f, 0.419f }, 0.020f, "" },
+    { "crate_destr_a#22", { -0.455f, 0.225f, -0.016f }, { 0.0040f, 0.0001f, 0.0293f, 0.9996f }, { 0.012f, 0.092f, 0.368f }, 0.000f, "" },
+    { "crate_destr_a#23", { -0.084f, 0.313f, -0.455f }, { 0.0000f, -0.0032f, 0.0000f, 1.0000f }, { 0.314f, 0.031f, 0.010f }, 0.061f, "" },
+    { "crate_destr_a#24", { 0.127f, 1.171f, 0.000f }, { 0.0007f, -0.0063f, -0.0052f, 1.0000f }, { 0.184f, 0.019f, 0.462f }, 0.000f, "" },
+    { "crate_destr_a#24", { -0.052f, 1.166f, 0.006f }, { 0.0174f, -0.3423f, 0.0083f, 0.9394f }, { 0.464f, 0.007f, 0.062f }, 0.000f, "" },
+    { "crate_destr_a#24", { 0.314f, 1.126f, -0.020f }, { 0.0012f, 0.0002f, -0.0368f, 0.9993f }, { 0.017f, 0.062f, 0.447f }, 0.000f, "" },
+    { "crate_destr_a#24", { 0.064f, 1.162f, 0.303f }, { 0.0673f, -0.0381f, -0.0125f, 0.9969f }, { 0.267f, 0.010f, 0.051f }, 0.000f, "" },
+    { "crate_destr_a#25", { -0.438f, 0.655f, -0.399f }, { 0.0029f, -0.0993f, -0.0078f, 0.9950f }, { 0.028f, 0.519f, 0.045f }, 0.000f, "" },
+    { "crate_destr_a#25", { -0.451f, 0.148f, -0.311f }, { 0.0276f, -0.0236f, 0.0071f, 0.9993f }, { 0.007f, 0.009f, 0.148f }, 0.018f, "" },
+    { "crate_destr_a#25", { -0.390f, 0.591f, -0.425f }, { -0.0668f, -0.3095f, -0.1222f, 0.9406f }, { 0.025f, 0.178f, 0.029f }, 0.059f, "" },
+    { "crate_destr_a#25", { -0.385f, 0.333f, -0.441f }, { 0.0275f, -0.0206f, -0.1240f, 0.9917f }, { 0.100f, 0.055f, 0.021f }, 0.000f, "" },
+    { "crate_destr_a#25", { -0.472f, 0.611f, -0.358f }, { -0.2120f, 0.0132f, 0.0600f, 0.9753f }, { 0.015f, 0.051f, 0.132f }, 0.000f, "" },
+    { "crate_destr_a#26", { -0.225f, 0.216f, -0.456f }, { 0.0193f, 0.0269f, 0.0042f, 0.9994f }, { 0.203f, 0.048f, 0.013f }, 0.000f, "" },
+    { "crate_destr_a#26", { -0.070f, 0.211f, -0.446f }, { 0.0117f, 0.0054f, 0.0039f, 0.9999f }, { 0.373f, 0.042f, 0.007f }, 0.000f, "" },
+    { "crate_destr_a#27", { -0.407f, 1.182f, -0.003f }, { 0.0012f, 0.0018f, 0.0628f, 0.9980f }, { 0.064f, 0.011f, 0.445f }, 0.000f, "" },
+    { "crate_destr_a#27", { -0.466f, 1.117f, -0.007f }, { -0.0042f, 0.0008f, 0.0254f, 0.9997f }, { 0.018f, 0.043f, 0.446f }, 0.000f, "" },
+    { "crate_destr_a#27", { -0.479f, 1.119f, -0.020f }, { -0.0146f, -0.0899f, -0.0748f, 0.9930f }, { 0.018f, 0.077f, 0.038f }, 0.000f, "" },
+    { "newspaper_a", { -0.001f, 0.018f, 0.003f }, { 0.0091f, 0.0113f, 0.0000f, 0.9999f }, { 0.166f, 0.024f, 0.109f }, 0.000f, "" },
+    { "newspaper_c", { -0.001f, 0.018f, 0.003f }, { 0.0091f, 0.0113f, 0.0000f, 0.9999f }, { 0.166f, 0.024f, 0.109f }, 0.000f, "" },
+    { "snack_box_b", { -0.001f, 0.044f, 0.000f }, { 0.0000f, 0.0000f, -0.0119f, 0.9999f }, { 0.102f, 0.041f, 0.164f }, 0.000f, "" },
+    { "ot_pillar_office#05", { -0.293f, 2.466f, 0.405f }, { -0.0029f, 0.0078f, -0.0287f, 0.9996f }, { 0.070f, 0.221f, 0.008f }, 0.000f, "" },
+    { "ot_pillar_office#05", { -0.402f, 2.610f, 0.281f }, { 0.2267f, -0.0101f, 0.0000f, 0.9739f }, { 0.007f, 0.216f, 0.051f }, 0.000f, "" },
+    { "ot_pillar_office#05", { -0.403f, 2.419f, 0.308f }, { -0.0555f, -0.0100f, 0.0006f, 0.9984f }, { 0.009f, 0.266f, 0.100f }, 0.000f, "" },
+    { "ot_pillar_office#05", { -0.369f, 2.493f, 0.404f }, { -0.0044f, -0.0112f, 0.0444f, 0.9989f }, { 0.037f, 0.319f, 0.009f }, 0.073f, "" },
+    { "ot_pillar_office#07", { -0.401f, 1.785f, 0.343f }, { 0.0000f, 0.0578f, 0.0016f, 0.9983f }, { 0.017f, 0.407f, 0.071f }, 0.000f, "" },
+    { "ot_pillar_office#07", { -0.333f, 1.748f, 0.404f }, { 0.0000f, 0.0000f, -0.0518f, 0.9987f }, { 0.061f, 0.327f, 0.008f }, 0.000f, "" },
+    { "ot_pillar_office#07", { -0.401f, 1.992f, 0.300f }, { -0.0032f, 0.0137f, -0.0007f, 0.9999f }, { 0.009f, 0.175f, 0.110f }, 0.000f, "" },
+    { "ot_pillar_office#07", { -0.301f, 2.012f, 0.402f }, { -0.0006f, -0.0340f, 0.1032f, 0.9941f }, { 0.041f, 0.247f, 0.010f }, 0.000f, "" },
+    { "ot_pillar_office#08", { -0.404f, 2.427f, 0.129f }, { 0.0120f, 0.0000f, 0.0000f, 0.9999f }, { 0.009f, 0.335f, 0.076f }, 0.000f, "" },
+    { "ot_pillar_office#08", { -0.410f, 2.199f, 0.000f }, { -0.2604f, 0.0069f, 0.0134f, 0.9654f }, { 0.007f, 0.061f, 0.311f }, 0.000f, "" },
+    { "ot_pillar_office#08", { -0.403f, 2.397f, 0.008f }, { 0.3132f, 0.0146f, 0.0048f, 0.9496f }, { 0.009f, 0.500f, 0.033f }, 0.066f, "" },
+    { "ot_pillar_office#08", { -0.402f, 2.179f, 0.006f }, { -0.2291f, -0.0037f, -0.0015f, 0.9734f }, { 0.008f, 0.107f, 0.236f }, 0.000f, "" },
+    { "ot_pillar_office#08", { -0.403f, 2.355f, -0.053f }, { 0.2079f, 0.0306f, 0.0065f, 0.9776f }, { 0.010f, 0.338f, 0.112f }, 0.000f, "" },
+    { "ot_pillar_office#14", { 0.081f, 1.274f, -0.403f }, { -0.0086f, -0.0005f, -0.0086f, 0.9999f }, { 0.255f, 0.295f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#14", { 0.077f, 1.340f, -0.402f }, { -0.1078f, -0.0382f, 0.3790f, 0.9183f }, { 0.431f, 0.042f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#14", { 0.187f, 1.277f, -0.404f }, { -0.0055f, -0.0214f, -0.0565f, 0.9982f }, { 0.122f, 0.357f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#15", { 0.402f, 1.251f, -0.267f }, { -0.0931f, -0.0223f, -0.0023f, 0.9954f }, { 0.009f, 0.287f, 0.123f }, 0.000f, "" },
+    { "ot_pillar_office#15", { 0.404f, 1.377f, -0.238f }, { -0.1685f, -0.0011f, -0.0026f, 0.9857f }, { 0.009f, 0.320f, 0.093f }, 0.000f, "" },
+    { "ot_pillar_office#15", { 0.369f, 1.256f, -0.401f }, { -0.0166f, -0.0636f, -0.0071f, 0.9978f }, { 0.047f, 0.338f, 0.018f }, 0.000f, "" },
+    { "ot_pillar_office#16", { -0.128f, 0.648f, -0.403f }, { 0.0016f, -0.0037f, -0.0048f, 1.0000f }, { 0.278f, 0.316f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#16", { -0.121f, 0.663f, -0.401f }, { -0.0025f, -0.0217f, -0.1814f, 0.9832f }, { 0.188f, 0.371f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#16", { -0.170f, 0.689f, -0.403f }, { 0.0047f, -0.0295f, 0.1767f, 0.9838f }, { 0.116f, 0.408f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#17", { 0.404f, 0.628f, -0.236f }, { 0.0158f, 0.0180f, 0.0003f, 0.9997f }, { 0.011f, 0.319f, 0.184f }, 0.000f, "" },
+    { "ot_pillar_office#17", { 0.305f, 0.626f, -0.403f }, { -0.0031f, -0.0259f, 0.0623f, 0.9977f }, { 0.083f, 0.338f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#17", { 0.404f, 0.628f, -0.160f }, { -0.1260f, -0.0086f, -0.0047f, 0.9920f }, { 0.009f, 0.355f, 0.169f }, 0.000f, "" },
+    { "ot_pillar_office#17", { 0.256f, 0.554f, -0.403f }, { -0.0062f, 0.0238f, 0.0205f, 0.9995f }, { 0.121f, 0.322f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#18", { 0.403f, 0.952f, 0.095f }, { -0.1498f, -0.0019f, -0.0152f, 0.9886f }, { 0.011f, 0.198f, 0.142f }, 0.000f, "" },
+    { "ot_pillar_office#18", { 0.403f, 0.835f, 0.037f }, { -0.0590f, -0.0001f, -0.0014f, 0.9983f }, { 0.009f, 0.370f, 0.059f }, 0.000f, "" },
+    { "ot_pillar_office#18", { 0.404f, 0.672f, 0.164f }, { 0.1617f, 0.0251f, 0.0009f, 0.9865f }, { 0.010f, 0.312f, 0.020f }, 0.040f, "" },
+    { "ot_pillar_office#19", { 0.405f, 1.618f, -0.014f }, { -0.1338f, 0.0013f, -0.0079f, 0.9910f }, { 0.009f, 0.322f, 0.179f }, 0.000f, "" },
+    { "ot_pillar_office#19", { 0.402f, 1.555f, 0.077f }, { 0.0104f, 0.0241f, -0.0031f, 0.9996f }, { 0.009f, 0.386f, 0.108f }, 0.000f, "" },
+    { "ot_pillar_office#19", { 0.401f, 1.834f, -0.086f }, { 0.1490f, -0.0052f, -0.0154f, 0.9887f }, { 0.010f, 0.234f, 0.136f }, 0.000f, "" },
+    { "ot_pillar_office#20", { -0.403f, 0.714f, -0.184f }, { -0.2325f, 0.0119f, -0.0014f, 0.9725f }, { 0.009f, 0.301f, 0.117f }, 0.000f, "" },
+    { "ot_pillar_office#20", { -0.403f, 0.672f, -0.314f }, { 0.0007f, 0.0106f, -0.0011f, 0.9999f }, { 0.009f, 0.456f, 0.095f }, 0.000f, "" },
+    { "ot_pillar_office#20", { -0.402f, 0.361f, -0.182f }, { -0.2867f, 0.0025f, 0.0177f, 0.9579f }, { 0.008f, 0.101f, 0.234f }, 0.000f, "" },
+    { "ot_pillar_office#22", { -0.401f, 1.673f, 0.113f }, { 0.0164f, -0.0008f, -0.0022f, 0.9999f }, { 0.008f, 0.154f, 0.155f }, 0.000f, "" },
+    { "ot_pillar_office#22", { -0.399f, 1.487f, 0.138f }, { 0.1767f, 0.0000f, -0.0607f, 0.9824f }, { 0.008f, 0.040f, 0.149f }, 0.000f, "" },
+    { "ot_pillar_office#22", { -0.400f, 1.954f, 0.044f }, { -0.0874f, -0.0015f, 0.0192f, 0.9960f }, { 0.007f, 0.124f, 0.141f }, 0.000f, "" },
+    { "ot_pillar_office#23", { -0.402f, 0.964f, 0.253f }, { 0.0590f, 0.0000f, 0.0000f, 0.9983f }, { 0.009f, 0.228f, 0.135f }, 0.000f, "" },
+    { "ot_pillar_office#23", { -0.402f, 0.812f, 0.316f }, { -0.0438f, -0.0596f, 0.0026f, 0.9973f }, { 0.009f, 0.523f, 0.070f }, 0.000f, "" },
+    { "ot_pillar_office#23", { -0.396f, 1.016f, 0.323f }, { 0.0025f, -0.0424f, 0.0014f, 0.9991f }, { 0.007f, 0.392f, 0.086f }, 0.000f, "" },
+    { "ot_pillar_office#24", { -0.407f, 0.505f, 0.171f }, { -0.1588f, 0.0000f, 0.0000f, 0.9873f }, { 0.007f, 0.235f, 0.127f }, 0.000f, "" },
+    { "ot_pillar_office#24", { -0.402f, 0.503f, 0.152f }, { -0.1039f, 0.0065f, 0.0050f, 0.9946f }, { 0.008f, 0.181f, 0.165f }, 0.000f, "" },
+    { "ot_pillar_office#24", { -0.403f, 0.511f, 0.147f }, { 0.0000f, 0.0000f, 0.0000f, 1.0000f }, { 0.010f, 0.251f, 0.071f }, 0.000f, "" },
+    { "ot_pillar_office#25", { 0.394f, 1.663f, 0.311f }, { -0.0301f, 0.0000f, 0.0000f, 0.9995f }, { 0.018f, 0.312f, 0.105f }, 0.000f, "" },
+    { "ot_pillar_office#25", { 0.326f, 1.499f, 0.403f }, { 0.0000f, 0.0000f, 0.1559f, 0.9878f }, { 0.067f, 0.164f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#25", { 0.400f, 1.617f, 0.280f }, { -0.1251f, -0.0633f, 0.0056f, 0.9901f }, { 0.015f, 0.322f, 0.057f }, 0.000f, "" },
+    { "ot_pillar_office#25", { 0.404f, 1.805f, 0.295f }, { 0.1116f, 0.0000f, 0.0000f, 0.9938f }, { 0.009f, 0.200f, 0.092f }, 0.000f, "" },
+    { "ot_pillar_office#26", { 0.293f, 1.114f, 0.402f }, { 0.0069f, 0.0182f, 0.1161f, 0.9930f }, { 0.090f, 0.262f, 0.010f }, 0.000f, "" },
+    { "ot_pillar_office#26", { 0.402f, 1.079f, 0.299f }, { -0.1202f, -0.0147f, -0.0015f, 0.9926f }, { 0.010f, 0.234f, 0.072f }, 0.000f, "" },
+    { "ot_pillar_office#26", { 0.192f, 1.258f, 0.403f }, { 0.0002f, -0.0524f, -0.1133f, 0.9922f }, { 0.041f, 0.223f, 0.012f }, 0.000f, "" },
+    { "ot_pillar_office#26", { 0.401f, 1.215f, 0.234f }, { 0.0892f, -0.0332f, -0.0030f, 0.9955f }, { 0.010f, 0.153f, 0.030f }, 0.060f, "" },
+    { "ot_pillar_office#26", { 0.396f, 1.075f, 0.375f }, { -0.0040f, -0.1156f, 0.0039f, 0.9933f }, { 0.020f, 0.240f, 0.042f }, 0.000f, "" },
+    { "ot_pillar_office#28", { -0.289f, 1.087f, 0.400f }, { -0.0156f, 0.1055f, 0.2084f, 0.9722f }, { 0.035f, 0.283f, 0.008f }, 0.069f, "" },
+    { "ot_pillar_office#28", { -0.372f, 0.994f, 0.403f }, { 0.0000f, 0.1631f, 0.0000f, 0.9866f }, { 0.030f, 0.410f, 0.010f }, 0.061f, "" },
+    { "ot_pillar_office#28", { -0.295f, 0.832f, 0.403f }, { 0.0008f, 0.0099f, -0.0844f, 0.9964f }, { 0.099f, 0.207f, 0.008f }, 0.000f, "" },
+    { "ot_pillar_office#30", { 0.010f, 0.851f, 0.402f }, { 0.0000f, 0.0004f, -0.0037f, 1.0000f }, { 0.192f, 0.170f, 0.008f }, 0.000f, "" },
+    { "ot_pillar_office#30", { 0.033f, 0.819f, 0.401f }, { -0.0108f, -0.0084f, 0.3453f, 0.9384f }, { 0.241f, 0.154f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#30", { -0.041f, 0.853f, 0.404f }, { 0.0002f, 0.0028f, -0.0633f, 0.9980f }, { 0.177f, 0.217f, 0.008f }, 0.000f, "" },
+    { "ot_pillar_office#31", { -0.073f, 1.498f, 0.403f }, { 0.0020f, -0.0002f, -0.1142f, 0.9935f }, { 0.257f, 0.253f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#31", { -0.072f, 1.432f, 0.407f }, { 0.0093f, 0.0581f, -0.1782f, 0.9822f }, { 0.042f, 0.463f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#31", { -0.089f, 1.444f, 0.405f }, { 0.0000f, 0.0000f, -0.0734f, 0.9973f }, { 0.188f, 0.381f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#31", { -0.049f, 1.417f, 0.403f }, { -0.0011f, 0.0044f, -0.1587f, 0.9873f }, { 0.239f, 0.282f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#32", { -0.065f, 2.263f, 0.403f }, { 0.0000f, 0.0000f, 0.0097f, 1.0000f }, { 0.179f, 0.414f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#32", { -0.032f, 2.031f, 0.405f }, { -0.0010f, 0.0074f, -0.3679f, 0.9299f }, { 0.159f, 0.190f, 0.009f }, 0.000f, "" },
+    { "ot_pillar_office#32", { -0.098f, 2.105f, 0.400f }, { 0.0038f, 0.0008f, 0.2182f, 0.9759f }, { 0.168f, 0.259f, 0.007f }, 0.000f, "" },
+    { "ot_pillar_office#32", { -0.042f, 2.575f, 0.401f }, { 0.0000f, 0.0000f, -0.2170f, 0.9762f }, { 0.185f, 0.145f, 0.008f }, 0.000f, "" },
+    { "ot_barrier_c#02", { -0.145f, 0.354f, -0.001f }, { 0.0095f, 0.0056f, 0.0054f, 0.9999f }, { 0.153f, 0.146f, 0.011f }, 0.000f, "" },
+    { "ot_barrier_c#02", { -0.332f, 0.331f, 0.019f }, { 0.0013f, -0.2152f, 0.0064f, 0.9766f }, { 0.028f, 0.299f, 0.007f }, 0.056f, "" },
+    { "ot_barrier_c#02", { -0.317f, 0.317f, -0.020f }, { -0.0019f, -0.1961f, -0.0101f, 0.9805f }, { 0.028f, 0.333f, 0.009f }, 0.056f, "" },
+    { "ot_barrier_c#02", { -0.075f, 0.227f, -0.003f }, { 0.0555f, 0.0000f, 0.0042f, 0.9985f }, { 0.225f, 0.007f, 0.026f }, 0.053f, "" },
+    { "ot_barrier_c#03", { 0.163f, 0.526f, -0.001f }, { 0.0000f, -0.0031f, 0.0000f, 1.0000f }, { 0.152f, 0.299f, 0.021f }, 0.000f, "" },
+    { "ot_barrier_c#03", { 0.343f, 0.450f, 0.001f }, { 0.0000f, -0.0025f, 0.0001f, 1.0000f }, { 0.007f, 0.349f, 0.030f }, 0.061f, "" },
+    { "ot_barrier_c#03", { -0.013f, 0.804f, -0.030f }, { -0.0118f, 0.0150f, 0.0000f, 0.9998f }, { 0.396f, 0.024f, 0.048f }, 0.000f, "" },
+    { "ot_barrier_c#03", { 0.257f, 0.473f, 0.000f }, { 0.0054f, 0.0006f, 0.0719f, 0.9974f }, { 0.008f, 0.368f, 0.021f }, 0.042f, "" },
+    { "ot_barrier_c#03", { 0.012f, 0.807f, -0.059f }, { -0.0148f, 0.0177f, -0.0139f, 0.9996f }, { 0.455f, 0.007f, 0.023f }, 0.046f, "" },
+    { "ot_barrier_c#03", { 0.028f, 0.800f, 0.003f }, { -0.0415f, -0.0116f, -0.0015f, 0.9991f }, { 0.388f, 0.011f, 0.071f }, 0.000f, "" },
+    { "ot_barrier_c#03", { 0.319f, 0.131f, 0.001f }, { 0.1042f, 0.3375f, 0.2043f, 0.9130f }, { 0.010f, 0.049f, 0.029f }, 0.057f, "" },
+    { "ot_barrier_c#05", { -0.799f, 0.402f, -0.085f }, { -0.1338f, 0.2153f, 0.0087f, 0.9673f }, { 0.013f, 0.184f, 0.007f }, 0.026f, "" },
+    { "ot_barrier_c#05", { -0.841f, 0.607f, -0.192f }, { 0.3496f, 0.1968f, -0.0920f, 0.9114f }, { 0.015f, 0.009f, 0.113f }, 0.031f, "" },
+    { "ot_barrier_c#06", { 0.844f, 0.390f, -0.083f }, { -0.2060f, -0.3129f, -0.0215f, 0.9269f }, { 0.007f, 0.185f, 0.012f }, 0.024f, "" },
+    { "intr_office_wall_aa#02", { 0.033f, 0.488f, -0.016f }, { 0.0524f, 0.0000f, 0.0000f, 0.9986f }, { 0.007f, 0.117f, 0.104f }, 0.000f, "" },
+    { "intr_office_wall_aa#02", { 0.034f, 0.491f, -0.044f }, { -0.0268f, 0.0000f, 0.0000f, 0.9996f }, { 0.007f, 0.153f, 0.041f }, 0.000f, "" },
+    { "intr_office_wall_aa#04", { -0.034f, 0.667f, -0.125f }, { -0.1762f, 0.0000f, 0.0000f, 0.9843f }, { 0.007f, 0.174f, 0.144f }, 0.000f, "" },
+    { "intr_office_wall_aa#04", { -0.033f, 0.624f, -0.077f }, { -0.2593f, 0.0033f, 0.0122f, 0.9657f }, { 0.007f, 0.040f, 0.229f }, 0.000f, "" },
+    { "intr_office_wall_aa#04", { -0.034f, 0.707f, -0.087f }, { -0.2894f, -0.0129f, 0.0015f, 0.9571f }, { 0.007f, 0.220f, 0.074f }, 0.000f, "" },
+    { "intr_office_wall_aa#04", { -0.033f, 0.703f, -0.082f }, { 0.2805f, 0.0011f, -0.0057f, 0.9598f }, { 0.007f, 0.087f, 0.222f }, 0.000f, "" },
+    { "intr_office_wall_aa#06", { 0.034f, 0.880f, -0.178f }, { 0.3372f, 0.0000f, 0.0000f, 0.9414f }, { 0.007f, 0.105f, 0.102f }, 0.000f, "" },
+    { "intr_office_wall_aa#06", { 0.034f, 0.848f, -0.288f }, { 0.2975f, 0.0094f, 0.0029f, 0.9547f }, { 0.007f, 0.146f, 0.051f }, 0.000f, "" },
+    { "intr_office_wall_aa#06", { 0.034f, 0.948f, -0.078f }, { 0.2047f, -0.0057f, -0.0011f, 0.9788f }, { 0.007f, 0.020f, 0.086f }, 0.041f, "" },
+    { "intr_office_wall_aa#06", { 0.033f, 0.746f, -0.256f }, { -0.0267f, 0.0000f, 0.0000f, 0.9996f }, { 0.007f, 0.050f, 0.083f }, 0.000f, "" },
+    { "intr_office_wall_aa#07", { 0.034f, 0.713f, 0.003f }, { 0.1976f, 0.0012f, -0.0060f, 0.9803f }, { 0.007f, 0.081f, 0.152f }, 0.000f, "" },
+    { "intr_office_wall_aa#07", { 0.035f, 0.780f, 0.024f }, { 0.3479f, -0.0033f, 0.0034f, 0.9375f }, { 0.007f, 0.113f, 0.118f }, 0.000f, "" },
+    { "intr_office_wall_aa#07", { 0.035f, 0.713f, 0.070f }, { 0.0548f, 0.0004f, -0.0085f, 0.9985f }, { 0.007f, 0.059f, 0.103f }, 0.000f, "" },
+    { "intr_office_wall_aa#09", { 0.034f, 0.529f, -0.189f }, { 0.0908f, 0.0000f, 0.0000f, 0.9959f }, { 0.007f, 0.163f, 0.067f }, 0.000f, "" },
+    { "intr_office_wall_aa#09", { 0.034f, 0.336f, -0.249f }, { -0.3200f, 0.0070f, 0.0208f, 0.9472f }, { 0.007f, 0.023f, 0.148f }, 0.045f, "" },
+    { "intr_office_wall_aa#09", { 0.035f, 0.428f, -0.243f }, { 0.3037f, 0.0005f, -0.0017f, 0.9528f }, { 0.007f, 0.277f, 0.015f }, 0.029f, "" },
+    { "intr_office_wall_aa#09", { 0.034f, 0.569f, -0.207f }, { -0.2744f, -0.0215f, 0.0095f, 0.9613f }, { 0.007f, 0.154f, 0.021f }, 0.043f, "" },
+    { "intr_office_wall_aa#10", { -0.034f, 0.328f, -0.309f }, { 0.0000f, 0.0053f, 0.0000f, 1.0000f }, { 0.007f, 0.134f, 0.095f }, 0.000f, "" },
+    { "intr_office_wall_aa#10", { -0.033f, 0.431f, -0.334f }, { -0.0606f, -0.0074f, 0.0071f, 0.9981f }, { 0.007f, 0.073f, 0.064f }, 0.000f, "" },
+    { "intr_office_wall_aa#10", { -0.034f, 0.414f, -0.244f }, { 0.2169f, -0.0001f, 0.0000f, 0.9762f }, { 0.007f, 0.068f, 0.058f }, 0.000f, "" },
+    { "intr_office_wall_aa#11", { 0.034f, 0.435f, 0.239f }, { 0.2630f, 0.0000f, 0.0000f, 0.9648f }, { 0.007f, 0.067f, 0.168f }, 0.000f, "" },
+    { "intr_office_wall_aa#11", { 0.034f, 0.284f, 0.237f }, { 0.0235f, 0.0000f, 0.0000f, 0.9997f }, { 0.007f, 0.084f, 0.168f }, 0.000f, "" },
+    { "intr_office_wall_aa#11", { 0.032f, 0.384f, 0.142f }, { 0.0000f, 0.0000f, -0.0026f, 1.0000f }, { 0.007f, 0.189f, 0.055f }, 0.000f, "" },
+    { "intr_office_wall_aa#12", { 0.034f, 0.911f, 0.255f }, { 0.2647f, 0.0000f, 0.0000f, 0.9643f }, { 0.007f, 0.121f, 0.122f }, 0.000f, "" },
+    { "intr_office_wall_aa#12", { 0.033f, 0.886f, 0.220f }, { 0.1142f, 0.0000f, 0.0000f, 0.9935f }, { 0.007f, 0.028f, 0.196f }, 0.057f, "" },
+    { "intr_office_wall_aa#12", { 0.034f, 0.859f, 0.247f }, { 0.2894f, 0.0046f, -0.0152f, 0.9571f }, { 0.007f, 0.028f, 0.191f }, 0.055f, "" },
+    { "intr_office_wall_aa#14", { 0.035f, 1.109f, -0.074f }, { -0.0423f, 0.0035f, 0.0019f, 0.9991f }, { 0.007f, 0.084f, 0.136f }, 0.000f, "" },
+    { "intr_office_wall_aa#14", { 0.035f, 1.062f, 0.087f }, { -0.2710f, -0.0111f, -0.0180f, 0.9623f }, { 0.009f, 0.063f, 0.152f }, 0.000f, "" },
+    { "intr_office_wall_aa#14", { 0.034f, 1.079f, 0.009f }, { 0.0003f, 0.0004f, 0.0095f, 1.0000f }, { 0.007f, 0.105f, 0.139f }, 0.000f, "" },
+    { "intr_office_wall_aa#16", { -0.033f, 0.325f, 0.061f }, { 0.0766f, -0.0002f, 0.0014f, 0.9971f }, { 0.007f, 0.059f, 0.266f }, 0.000f, "" },
+    { "intr_office_wall_aa#16", { -0.033f, 0.426f, -0.010f }, { -0.0147f, -0.0001f, 0.0000f, 0.9999f }, { 0.007f, 0.081f, 0.123f }, 0.000f, "" },
+    { "intr_office_wall_aa#16", { -0.034f, 0.247f, 0.092f }, { 0.0000f, 0.0000f, 0.0050f, 1.0000f }, { 0.007f, 0.052f, 0.304f }, 0.000f, "" },
+    { "intr_office_wall_aa#16", { -0.033f, 0.397f, -0.004f }, { -0.0185f, -0.0003f, -0.0117f, 0.9998f }, { 0.007f, 0.070f, 0.162f }, 0.000f, "" },
+    { "intr_office_wall_aa#17", { 0.033f, 0.567f, 0.320f }, { 0.0601f, 0.0055f, 0.0003f, 0.9982f }, { 0.007f, 0.084f, 0.090f }, 0.000f, "" },
+    { "intr_office_wall_aa#17", { 0.034f, 0.518f, 0.261f }, { 0.2576f, 0.0034f, -0.0207f, 0.9660f }, { 0.007f, 0.018f, 0.176f }, 0.035f, "" },
+    { "intr_office_wall_aa#17", { 0.034f, 0.662f, 0.277f }, { 0.1253f, 0.0000f, 0.0000f, 0.9921f }, { 0.007f, 0.105f, 0.120f }, 0.000f, "" },
+    { "intr_office_wall_aa#18", { -0.034f, 0.991f, -0.293f }, { 0.1240f, 0.0000f, 0.0000f, 0.9923f }, { 0.007f, 0.098f, 0.104f }, 0.000f, "" },
+    { "intr_office_wall_aa#18", { -0.035f, 1.123f, -0.261f }, { 0.0071f, 0.0034f, -0.0157f, 0.9998f }, { 0.007f, 0.064f, 0.142f }, 0.000f, "" },
+    { "intr_office_wall_aa#18", { -0.033f, 0.985f, -0.292f }, { -0.1383f, 0.0000f, 0.0000f, 0.9904f }, { 0.007f, 0.091f, 0.097f }, 0.000f, "" },
+    { "intr_office_wall_aa#20", { -0.032f, 0.728f, 0.254f }, { -0.0248f, 0.0108f, -0.0043f, 0.9996f }, { 0.007f, 0.091f, 0.112f }, 0.000f, "" },
+    { "intr_office_wall_aa#20", { -0.035f, 0.833f, 0.240f }, { 0.2581f, -0.0096f, -0.0043f, 0.9661f }, { 0.007f, 0.161f, 0.061f }, 0.000f, "" },
+    { "intr_office_wall_aa#20", { -0.034f, 0.824f, 0.366f }, { -0.0301f, -0.0244f, 0.0007f, 0.9992f }, { 0.007f, 0.212f, 0.042f }, 0.000f, "" },
+    { "intr_office_wall_aa#21", { -0.034f, 0.486f, 0.288f }, { 0.0349f, -0.0003f, -0.0003f, 0.9994f }, { 0.007f, 0.136f, 0.120f }, 0.000f, "" },
+    { "intr_office_wall_aa#21", { -0.034f, 0.465f, 0.261f }, { -0.3275f, 0.0202f, -0.0070f, 0.9446f }, { 0.007f, 0.222f, 0.028f }, 0.055f, "" },
+    { "intr_office_wall_aa#21", { -0.035f, 0.550f, 0.226f }, { -0.2399f, -0.0049f, -0.0039f, 0.9708f }, { 0.007f, 0.077f, 0.132f }, 0.000f, "" },
+    { "intr_office_wall_aa#22", { -0.033f, 0.966f, 0.057f }, { 0.0227f, 0.0064f, 0.0001f, 0.9997f }, { 0.007f, 0.220f, 0.078f }, 0.000f, "" },
+    { "intr_office_wall_aa#22", { -0.033f, 1.022f, -0.004f }, { 0.1190f, -0.0004f, 0.0033f, 0.9929f }, { 0.007f, 0.152f, 0.134f }, 0.000f, "" },
+    { "intr_office_wall_aa#22", { -0.034f, 0.955f, 0.010f }, { 0.2491f, 0.0000f, 0.0000f, 0.9685f }, { 0.007f, 0.100f, 0.185f }, 0.000f, "" },
+    { "barrel_c_medi", { -0.284f, 0.051f, 0.375f }, { -0.0657f, -0.0643f, 0.0021f, 0.9958f }, { 0.272f, 0.096f, 0.015f }, 0.000f, "" },
+    { "barrel_c_medi", { -0.294f, -0.178f, 0.330f }, { 0.2475f, -0.0793f, -0.0005f, 0.9656f }, { 0.276f, 0.113f, 0.012f }, 0.000f, "" },
+    { "barrel_c_medi", { -0.215f, -0.313f, 0.215f }, { -0.3123f, -0.0229f, -0.0451f, 0.9486f }, { 0.179f, 0.007f, 0.112f }, 0.000f, "" },
+    { "barrel_c_medi", { -0.288f, -0.366f, -0.021f }, { 0.0352f, -0.0023f, -0.0698f, 0.9969f }, { 0.276f, 0.008f, 0.116f }, 0.000f, "" },
+    { "barrel_c_medi", { -0.287f, -0.297f, -0.210f }, { 0.3259f, 0.0084f, -0.0568f, 0.9437f }, { 0.265f, 0.009f, 0.108f }, 0.000f, "" },
+    { "barrel_c_medi", { -0.292f, -0.137f, -0.330f }, { -0.1963f, 0.0538f, -0.0186f, 0.9789f }, { 0.262f, 0.098f, 0.017f }, 0.000f, "" },
+    { "barrel_c_medi", { -0.275f, 0.066f, -0.366f }, { 0.0373f, 0.0831f, -0.0164f, 0.9957f }, { 0.281f, 0.092f, 0.013f }, 0.000f, "" },
+    { "barrel_c_medi", { 0.291f, 0.057f, 0.369f }, { -0.0897f, 0.0775f, -0.0106f, 0.9929f }, { 0.267f, 0.091f, 0.017f }, 0.000f, "" },
+    { "barrel_c_medi", { 0.278f, -0.144f, 0.355f }, { 0.2045f, 0.0638f, 0.0252f, 0.9765f }, { 0.271f, 0.107f, 0.007f }, 0.000f, "" },
+    { "barrel_c_medi", { 0.283f, -0.305f, 0.200f }, { -0.2727f, 0.0234f, 0.0595f, 0.9600f }, { 0.278f, 0.009f, 0.112f }, 0.000f, "" },
+    { "barrel_c_medi", { 0.288f, -0.364f, -0.035f }, { 0.0536f, -0.0321f, 0.0623f, 0.9961f }, { 0.277f, 0.009f, 0.128f }, 0.000f, "" },
+    { "barrel_c_medi", { 0.289f, -0.275f, -0.226f }, { -0.2537f, -0.0804f, 0.0137f, 0.9638f }, { 0.276f, 0.068f, 0.025f }, 0.000f, "" },
+    { "barrel_c_medi", { 0.294f, -0.137f, -0.335f }, { -0.2243f, -0.0455f, 0.0211f, 0.9732f }, { 0.270f, 0.065f, 0.016f }, 0.000f, "" },
+    { "barrel_c_medi", { 0.298f, 0.025f, -0.370f }, { 0.0371f, -0.0772f, -0.0258f, 0.9960f }, { 0.265f, 0.091f, 0.015f }, 0.000f, "" },
+    { "barrel_c_medi", { -0.250f, 0.274f, -0.300f }, { 0.3603f, 0.0689f, 0.0305f, 0.9298f }, { 0.028f, 0.107f, 0.007f }, 0.056f, "" },
+    { "barrel_c_medi", { -0.245f, 0.394f, -0.112f }, { -0.1355f, -0.0056f, 0.0444f, 0.9898f }, { 0.021f, 0.007f, 0.091f }, 0.042f, "" },
+    { "barrel_c_medi", { -0.250f, 0.394f, 0.111f }, { 0.1301f, -0.0109f, 0.0825f, 0.9880f }, { 0.028f, 0.007f, 0.102f }, 0.055f, "" },
+    { "barrel_c_medi", { -0.247f, 0.272f, 0.307f }, { -0.3554f, -0.0513f, 0.0123f, 0.9332f }, { 0.024f, 0.104f, 0.007f }, 0.048f, "" },
+    { "barrel_c_medi", { 0.273f, 0.260f, -0.311f }, { 0.3388f, -0.0718f, -0.0555f, 0.9365f }, { 0.028f, 0.118f, 0.007f }, 0.056f, "" },
+    { "barrel_c_medi", { 0.277f, 0.392f, -0.114f }, { -0.1403f, -0.0046f, -0.0837f, 0.9865f }, { 0.033f, 0.007f, 0.093f }, 0.065f, "" },
+    { "barrel_c_medi", { 0.284f, 0.394f, 0.101f }, { 0.1148f, -0.0104f, -0.1046f, 0.9878f }, { 0.028f, 0.007f, 0.103f }, 0.056f, "" },
+    { "barrel_c_medi", { 0.271f, 0.276f, 0.303f }, { -0.3572f, 0.0677f, -0.0496f, 0.9303f }, { 0.021f, 0.104f, 0.007f }, 0.042f, "" },
+    { "barrel_c_medi", { 0.511f, 0.222f, -0.259f }, { 0.3386f, -0.1415f, -0.0070f, 0.9302f }, { 0.024f, 0.109f, 0.007f }, 0.048f, "" },
+    { "barrel_c_medi", { 0.502f, 0.337f, -0.093f }, { -0.1381f, -0.0394f, -0.1241f, 0.9818f }, { 0.029f, 0.007f, 0.069f }, 0.059f, "" },
+    { "barrel_c_medi", { 0.489f, 0.340f, 0.093f }, { 0.1138f, -0.0141f, -0.1016f, 0.9882f }, { 0.030f, 0.007f, 0.088f }, 0.061f, "" },
+    { "barrel_c_medi", { 0.482f, 0.243f, 0.267f }, { -0.3696f, 0.0937f, -0.0285f, 0.9240f }, { 0.027f, 0.087f, 0.007f }, 0.054f, "" },
+    { "barrel_cc", { -0.284f, 0.051f, 0.375f }, { -0.0657f, -0.0643f, 0.0021f, 0.9958f }, { 0.272f, 0.096f, 0.015f }, 0.000f, "" },
+    { "barrel_cc", { -0.294f, -0.178f, 0.330f }, { 0.2475f, -0.0793f, -0.0005f, 0.9656f }, { 0.276f, 0.113f, 0.012f }, 0.000f, "" },
+    { "barrel_cc", { -0.215f, -0.313f, 0.215f }, { -0.3123f, -0.0229f, -0.0451f, 0.9486f }, { 0.179f, 0.007f, 0.112f }, 0.000f, "" },
+    { "barrel_cc", { -0.288f, -0.366f, -0.021f }, { 0.0352f, -0.0023f, -0.0698f, 0.9969f }, { 0.276f, 0.008f, 0.116f }, 0.000f, "" },
+    { "barrel_cc", { -0.287f, -0.297f, -0.210f }, { 0.3259f, 0.0084f, -0.0568f, 0.9437f }, { 0.265f, 0.009f, 0.108f }, 0.000f, "" },
+    { "barrel_cc", { -0.292f, -0.137f, -0.330f }, { -0.1963f, 0.0538f, -0.0186f, 0.9789f }, { 0.262f, 0.098f, 0.017f }, 0.000f, "" },
+    { "barrel_cc", { -0.275f, 0.066f, -0.366f }, { 0.0373f, 0.0831f, -0.0164f, 0.9957f }, { 0.281f, 0.092f, 0.013f }, 0.000f, "" },
+    { "barrel_cc", { 0.291f, 0.057f, 0.369f }, { -0.0897f, 0.0775f, -0.0106f, 0.9929f }, { 0.267f, 0.091f, 0.017f }, 0.000f, "" },
+    { "barrel_cc", { 0.278f, -0.144f, 0.355f }, { 0.2045f, 0.0638f, 0.0252f, 0.9765f }, { 0.271f, 0.107f, 0.007f }, 0.000f, "" },
+    { "barrel_cc", { 0.283f, -0.305f, 0.200f }, { -0.2727f, 0.0234f, 0.0595f, 0.9600f }, { 0.278f, 0.009f, 0.112f }, 0.000f, "" },
+    { "barrel_cc", { 0.288f, -0.364f, -0.035f }, { 0.0536f, -0.0321f, 0.0623f, 0.9961f }, { 0.277f, 0.009f, 0.128f }, 0.000f, "" },
+    { "barrel_cc", { 0.289f, -0.275f, -0.226f }, { -0.2537f, -0.0804f, 0.0137f, 0.9638f }, { 0.276f, 0.068f, 0.025f }, 0.000f, "" },
+    { "barrel_cc", { 0.294f, -0.137f, -0.335f }, { -0.2243f, -0.0455f, 0.0211f, 0.9732f }, { 0.270f, 0.065f, 0.016f }, 0.000f, "" },
+    { "barrel_cc", { 0.298f, 0.025f, -0.370f }, { 0.0371f, -0.0772f, -0.0258f, 0.9960f }, { 0.265f, 0.091f, 0.015f }, 0.000f, "" },
+    { "barrel_cc", { -0.250f, 0.274f, -0.300f }, { 0.3603f, 0.0689f, 0.0305f, 0.9298f }, { 0.028f, 0.107f, 0.007f }, 0.056f, "" },
+    { "barrel_cc", { -0.245f, 0.394f, -0.112f }, { -0.1355f, -0.0056f, 0.0444f, 0.9898f }, { 0.021f, 0.007f, 0.091f }, 0.042f, "" },
+    { "barrel_cc", { -0.250f, 0.394f, 0.111f }, { 0.1301f, -0.0109f, 0.0825f, 0.9880f }, { 0.028f, 0.007f, 0.102f }, 0.055f, "" },
+    { "barrel_cc", { -0.247f, 0.272f, 0.307f }, { -0.3554f, -0.0513f, 0.0123f, 0.9332f }, { 0.024f, 0.104f, 0.007f }, 0.048f, "" },
+    { "barrel_cc", { 0.273f, 0.260f, -0.311f }, { 0.3388f, -0.0718f, -0.0555f, 0.9365f }, { 0.028f, 0.118f, 0.007f }, 0.056f, "" },
+    { "barrel_cc", { 0.277f, 0.392f, -0.114f }, { -0.1403f, -0.0046f, -0.0837f, 0.9865f }, { 0.033f, 0.007f, 0.093f }, 0.065f, "" },
+    { "barrel_cc", { 0.284f, 0.394f, 0.101f }, { 0.1148f, -0.0104f, -0.1046f, 0.9878f }, { 0.028f, 0.007f, 0.103f }, 0.056f, "" },
+    { "barrel_cc", { 0.271f, 0.276f, 0.303f }, { -0.3572f, 0.0677f, -0.0496f, 0.9303f }, { 0.021f, 0.104f, 0.007f }, 0.042f, "" },
+    { "barrel_cc", { 0.511f, 0.222f, -0.259f }, { 0.3386f, -0.1415f, -0.0070f, 0.9302f }, { 0.024f, 0.109f, 0.007f }, 0.048f, "" },
+    { "barrel_cc", { 0.502f, 0.337f, -0.093f }, { -0.1381f, -0.0394f, -0.1241f, 0.9818f }, { 0.029f, 0.007f, 0.069f }, 0.059f, "" },
+    { "barrel_cc", { 0.489f, 0.340f, 0.093f }, { 0.1138f, -0.0141f, -0.1016f, 0.9882f }, { 0.030f, 0.007f, 0.088f }, 0.061f, "" },
+    { "barrel_cc", { 0.482f, 0.243f, 0.267f }, { -0.3696f, 0.0937f, -0.0285f, 0.9240f }, { 0.027f, 0.087f, 0.007f }, 0.054f, "" },
 };
 
 // HOLES a head can go through (K4). c = the middle of the hole, axis = the way it faces: BOTH ways, it goes through. radius = the widest round thing
@@ -3042,7 +3329,7 @@ const ShapeOpening kShapeOpenings[] = {
     { "pottery_c", 0.184f, 0.251f, false, true, { 0.001f, 0.384f, 0.001f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.098f, 0.098f }, { 0.142f, 0.142f } },
     { "pottery_a", 0.216f, 0.471f, false, true, { 0.000f, 0.554f, 0.000f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.119f, 0.119f }, { 0.127f, 0.127f } },
     { "museum_wase_a", 0.227f, 0.215f, false, true, { -0.001f, 0.232f, -0.001f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.127f, 0.128f }, { 0.148f, 0.149f } },
-    { "park_trash_bin_b", 0.274f, 1.069f, false, true, { 0.000f, 1.072f, 0.000f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.157f, 0.157f }, { 0.298f, 0.298f } },
+    { "park_trash_bin_b", 0.275f, 1.069f, false, true, { 0.000f, 1.072f, 0.000f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.157f, 0.157f }, { 0.298f, 0.298f } },
     { "box_plastic", 0.300f, 0.161f, false, false, { 0.000f, 0.167f, 0.000f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.237f, 0.152f }, { 0.237f, 0.153f } },
     { "tools_box_b", 0.301f, 0.203f, false, false, { 0.001f, 0.218f, 0.161f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.314f, 0.151f }, { 0.317f, 0.152f } },
     { "tools_box_d", 0.301f, 0.203f, false, false, { 0.001f, 0.218f, 0.161f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.314f, 0.151f }, { 0.317f, 0.152f } },
@@ -3066,7 +3353,7 @@ const ShapeOpening kShapeOpenings[] = {
     { "basket_c_medi", 0.525f, 0.295f, false, true, { -0.002f, 0.339f, -0.001f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.313f, 0.263f }, { 0.268f, 0.227f } },
     { "basket_cc", 0.525f, 0.295f, false, true, { -0.002f, 0.339f, -0.001f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.313f, 0.263f }, { 0.268f, 0.227f } },
     { "basket_b#01", 0.555f, 0.838f, false, true, { -0.012f, 0.876f, -0.005f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.285f, 0.292f }, { 0.385f, 0.379f } },
-    { "basket_c#01", 0.583f, 0.445f, false, false, { -0.001f, 0.507f, -0.005f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.546f, 0.301f }, { 0.546f, 0.307f } },
+    { "basket_c#01", 0.594f, 0.445f, false, false, { -0.001f, 0.507f, -0.005f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.546f, 0.301f }, { 0.546f, 0.307f } },
     { "crate_b", 0.599f, 0.126f, false, false, { 0.000f, 0.149f, 0.000f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.490f, 0.300f }, { 0.490f, 0.300f } },
     { "basket_a", 0.697f, 0.555f, false, true, { -0.024f, 0.591f, -0.005f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.361f, 0.375f }, { 0.276f, 0.279f } },
     { "crate_medi_b_opened", 0.733f, 0.624f, false, false, { -0.001f, 0.666f, -0.001f }, { 0.0000f, 1.0000f, 0.0000f }, { 0.663f, 0.367f }, { 0.674f, 0.367f } },

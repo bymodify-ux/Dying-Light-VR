@@ -14,8 +14,8 @@ Ask it: `python tools/worldlist/worldlist.py find barrel`, `why barrel_a`, `stat
 | status | rows | placed rows | placed copies | meaning |
 |---|---:|---:|---:|---|
 | PROP | 1053 | 487 | 62066 | the game itself makes it a physics object |
-| OURS | 189 | 189 | 55736 | our clutter list makes it one |
-| SWAPPABLE | 1845 | 1845 | 274952 | static today; the swap should work |
+| OURS | 190 | 190 | 59857 | our clutter list makes it one |
+| SWAPPABLE | 1844 | 1844 | 270831 | static today; the swap should work |
 | NEEDS-WORK | 3527 | 1636 | 207590 | could be a prop, but something is missing (the row says what) |
 | ITEM | 814 | 171 | 3025 | an inventory item; loose only when dropped |
 | PROTECTED | 2116 | 1597 | 76554 | must not be loosened: game logic, people, climbing, traps, containers |
@@ -66,9 +66,9 @@ The `_hl` highlight copy of a skin (4571 of them) is no row of its own. The unus
 |---|---:|
 | size known | 4156 of 4157 |
 | weight known | 2805 of 4157 |
-| weight measured (no ~) | 131 of 4157 |
+| weight measured (no ~) | 135 of 4157 |
 | surface known from a map | 3917 of 4157 |
-| SWAPPABLE rows with a weight | 1807 of 1845 |
+| SWAPPABLE rows with a weight | 1806 of 1844 |
 
 ## Top gaps: the most placed SWAPPABLE rows without a weight
 
@@ -100,7 +100,7 @@ The `_hl` highlight copy of a skin (4571 of them) is no row of its own. The unus
 | dlc_washboard_a | default | 2 | washboard | 0.58 x 0.84 x 0.04 | 12 Wood |
 | flashlight_torso_a | default | 2 | flashlight torso | 0.14 x 0.12 x 0.20 | 18 Stone |
 
-## Family weights that do not fit the mesh (10 meshes)
+## Family weights that do not fit the mesh (9 meshes)
 
 From `tools/propphys`, listed as corrections and not changed here: the weight the mesh really gets (the family's, scaled by the mesh's box) divided by that box. Over 2500 kg/m3 is heavier than solid stone; under 3 is lighter than foam. Solid or hollow things (a manhole cover, a lamp) can be right all the same.
 
@@ -112,14 +112,13 @@ From `tools/propphys`, listed as corrections and not changed here: the weight th
 | item_explosive_a_th | 1 | item_explosive | ~3 | 0.07 x 0.16 x 0.07 | 3826.5 |
 | cardboard_g | 230 | cardboard_flat | ~0.7 | 1.44 x 0.15 x 1.18 | 2.7 |
 | rope_barrel_a | 75 | rope_coil | ~3 | 1.15 x 1.35 x 0.88 | 2.2 |
-| office_hanging_lamp | 35 | lamp_desk | ~3 | 1.14 x 1.09 x 1.15 | 2.1 |
 | radio_intr_wall_03_c_n_a | 18 | radio | ~2 | 3.33 x 3.30 x 0.23 | 0.8 |
 | sunblind_c | 15 | awning_large | ~25 | 4.99 x 0.93 x 2.45 | 2.2 |
 | di_beach_ball_a | 1 | ball_beach | ~0.1 | 0.62 x 0.62 x 0.60 | 0.4 |
 
 ## Our own clutter list: the copies that would misbehave
 
-170 of the 189 rows have at least one such copy. `tools/worldlist/ours_risk.tsv` gives every one with its map and position: 230 spiked, 11688 pressed into something fixed and solid, 1999 with a fixed thing on it (a copy is listed once, by its worst risk).
+171 of the 190 rows have at least one such copy. `tools/worldlist/ours_risk.tsv` gives every one with its map and position: 231 spiked, 11864 pressed into something fixed and solid, 2008 with a fixed thing on it (a copy is listed once, by its worst risk).
 A box is not a shape, so `pressed` is an upper bound; `spiked` is exact about where the spike stands.
 
 ### Spiked
@@ -133,36 +132,37 @@ A box is not a shape, so `pressed` is an upper bound; `spiked` is exact about wh
 | barrel_a | color4 | 95 | 1 | pursuit_rebar_a 1 | ride 1 |
 | barrel_b | default | 759 | 1 | slums_spike_trap_a 1 | slums 1 |
 | box_plastic | default | 1664 | 1 | trap_spikes_a 1 | prison 1 |
+| brick_a | default | 4094 | 1 | trap_spikes_a 1 | wasteland 1 |
 
 ### Pressed into something fixed, or carrying something fixed: the 25 worst
 
 | mesh | skin | static copies | pressed | fixed thing on it | mostly |
 |---|---|---:|---:|---:|---|
-| tire_a | default | 4577 | 1052 | 48 | warehouse_shelf_a 17 |
+| tire_a | default | 4577 | 1044 | 48 | warehouse_shelf_a 17 |
 | ot_office_table_cover_b | default | 1045 | 1001 | 7 | pot_palm_a 5 |
 | ot_office_table_c | default | 852 | 405 | 427 | lab_stuff_h 168 |
-| barrel_a | default | 1817 | 478 | 207 | bowl_a 104 |
+| barrel_a | default | 1817 | 438 | 185 | bowl_a 104 |
 | school_table_a | default | 1242 | 234 | 360 | plate_tray_a 36 |
 | garbage_can_top_a | default | 502 | 497 | 1 | foliage_trash_bottle_a 1 |
-| box_plastic | default | 1664 | 400 | 96 | halogen_lamp_b 21 |
-| wooden_box_a | default | 2490 | 270 | 152 | ve_sedan_b_boot 57 |
-| bucket_a | default | 1495 | 406 | 7 | interior_pipe_b 3 |
-| bucket_b | default | 1807 | 338 | 14 | washbasin 3 |
+| box_plastic | default | 1664 | 395 | 95 | halogen_lamp_b 21 |
+| wooden_box_a | default | 2490 | 270 | 151 | ve_sedan_b_boot 57 |
+| bucket_a | default | 1495 | 406 | 6 | interior_pipe_b 3 |
+| bucket_b | default | 1807 | 337 | 14 | washbasin 3 |
 | carton_box_f | default | 2465 | 291 | 55 | newspaper_b 8 |
-| barrel_b | default | 759 | 292 | 18 | bowl_a 11 |
+| barrel_b | default | 759 | 291 | 18 | bowl_a 11 |
 | table_octagon | default | 212 | 171 | 137 | notebook_a 30 |
 | garbage_can_top_a | full_of_garbage | 305 | 305 | 0 |  |
 | barrel_a_medi | default | 1630 | 117 | 169 | barrel_stand_a 147 |
-| carton_box_g | default | 2783 | 206 | 56 | cloth_stack_a 24 |
+| carton_box_g | default | 2783 | 205 | 56 | cloth_stack_a 24 |
 | wooden_box_b | default | 1205 | 192 | 68 | hand_bag_e 8 |
 | box_plastic | white | 464 | 242 | 13 | loot_ok_ammo_short 7 |
+| brick_a | default | 4094 | 233 | 10 | interior_pipe_f 4 |
 | school_chair_a | default | 1466 | 232 | 11 | fast_food_pack_a 2 |
 | chair_rattan_a | default | 997 | 225 | 0 |  |
 | carton_box_d | default | 1612 | 203 | 13 | food_cans_b 2 |
 | slums_chair_a | default | 857 | 205 | 6 | carton_flat_b 2 |
 | cardboard_g | default | 226 | 186 | 5 | pcv_pipe_a 2 |
 | cardboard_a | default | 406 | 164 | 24 | water_bottle_a 8 |
-| crate_full_b | default | 484 | 109 | 74 | wn_log_a 18 |
 
 ### Rows the game declares as containers
 
@@ -216,7 +216,7 @@ Either the family is wrong for this mesh, or the game gave it an odd surface. Pa
 | cloth_stack_c | default | 501 |  | cloth | 4 Snow |
 | lab_bottle_b | default | 490 | bottle_glass | glass | 7 Grass |
 | bowl_b | default | 488 |  | polymer | 17 Metal |
-| dlc_wl_hay_bale | default | 483 | hay_bale_small | straw | 7 Grass |
+| dlc_wl_hay_bale | default | 483 | hay_bale_round | straw | 7 Grass |
 | computer_a | default | 477 | computer_tower | steel_sheet | 13 Plastic |
 | kid_crayon | default | 451 |  | polymer | 12 Wood |
 | intr_office_wall_ab | default | 443 | office_partition | wood_plywood | 17 Metal |

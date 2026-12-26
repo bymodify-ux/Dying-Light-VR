@@ -1147,6 +1147,28 @@ static void weapon_holster_interactions()
         CHECK(wh::NearestZone(dsq, r, wh::kSlots) == wh::kBeltLeft);
         CHECK(wh::NearestZone(dsq, r) == -1);                                // the old 4-slot call never sees the belts
     }
+    {   // WEAPONS HO1: a press that can do something reaches further (distances of test 16)
+        const float r[8] = { 0.15f, 0.20f, 0.15f, 0.15f, 0.12f, 0.12f, 0.13f, 0.13f };
+        bool full[8] = { false, true, false, true, false, false, false, true };
+        auto pick = [&](int slot, float m, int slot2, float m2, bool holds) {
+            float d[8];
+            for (float& x : d) { x = 1e9f; }
+            d[slot] = m * m;
+            if (slot2 >= 0) { d[slot2] = m2 * m2; }
+            return wh::PickForPress(d, r, full, holds, wh::kSlots);
+        };
+        CHECK(pick(1, 0.19f, -1, 0, false).slot == 1 && !pick(1, 0.19f, -1, 0, false).reach);   // inside: as before
+        CHECK(pick(1, 0.242f, -1, 0, false).slot == 1 && pick(1, 0.242f, -1, 0, false).reach);  // 16:22:52
+        CHECK(pick(3, 0.196f, -1, 0, false).slot == 3);                                          // 16:46:27
+        CHECK(pick(1, 0.311f, -1, 0, false).slot == -1);                                         // 16:23:42, a climb
+        CHECK(pick(1, 0.242f, -1, 0, true).slot == -1);                                          // a full hand at a full slot: no further
+        CHECK(pick(0, 0.190f, -1, 0, true).slot == 0);                                           // 16:44:41: a weapon in the hand, a free slot
+        CHECK(pick(0, 0.190f, -1, 0, false).slot == -1);                                         // an empty hand at a free slot: no further
+        CHECK(pick(0, 0.14f, 1, 0.24f, false).slot == 1);                                        // the free slot leaves it to the full one in reach
+        CHECK(pick(0, 0.14f, -1, 0, false).slot == 0 && !pick(0, 0.14f, -1, 0, false).reach);    // none in reach: as before
+        CHECK(pick(1, 0.15f, 0, 0.20f, true).slot == 0);                                         // a weapon in the hand: the free one
+        CHECK(pick(7, 0.147f, -1, 0, false).slot == 7 && pick(7, 0.18f, -1, 0, false).slot == -1);   // 16:45:03: the belt's smaller step
+    }
     CHECK(wh::StepHold(false, true, false, true) == wh::HoldStep::None);
     CHECK(wh::StepHold(true, true, true, true) == wh::HoldStep::None);
     CHECK(wh::StepHold(true, true, false, true) == wh::HoldStep::Drop);

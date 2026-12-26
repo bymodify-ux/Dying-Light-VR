@@ -3,6 +3,7 @@
 // masses. A living zombie has no ragdoll (walk physics only) - it is logged when it falls. Game thread (physworld's tick), every 2 s,
 // AIs within 8 m of the right palm. Log only: nothing here changes the game.
 #include "physskel.h"
+#include "physworld.h"   // PO4b: PhysAisNearShared
 
 #include <windows.h>
 #include <cmath>
@@ -19,7 +20,7 @@ namespace dlvr {
 
 namespace {
 constexpr int kSeen = 128;
-struct Seen { void* ai; int id; int bodies; };   // logged again when its body count changes (a partial arm, then death)
+struct Seen { void* ai; int id; int bodies; ULONGLONG at; };   // logged again when its body count changes (a partial arm, then death)
 Seen g_seen[kSeen];
 int g_nSeen = 0;
 ULONGLONG g_at = 0;
@@ -41,11 +42,13 @@ void SkeletonCensusTick(uintptr_t player, const float centre[3])
     if (now - g_at < 2000) { return; }
     g_at = now;
     void* ais[16];
-    const int na = BodyGrabAisNear(centre, 8.0f, ais, 16);
+    const int na = PhysAisNearShared(centre, 8.0f, ais, 16);   // PO4b: one level query for the census and the bodymap
     for (int i = 0; i < na; ++i) {
         int id = -1;
         if (!ais[i] || !BodyGrabObjectId(ais[i], &id)) { continue; }
         Seen* seen = Find(ais[i], id);
+        if (seen && now - seen->at < 15000) { continue; }   // R2 (round 19): log only - one that is known is looked at again (a lost limb) every 15 s, not every 2
+        if (seen) { seen->at = now; }
         BodyGrabHitbox hb[32];
         const int nh = BodyGrabRagdollHitboxes(ais[i], hb, 32);
         if (nh <= 0) { continue; }   // no ragdoll yet (alive and standing): try again next time
@@ -68,7 +71,7 @@ void SkeletonCensusTick(uintptr_t player, const float centre[3])
         }
         if (nb == 0 || (seen && seen->bodies == nb)) { continue; }
         if (seen) { seen->bodies = nb; }
-        else if (g_nSeen < kSeen) { g_seen[g_nSeen++] = Seen{ ais[i], id, nb }; }
+        else if (g_nSeen < kSeen) { g_seen[g_nSeen++] = Seen{ ais[i], id, nb, now }; }
         // b1.1: in BODY order (the hitboxes come in geom order) - a dismembered ragdoll keeps its other bodies in order
         for (int x = 1; x < nb; ++x) {
             for (int y = x; y > 0 && bodies[y - 1] > bodies[y]; --y) {

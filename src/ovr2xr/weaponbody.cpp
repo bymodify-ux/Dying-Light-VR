@@ -42,6 +42,7 @@
 #include "stabstick.h"     // StabStickLodged
 #include "tip_logic.h"
 #include "twohand_logic.h" // twohand::NormMesh
+#include "costw.h"
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -69,6 +70,7 @@ struct Seen { int id, bone, k; float a[3], b[3], ea[3], eb[3], r; ULONGLONG at; 
 constexpr int kMaxSeen = 320;
 Seen g_seen[2][kMaxSeen];
 int g_nSeen[2] = {}, g_side = 0;
+wbody::ShapeIndex<kMaxSeen> g_seenIx[2];   // PERF-W: the last update's shape of the same name without looking through all of them
 wbody::Shape g_all[kMaxSeen + 64];
 int g_nAll = 0;
 struct Who { int id; void* ai; bool live, heavy; };
@@ -86,6 +88,7 @@ void Add(int id, int bone, int k, const float a[3], const float b[3], float r, U
 {
     const int now = g_side, was = 1 - g_side;
     if (g_nSeen[now] >= kMaxSeen || !wbody::Fin(a, 3) || !wbody::Fin(b, 3) || !(r > 0.0f) || r > 0.6f) { return; }
+    g_seenIx[now].Put(g_nSeen[now], id, bone, k);
     Seen& s = g_seen[now][g_nSeen[now]++];
     s.id = id; s.bone = bone; s.k = k; s.r = r; s.at = at;
     for (int i = 0; i < 3; ++i) { s.a[i] = s.ea[i] = a[i]; s.b[i] = s.eb[i] = b[i]; }
@@ -93,7 +96,7 @@ void Add(int id, int bone, int k, const float a[3], const float b[3], float r, U
     x = wbody::Shape{};
     x.id = id; x.bone = bone; x.r = r; x.fresh = true;
     const Seen* p = nullptr;
-    for (int i = 0; i < g_nSeen[was] && !p; ++i) { const Seen& q = g_seen[was][i]; if (q.id == id && q.bone == bone && q.k == k) { p = &q; } }
+    for (int i = g_seenIx[was].First(id, bone, k); i >= 0 && !p; i = g_seenIx[was].next[i]) { const Seen& q = g_seen[was][i]; if (q.id == id && q.bone == bone && q.k == k) { p = &q; } }
     if (p) {
         float da[3], db[3];
         Sub(a, p->a, da); Sub(b, p->b, db);
@@ -109,12 +112,14 @@ void QuatRot(const float q[4], const float v[3], float o[3]) { wbody::Rot(q, v, 
 
 void Gather(const float at[3], ULONGLONG now)
 {
+    COSTW("BodyGather");
     const LONGLONG q = Qpc();
     if (g_gatherQpc && (q - g_gatherQpc) * 1000 < 2 * g_qpf) { return; }   // the other hand's call of the same update
-    if ((q - g_gatherQpc) * 1000 > 200 * g_qpf) { g_nSeen[0] = g_nSeen[1] = 0; }
+    if ((q - g_gatherQpc) * 1000 > 200 * g_qpf) { g_nSeen[0] = g_nSeen[1] = 0; g_seenIx[0].Clear(); g_seenIx[1].Clear(); }
     g_gatherQpc = q;
     g_side = 1 - g_side;
     g_nSeen[g_side] = 0;
+    g_seenIx[g_side].Clear();
     g_nAll = g_nWho = 0;
     static EnemyBody s_e[8];
     static int s_slot[64];
@@ -240,6 +245,7 @@ struct HandW {
     wbody::State st;
     wbody::Pose  real;
     bool  haveReal;
+    wbody::Stroke stroke;      // HIT3
     float pub[3];
     bool  held;                // our correction was the one published
     WeaponTool tool;
@@ -253,6 +259,10 @@ struct HandW {
     ULONGLONG entryAt;
     // the contact being logged
     bool  open;
+    wcut::Once once;           // HIT1: judged yet?
+    wcut::Again again;         // HIT2, log only
+    float tp[3], tn[3];        // the point that touched last (Holder frame), the surface's normal there
+    char  unknown[230];        // why its speed was not known when it was met ("" = it was)
     ULONGLONG at, lastAt, buzzAt, leanAt;
     int   id, bone, bones;
     float depth, along, across, inM;
@@ -284,6 +294,7 @@ void CloseContact(int side, const char* end)
     w.open = false;
     if (g_lines >= 500) { return; }
     ++g_lines;
+    if (!w.once.judged) { LOG("[WBODY] %s hand: %s on %s: speed NOT KNOWN at the touch (%s), never known while it touched: not judged", side ? "LEFT" : "RIGHT", w.mesh, w.first, w.unknown); }
     char judged[200];
     const wcut::Out& j = w.cut;
     if (j.kind == wcut::Kind::Cut) {
@@ -518,23 +529,27 @@ bool Build(HandW& w, int side, uintptr_t model, const float H[12], ULONGLONG now
 {
     const ULONGLONG lastAt = w.lastAt;
     const ULONGLONG since = w.model == model && w.builtAt ? w.builtAt : now;   // the first try on this model
-    CloseContact(side, " (the weapon changed)");
+    const bool same = w.lastModel == model;
+    if (!same) { CloseContact(side, " (the weapon changed)"); }
     static HandW s_was;        // game thread
     s_was = w;
-    w = HandW{};
-    w.lastAt = lastAt;
-    w.haveL = s_was.haveL;
-    for (int k = 0; k < 3; ++k) { w.L[k] = s_was.L[k]; }
-    if (s_was.lastModel == model) {
+    if (same) {
         // L3: the same item with another mesh (the game shows the damage after a hit) or other parts: its motion goes on. Started again it
         // had no speed for 150 ms and was let through whatever it stood in - the next blow had no contact.
-        w.st = s_was.st; w.ws = s_was.ws; w.mo = s_was.mo; w.real = s_was.real; w.haveReal = s_was.haveReal;
-        w.havePrev = s_was.havePrev; w.qpc = s_was.qpc; w.held = s_was.held;
-        w.ghost = s_was.ghost; w.ghostAt = s_was.ghostAt;
-        for (int k = 0; k < 3; ++k) { w.gap[k] = s_was.gap[k]; w.gp[k] = s_was.gp[k]; w.pub[k] = s_was.pub[k]; }
-        std::memcpy(w.gc, s_was.gc, sizeof(w.gc));
+        // HIT4: and so does the open contact: closed, the same blow was judged and dealt again if it still touched. Only the shape is new.
+        static const HandW s_none = {};
+        std::memcpy(w.mesh, s_none.mesh, sizeof(w.mesh));
+        std::memcpy(w.cap, s_none.cap, sizeof(w.cap));
+        w.nc = 0; w.reach = w.kg = 0.0f;
+        w.bal = s_none.bal; w.shape = s_none.shape; w.parts = 0;
+        w.own = s_none.own; w.ownClear = w.ownOn = false; w.nOwn = 0;
+        w.tips = nullptr; w.nTips = 0; w.ownTip = s_none.ownTip; w.tipAsked = false;
         for (bool& t : w.ws.touch) { t = false; }   // its points are others now
     } else {
+        w = HandW{};
+        w.lastAt = lastAt;
+        w.haveL = s_was.haveL;
+        for (int k = 0; k < 3; ++k) { w.L[k] = s_was.L[k]; }
         w.ghost = true;        // L4: just drawn. Clear of everything, it is solid in this same update
     }
     w.model = w.lastModel = model;
@@ -555,6 +570,14 @@ bool Build(HandW& w, int side, uintptr_t model, const float H[12], ULONGLONG now
         w.bal = balance::FromCaps(a, b, r, w.nc, w.kg);
     }
     w.nTips = PhysTipRows(nm, &w.tips);
+    char whole[96];
+    if (!w.nTips && physdmg::WornBase(nm, whole, sizeof(whole))) { w.nTips = PhysTipRows(whole, &w.tips); }   // HIT4: wn_pick_a has a point, its worn meshes no row
+    if (same && w.cut.feat >= 0) { const physdmg::Profile* pr = PhysDmgProfileOfMesh(nm); if (!pr || w.cut.feat >= pr->n) { w.cut.feat = -1; } }
+    static unsigned s_swaps = 0;
+    if (same && s_was.mesh[0] && std::strcmp(s_was.mesh, w.mesh) != 0 && s_swaps++ < 100) {
+        LOG("[WBODY] %s hand: the mesh changed in the hand %s -> %s: its motion goes on (%d poses)%s", side ? "LEFT" : "RIGHT", s_was.mesh, w.mesh, w.mo.n,
+            w.open ? ", the open contact too: not judged again" : "");
+    }
     w.tipAsked = w.nTips > 0 || PhysDmgMassOfMesh(nm) > 0.0f;   // a catalogued weapon without a row has no point
     static char s_said[64][64];
     static int s_nSaid = 0;
@@ -599,6 +622,19 @@ float HeadDepth(const HandW& w)
     return d;
 }
 bool HoldsHard(const HandW& w) { for (int i = 0; i < w.nTips; ++i) { if (w.tips[i].kind) { return true; } } return false; }
+// HIT1: why the weapon's speed is not known now, for the log
+void WhyUnknown(const wworld::Motion& m, char* out, size_t n)
+{
+    const wworld::Lost l = wworld::MotionWhy(m);
+    const double ago = m.n ? m.h[0].ms - m.lostAt : 0.0;
+    if (l == wworld::Lost::None) { out[0] = 0; return; }
+    if (m.ownAtLoss >= 0.0f && l != wworld::Lost::Window) {
+        std::snprintf(out, n, "%s: %.0f mm in %.0f ms, %.0f ms before; in the room %.0f, with the player %.0f", wworld::LostText(l), m.lossM * 1000.0f, m.lossMs, ago,
+                      m.ownAtLoss * 1000.0f, m.carryAtLoss * 1000.0f);
+    } else if (m.lossM > 0.0f && l != wworld::Lost::Window) {
+        std::snprintf(out, n, "%s: %.0f mm in %.0f ms, %.0f ms before", wworld::LostText(l), m.lossM * 1000.0f, m.lossMs, ago);
+    } else { std::snprintf(out, n, "%s, %.0f ms before", wworld::LostText(l), ago); }
+}
 void MulMV(const float m[9], const float v[3], float o[3]) { for (int r = 0; r < 3; ++r) { o[r] = m[3 * r] * v[0] + m[3 * r + 1] * v[1] + m[3 * r + 2] * v[2]; } }
 
 }  // namespace
@@ -876,6 +912,42 @@ bool WeaponBodyDecides(int side, void* const* ais, int n, bool fist)
 float WeaponBodyKg(int side, float fallback) { return side >= 0 && side <= 1 && g_w[side].nc && g_w[side].kg > 0.0f ? g_w[side].kg : fallback; }
 
 namespace {
+// HIT3 (measured only): a stroke that touched nobody - how near it came to the nearest living enemy's shape, one line each
+struct { unsigned touched, none, near_, lines; } g_miss = {};
+void NearMiss(HandW& w, int side, const wbody::Pose* was, const wbody::Pose& pose, const wbody::Shape* sh, int ns, bool touch, bool wall, float dt, ULONGLONG now)
+{
+    COSTW("NearMiss");
+    float far_[3] = {}, v[3];
+    for (int i = 0; i < w.nc; ++i) { if (Len(w.cap[i].a) > Len(far_)) { std::memcpy(far_, w.cap[i].a, sizeof(far_)); } if (Len(w.cap[i].b) > Len(far_)) { std::memcpy(far_, w.cap[i].b, sizeof(far_)); } }
+    const bool known = wworld::PointVel(w.mo, far_, v), began = !w.stroke.on;
+    wbody::Stroke& s = w.stroke;
+    const wbody::Ended e = wbody::StrokeStep(s, known, v, touch, w.lastAt ? now - w.lastAt : 100000ull, dt, now);
+    if (s.on && !s.skip && !s.touched && was) {
+        static wbody::Shape live[wbody::kMaxShapes];   // game thread
+        int n = 0, id = -1;
+        bool alive = false;
+        for (int i = 0; i < ns; ++i) {
+            if (sh[i].id != id) { id = sh[i].id; const Who* who = WhoIs(id); alive = who && BodyGrabAiDead(who->ai) == 0; }
+            if (alive) { live[n++] = sh[i]; }
+        }
+        int which = -1;
+        const float g = wbody::NearGap(*was, pose, w.cap, w.nc, live, n, began ? wbody::kNearMostM : s.gap, &which);
+        if (which >= 0) { s.gap = g; s.id = live[which].id; s.bone = live[which].bone; s.nearAt = now; }
+        if (began) { int from = -1; s.gap0 = wbody::NearGap(*was, *was, w.cap, w.nc, live, n, wbody::kNearMostM, &from); }   // where it set out from
+        s.wall = s.wall || wall;
+    }
+    if (e == wbody::Ended::Touched) { ++g_miss.touched; } else if (e == wbody::Ended::Nobody) { ++g_miss.none; }
+    if (e != wbody::Ended::Near) { return; }
+    ++g_miss.near_;
+    if (g_miss.lines >= 150) { return; }
+    ++g_miss.lines;
+    char b[24];
+    BoneText(s.bone, b, sizeof(b));
+    const Who* who = WhoIs(s.id);
+    LOG("[NEARMISS] %s hand: %s, a stroke of %llu ms, %.2f m, peak %.1f m/s at its end, touched nobody: %.0f mm from the %s of %s enemy %d, %llu ms into it%s | strokes so far: %u touched, %u came near, %u with nobody within %.0f cm",
+        side ? "LEFT" : "RIGHT", w.mesh, now - s.at, s.way, s.peak, s.gap * 1000.0f, b, !who ? "an" : who->live ? "a standing" : "a fallen", s.id, s.nearAt - s.at,
+        s.wall ? ", the world held it back on the way" : "", g_miss.touched, g_miss.near_, g_miss.none, wbody::kNearMostM * 100.0f);
+}
 // the mesh element of a shape's bone on this body now, and its world matrix. Only the bones that have a hitbox are asked for.
 int BoneElem(void* ai, int bone, float B[12])
 {
@@ -993,6 +1065,8 @@ void CostLine(ULONGLONG now)
 int WeaponBodyStep(uintptr_t player, int side, const float gp[3], const float gc[9], long long gripQpc, const float drawnHand[12], bool pinned,
                    int heldType, WeaponCastFn cast, void* ctx, float hand[3], float corr[3])
 {
+    costw::Say("weapon bodies (physics plugin)");
+    COSTW("WeaponBody");
     if (side < 0 || side > 1) { return 0; }
     HandW& w = g_w[side];
     const ULONGLONG now = GetTickCount64();
@@ -1081,7 +1155,15 @@ int WeaponBodyStep(uintptr_t player, int side, const float gp[3], const float gc
         for (int r = 0; r < 3; ++r) { N[4 * r + 3] = real[r] + arm[r]; }
         wbody::Pose is;
         wbody::FromM34(N, &is);
-        wworld::MotionNote(w.mo, 1000.0 * static_cast<double>(gripQpc > 0 ? gripQpc : q) / static_cast<double>(g_qpf), is);
+        wworld::Frame fr{};
+        fr.on = RigTrackingFrameRead(fr.anchor, &fr.c, &fr.s, fr.head, nullptr) && wbody::Fin(fr.anchor, 3) && wbody::Fin(fr.head, 3);
+        const float was = w.mo.n ? wworld::Dist(is.p, w.mo.h[0].p.p) : 0.0f;
+        wworld::MotionNote(w.mo, 1000.0 * static_cast<double>(gripQpc > 0 ? gripQpc : q) / static_cast<double>(g_qpf), is, gp, &fr);
+        static unsigned s_long = 0;
+        if (was > wworld::kJumpPoseM && w.mo.n > 1 && s_long++ < 60) {
+            LOG("[WBODY] %s hand: %s LONG STEP kept as motion: %.0f mm in %.0f ms, in the room %.0f, with the player %.0f (before test 13 its speed was dropped here for 150 ms)",
+                side ? "LEFT" : "RIGHT", w.mesh, w.mo.stepM * 1000.0f, w.mo.stepMs, w.mo.ownM * 1000.0f, w.mo.carryM * 1000.0f);
+        }
         const float palm[3] = {};
         wworld::PointVel(w.mo, palm, w.vHand);
     }
@@ -1160,6 +1242,10 @@ int WeaponBodyStep(uintptr_t player, int side, const float gp[3], const float gc
 
     BiteTick(w, near_, ns, ran ? dt : 0.014f);
     const wbody::Out o = wbody::Step(w.st, pose, w.cap, w.nc, near_, ns, e, ran ? dt : 0.014f, w.let, w.open ? w.nLet : 0);
+    if (heldType >= 11 && heldType <= 17) {
+        const wbody::Pose was = w.real;
+        NearMiss(w, side, w.haveReal && ran && !o.reset ? &was : nullptr, pose, near_, ns, o.c.on || o.leftIn > 0.004f, w.wOn, ran ? dt : 0.014f, now);
+    }
     w.real = pose;
     w.haveReal = true;
     if (e.on && o.leftIn > 0.004f && !o.reset) { if (!w.entryAt) { w.entryAt = now; } } else if (o.leftIn <= 0.002f && Len(o.corr) < kPinMinM) { w.entryAt = 0; w.pierced = false; }
@@ -1185,15 +1271,30 @@ int WeaponBodyStep(uintptr_t player, int side, const float gp[3], const float gc
             w.entered = w.staggered = w.slid = false;
             strncpy_s(w.first, bone, _TRUNCATE);
             strncpy_s(w.last, bone, _TRUNCATE);
-            // how the hand drives that point of the weapon: into the surface, and along it
-            float v[3], a[3], ql[4] = { -pose.q[0], -pose.q[1], -pose.q[2], pose.q[3] }, d[3];
-            for (int k = 0; k < 3; ++k) { d[k] = o.c.p[k] - (pose.p[k] + o.corr[k]); }
-            wbody::Rot(ql, d, a);
-            wworld::PointVel(w.mo, a, v);
+            w.once = wcut::Once{};
+            w.once.at = now;
+            w.again = wcut::Again{};
+            w.cut = wcut::Out{};
+            w.cut.feat = -1;
+            w.along = w.across = 0.0f;
+            w.nLet = 0;
+            w.asked = false;
+            w.bite = wcut::Bite{};
+            for (int k = 0; k < 3; ++k) { w.way[k] = -o.c.n[k]; }
+            WhyUnknown(w.mo, w.unknown, sizeof(w.unknown));
+            if (w.unknown[0]) { PulseController(side ? kLeftHand : kRightHand, std::fmin(1.0f, 0.1f * PhysHapticScale), 50); w.buzzAt = now; }
+        }
+        // how the hand drives that point of the weapon: into the surface, and along it. HIT1: not known = judged when it is, not as zero
+        float v[3], a[3], ql[4] = { -pose.q[0], -pose.q[1], -pose.q[2], pose.q[3] }, d[3];
+        for (int k = 0; k < 3; ++k) { d[k] = o.c.p[k] - (pose.p[k] + o.corr[k]); }
+        wbody::Rot(ql, d, a);
+        const bool judge = !w.once.judged && wcut::JudgeNow(w.once, o.c.on, o.c.on && wworld::PointVel(w.mo, a, v), now);
+        if (judge) {
             w.along = -wbody::Dot(v, o.c.n);
             for (int k = 0; k < 3; ++k) { v[k] += o.c.n[k] * w.along; }
             w.across = Len(v);
             // ---- W2: judged once, here ----
+            w.live = who && who->live;
             wcut::In in{};
             in.prof = PhysDmgProfileOfMesh(w.mesh);
             for (int k = 0; k < 3; ++k) { in.p[k] = a[k]; }
@@ -1204,9 +1305,8 @@ int WeaponBodyStep(uintptr_t player, int side, const float gp[3], const float gc
             in.kg = WeaponBodyKg(side, heavy::ToolMassKg(heldType));
             in.r = LimbR(near_, ns, o.c.id, o.c.bone);
             w.cut = wcut::Judge(in, PhysDmgCfg());
-            w.nLet = 0;
-            w.asked = false;
-            w.bite = wcut::Bite{};
+            static unsigned s_noProf = 0;
+            if (!in.prof && heldType >= 11 && heldType <= 17 && s_noProf++ < 60) { LOG("[WBODY] *** A BLOW WITH NO PROFILE: %s hand, %s: no edge, no point, a guessed weight", side ? "LEFT" : "RIGHT", w.mesh); }
             const float vl = Len(vw);
             for (int k = 0; k < 3; ++k) { w.way[k] = vl > 1.0e-3f ? vw[k] / vl : -o.c.n[k]; }
             if (w.cut.kind == wcut::Kind::Cut && heldType >= 11 && heldType <= 17) {
@@ -1221,6 +1321,16 @@ int WeaponBodyStep(uintptr_t player, int side, const float gp[3], const float gc
             }
             PulseController(side ? kLeftHand : kRightHand, std::fmin(1.0f, (0.1f + 0.05f * std::fabs(w.along)) * PhysHapticScale), 50);
             w.buzzAt = now;
+            if (w.unknown[0] && g_lines < 500) {
+                ++g_lines;
+                LOG("[WBODY] %s hand: %s on %s: speed NOT KNOWN at the touch (%s), JUDGED %llu ms later on %s: %.2f m/s into it -> %s %.0f J", side ? "LEFT" : "RIGHT", w.mesh, w.first,
+                    w.unknown, now - w.once.at, bone, w.along, wcut::KindName(w.cut.kind), w.cut.energy);
+            }
+        }
+        if (judge) {
+            w.bones += o.c.bone != w.bone ? 1 : 0;
+            w.bone = o.c.bone;
+            strncpy_s(w.last, bone, _TRUNCATE);
         } else if (o.c.on && o.c.bone != w.bone) {
             w.bone = o.c.bone;
             ++w.bones;
@@ -1342,6 +1452,27 @@ int WeaponBodyStep(uintptr_t player, int side, const float gp[3], const float gc
         }
     }
 
+    // ---- HIT2, log only: did a new stroke come in inside this contact and get nothing? ----
+    if (w.open && w.once.judged && heldType >= 11 && heldType <= 17) {
+        if (o.c.on) {
+            float d[3], ql[4] = { -pose.q[0], -pose.q[1], -pose.q[2], pose.q[3] };
+            for (int k = 0; k < 3; ++k) { d[k] = o.c.p[k] - (pose.p[k] + o.corr[k]); w.tn[k] = o.c.n[k]; }
+            wbody::Rot(ql, d, w.tp);
+        }
+        float v[3];
+        const bool known = wworld::PointVel(w.mo, w.tp, v);
+        const float into = -wbody::Dot(v, w.tn);
+        if (wcut::NewStroke(w.again, w.once, known, o.c.on, letIn || w.pierced || (w.nLet > 0 && o.leftIn > 0.004f), into, depth, now)) {
+            static unsigned s_n = 0;
+            if (++s_n <= 80) {
+                char b[24];
+                BoneText(o.c.bone, b, sizeof(b));
+                LOG("[WBODY] %s hand: %s NEW STROKE inside one contact (number %u in it, %u so far): %.2f m/s into %s, %llu ms after the judged blow -> nothing dealt (log only)",
+                    side ? "LEFT" : "RIGHT", w.mesh, w.again.n, s_n, into, b, now - w.once.judgedAt);
+            }
+        }
+    }
+
     // ---- S2: the blade that sits in the body now goes to the stab rule, with the weapon as it is drawn ----
     const bool sinks = e.on && tipI >= 0 && o.leftIn > 0.004f && !o.reset;
     const bool stuck = w.open && w.bite.on && w.bite.stopped && w.bite.let >= (w.bite.cap > 0.0f ? std::fmin(wcut::kSitsM, 0.8f * w.bite.cap) : wcut::kSitsM) && o.c.on;
@@ -1378,7 +1509,7 @@ int WeaponBodyStep(uintptr_t player, int side, const float gp[3], const float gc
                 for (int k = 0; k < 3; ++k) { s.outW[k] = -ax[k]; }
                 if (Offer(w, side, near_[at].id, near_[at].bone, x, grip, gc2, now)) {
                     NoteTouch(side, near_[at].id, now);
-                    const bool dealt = w.open && w.cut.st.damage > 0.0f && (now - w.at > 20 ||
+                    const bool dealt = w.open && w.cut.st.damage > 0.0f && (now - w.once.judgedAt > 20 ||
                                        (w.chop && w.tips[tipI].edge && w.cut.kind == wcut::Kind::Cut));   // this contact's damage went out before the point went in, or it was that axe's cut
                     if (!dealt) {
                         physdmg::Strike st;
@@ -1394,6 +1525,7 @@ int WeaponBodyStep(uintptr_t player, int side, const float gp[3], const float gc
                         PhysDmgContact(side, who->ai, who->id, st, w.chop ? "CHOP" : "PIERCE", s.bone, from);   // a blunt or cut judged for this same contact is replaced, not added
                     }
                     w.pierced = w.asked = true;
+                    if (w.open && !w.once.judged) { w.once.judged = true; w.once.judgedAt = now; }   // the point was this contact's blow
                 }
             }
         } else {

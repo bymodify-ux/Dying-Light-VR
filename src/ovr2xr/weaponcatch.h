@@ -27,9 +27,10 @@ void WeaponCatchDone(unsigned gen);
 // The clock WeaponCatchTrack stamps with (QPC, ms).
 double WeaponCatchNowMs();
 
-// Fix list F1c (trace docs/traces/20261211_1420_throw_catch_build1.md) - a PROBE: what the tracked weapon landed on. Game thread
-// (lidhand.cpp CatchTick, only while weapon_throw_grip is on): installs a detour on the contact landing +6E4A60 (Steam build only), at
-// most one try a second, capped; every outcome named. The detour logs only a landing of THE tracked item. COST here: one load once live.
+// Fix list F1c (trace docs/traces/20261211_1420_throw_catch_build1.md): installs a detour on the contact landing +6E4A60 (Steam; EGL
+// +6E49D0 through the buildrva table since trace 20261221_1000 - an UNKNOWN build refuses by name), at most one try a second, capped; every outcome named. Game thread: lidhand.cpp LidHandTick, while lid_by_hand is on (since
+// trace docs/traces/20261221_1000_landing_take.md - it was CatchTick's, weapon_throw_grip only). NOT log-only since that trace: after a
+// landing of a weapon the local player threw, the detour clears the game's 3 s take refusal (+1440). COST here: one load once live.
 void WeaponCatchLandProbeTick();
 
 // ---- STEP 2: THE LEFT-HAND WIELD (W1, trace docs/traces/20261211_1530_left_wield.md; Jay 2026-12-11 "A left catch wields it straight

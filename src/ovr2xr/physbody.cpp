@@ -11,6 +11,8 @@
 // Every engine call: a named export resolved once, SEH-guarded; a fault turns the reads off for the session, with a line. Nothing here
 // writes to the game.
 #include "physbody.h"
+#include "physworld.h"   // PO4b: PhysAisNearShared
+#include "costp.h"   // PERF-P
 
 #include <windows.h>
 #include <cmath>
@@ -335,6 +337,15 @@ bool BodyClassName(void* obj, char* out, size_t n)
     return SafeRtti(reinterpret_cast<uintptr_t>(obj), out, n);
 }
 
+// ---- PF1 / O1: the level query's list, objects of the +24 layout only (physbody.h) ----
+int PhysObjectsNear(const float c[3], float r, uintptr_t* out, int max)
+{
+    COSTP("level list");
+    static bool s_said = false;
+    if (!s_said) { s_said = true; LOG("[CTLOBJ] the physics' lists are filtered by the level query itself ([OBJLIST] in the layer's log): no second look here"); }
+    return BodyGrabObjectsNear(c, r, out, max);   // it looks at 512 entries and fills max with what is an object
+}
+
 // ---- B5a: the live ragdoll read (physbody.h) ----
 namespace {
 using PhysicsBindFn = void* (*)(void*);
@@ -498,6 +509,17 @@ struct Pend { void* ai; int id; ULONGLONG since; };   // an AI first seen with a
 Pend g_pend[kPend];
 int g_nPend = 0;
 bodymap::Seen g_seen{};
+// R2 (round 19): the AIs this probe is done with, alive / dead apart - it read the whole skin of every AI within 8 m each second, also of known classes
+struct Done { void* ai; int id; bool alive; };
+constexpr int kDone = 64;
+Done g_done[kDone] = {};
+int g_nDone = 0;
+bool IsDone(void* ai, int id, bool alive)
+{
+    for (const Done& d : g_done) { if (d.ai == ai && d.id == id && d.alive == alive) { return true; } }
+    return false;
+}
+void MarkDone(void* ai, int id, bool alive) { g_done[g_nDone++ % kDone] = Done{ ai, id, alive }; }
 uintptr_t g_player = 0;
 ULONGLONG g_at = 0;
 unsigned g_lines = 0;
@@ -622,20 +644,22 @@ void Measure(void* ai, int id, const BodySkin& s, const BodyGrabHitbox* hb, int 
 void BodyMapTick(uintptr_t player, const float centre[3])
 {
     if (!PhysBodyMap || !player || !centre || g_lines >= kMaxLines) { return; }
-    if (player != g_player) { g_player = player; g_seen = bodymap::Seen{}; g_nPend = 0; }
+    if (player != g_player) { g_player = player; g_seen = bodymap::Seen{}; g_nPend = 0; for (Done& d : g_done) { d = Done{}; } }
     const ULONGLONG now = GetTickCount64();
     if (now - g_at < 1000) { return; }
     g_at = now;
     if (!Resolve()) { return; }
     void* ais[16];
-    const int na = BodyGrabAisNear(centre, 8.0f, ais, 16);
+    const int na = PhysAisNearShared(centre, 8.0f, ais, 16);   // PO4b: one level query for the census and the bodymap
     static BodySkin s;   // game thread only (~5 KB)
     for (int i = 0; i < na && g_state > 0; ++i) {
         int id = -1;
         if (!ais[i] || !BodyGrabObjectId(ais[i], &id)) { continue; }
+        if (IsDone(ais[i], id, BodyGrabAiDead(ais[i]) == 0)) { continue; }
         if (!BodySkinRead(ais[i], id, &s)) { continue; }
         if (!s.alive && s.nBodies == 0) { continue; }   // a dead AI whose ragdoll expired: nothing left to compare
         if (s.nBodies > 0 && RagdollAge(ais[i], id, now) < 1000) { continue; }   // let the death blend finish first
+        MarkDone(ais[i], id, s.alive);
         const unsigned ck = bodymap::ClassKey(s.cls);
         if (!s.arch) {
             if (bodymap::FirstOf(g_seen, nullptr, ck, s.alive)) {

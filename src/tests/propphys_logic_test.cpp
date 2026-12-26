@@ -337,13 +337,27 @@ int main()
             CHECK(r >= 0 && T.dyn[r].scope == 2 && (T.dyn[r].reason & kDynPlayer) && (T.dyn[r].reason & kDynAi) && !(T.dyn[r].reason & kDynSpawn));
         }
         CHECK(DynObjFind(T, "slums_chair_a.msh", "normal") >= 0);
-        // ours never shadow the game's own rows, and never a stack or a pile
+        // ours never shadow the game's own rows, and never a stack or a pile - except brick_a (MAIN, round 17): our line is not loaded in
+        // The Following, whose own any-skin row (scope 1) stays as the second, level-scoped row
+        int levelScoped = 0;
         for (int i = 0; i < T.nDyn; ++i) {
             if (T.dyn[i].scope != 2) { continue; }
             CHECK(!std::strstr(T.dyn[i].mesh, "stack") && !std::strstr(T.dyn[i].mesh, "pile") && !std::strchr(T.dyn[i].mesh, '#'));
             for (int j = 0; j < T.nDyn; ++j) {
-                if (j != i && T.dyn[j].scope != 2 && !std::strcmp(T.dyn[j].mesh, T.dyn[i].mesh)) { CHECK(std::strcmp(T.dyn[j].skin, T.dyn[i].skin) != 0 && T.dyn[j].skin[0]); }
+                if (j == i || T.dyn[j].scope == 2 || std::strcmp(T.dyn[j].mesh, T.dyn[i].mesh)) { continue; }
+                if (!std::strcmp(T.dyn[i].mesh, "brick_a") && T.dyn[j].scope == 1 && !T.dyn[j].skin[0]) { ++levelScoped; continue; }
+                CHECK(std::strcmp(T.dyn[j].skin, T.dyn[i].skin) != 0 && T.dyn[j].skin[0]);
             }
+        }
+        CHECK(levelScoped == 1);
+        {   // brick_a: ours (53, no touch) for skin Default, The Following's own (touches included) for any other skin
+            const int ours = DynObjFind(T, "brick_a.msh", "Default", &other);
+            CHECK(ours >= 0 && T.dyn[ours].scope == 2 && T.dyn[ours].reason == 53u && !(T.dyn[ours].reason & (kDynPlayer | kDynAi)));
+            const int fol = DynObjFind(T, "brick_a.msh", "Dynamic", &other);
+            // in a map that loads its own list, that row beats ours for every skin; nothing else changes there
+            CHECK(DynObjFind(T, "brick_a.msh", "Default", &other, true) == fol && DynObjFind(T, "brick_a.msh", "Dynamic", &other, true) == fol);
+            CHECK(DynObjFind(T, "tire_a.msh", "default", &other, true) == DynObjFind(T, "tire_a.msh", "default") && DynObjFind(T, "bucket_a", "Dynamic", nullptr, true) == bkd);
+            CHECK(fol >= 0 && fol != ours && T.dyn[fol].scope == 1 && !T.dyn[fol].skin[0] && (T.dyn[fol].reason & kDynPlayer) && (T.dyn[fol].reason & kDynAi));
         }
         CHECK(DynObjFind(T, "t5_road_turn_12x6_b.msh", "default", &other) == -1 && other == -1);   // a road is nobody's
         CHECK(DynObjFind(T, nullptr, "default") == -1 && DynObjFind(T, "", "") == -1 && DynObjFind(T, "zzz_nothing", nullptr) == -1);

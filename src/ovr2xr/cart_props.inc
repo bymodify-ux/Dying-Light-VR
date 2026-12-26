@@ -26,7 +26,7 @@ const float kCartBasketRim[4][3] = { { -0.307f, 0.963f, -0.492f }, { 0.295f, 0.9
 //   kCartLoaded = a small fixed thing (a can, a bag, papers) lies in it: loosened alone, the cart leaves that thing hanging in the air.
 //   kCartCarries = a fixed thing lies on top of it.
 //   kCartStuck = its box goes into something fixed and solid. kCartSpiked = a spike stands in it. `what` = that other mesh.
-//   shoping_cart_b   239 placed: 77 free, 51 nested, 20 loaded, 2 carries, 89 stuck
+//   shoping_cart_b   239 placed: 78 free, 51 nested, 19 loaded, 2 carries, 89 stuck
 //   cart_hotel_a      32 placed: 10 free, 12 loaded, 10 stuck
 //   cleaning_cart_a   24 placed: 22 free, 1 nested, 1 stuck
 //   kid_cart_a        54 placed: 51 free, 1 carries, 2 stuck
@@ -99,7 +99,7 @@ const CartSpot kCartSpots[] = {
     { "slums", "shoping_cart_b", { 223.242f, 139.958f, 319.330f }, { -0.379f, -0.122f, 0.917f }, 1.000f, kCartStuck, "circuit_box_b" },
     { "slums", "shoping_cart_b", { 228.988f, 139.661f, 312.531f }, { -0.866f, 0.000f, 0.500f }, 1.000f, kCartStuck, "interior_pipe_c" },
     { "slums", "shoping_cart_b", { 232.992f, 139.909f, 314.909f }, { 0.864f, -0.059f, 0.500f }, 1.000f, kCartStuck, "bottle_e" },
-    { "slums", "shoping_cart_b", { 238.882f, 124.957f, 47.280f }, { 0.940f, 0.000f, -0.342f }, 1.000f, kCartLoaded, "brick_a" },
+    { "slums", "shoping_cart_b", { 238.882f, 124.957f, 47.280f }, { 0.940f, 0.000f, -0.342f }, 1.000f, kCartFree, "" },
     { "slums", "shoping_cart_b", { 240.142f, 139.638f, 317.380f }, { -0.707f, 0.000f, 0.707f }, 1.000f, kCartStuck, "barricade_pipe_a" },
     { "slums", "shoping_cart_b", { 241.266f, 136.938f, 88.656f }, { -0.292f, 0.000f, -0.956f }, 1.000f, kCartLoaded, "fuel_can" },
     { "slums", "shoping_cart_b", { 245.456f, 135.199f, 261.606f }, { 0.259f, 0.000f, -0.966f }, 1.000f, kCartStuck, "barrel_toxic_a" },
@@ -116,7 +116,7 @@ const CartSpot kCartSpots[] = {
     { "slums", "shoping_cart_b", { 345.045f, 134.070f, 411.346f }, { 0.000f, 0.000f, 1.000f }, 1.000f, kCartStuck, "barricade_pipe_a" },
     { "slums", "shoping_cart_b", { 345.084f, 134.380f, 414.607f }, { -0.499f, -0.059f, -0.865f }, 1.000f, kCartStuck, "shop_scrap_a" },
     { "slums", "shoping_cart_b", { 345.136f, 134.397f, 413.184f }, { 0.500f, -0.059f, -0.864f }, 1.000f, kCartStuck, "barricade_board_a" },
-    { "slums", "shoping_cart_b", { 351.257f, 128.273f, 26.849f }, { -0.499f, -0.035f, 0.866f }, 1.000f, kCartStuck, "brick_a" },
+    { "slums", "shoping_cart_b", { 351.257f, 128.273f, 26.849f }, { -0.499f, -0.035f, 0.866f }, 1.000f, kCartStuck, "trash_container_a_new" },
     { "slums", "shoping_cart_b", { 352.909f, 137.039f, 659.234f }, { 1.000f, 0.000f, 0.000f }, 1.000f, kCartFree, "" },
     { "slums", "shoping_cart_b", { 382.139f, 137.377f, 663.652f }, { -0.707f, -0.035f, 0.707f }, 1.000f, kCartCarries, "pole_electric_box_a" },
     { "slums", "shoping_cart_b", { 389.199f, 140.002f, 407.804f }, { -0.643f, 0.000f, 0.766f }, 1.000f, kCartNested, "shoping_cart_b" },

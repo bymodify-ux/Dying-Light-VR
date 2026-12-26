@@ -40,6 +40,10 @@ struct Config {
     // 2 m lands at 6.3 m/s (313 J) and was refused under PLANCK's 7.1 m/s when nobody had touched it (a zombie knocking a sign over).
     float fallMinMps = 4.0f;        // a 0.8 m drop
     float worldMinKg = 10.0f;
+    // P13: one hand throws a 16 kg concrete block at 3.9 m/s and a 23.5 kg one at 2.8 (propcat::ThrowSpeedCap): under fallMinMps they did nothing at all.
+    // What the player throws of throwHeavyKg+ counts from throwHeavyMinMps; the energy floor still decides.
+    float throwHeavyKg = 12.0f;
+    float throwHeavyMinMps = 2.5f;
     float staggerMomentum = 40.0f;  // impact_stagger_momentum - kg m/s for the shove's stagger (5 kg at 8 m/s)
     float knockMomentum = 120.0f;   // impact_knock_momentum - kg m/s for the knock-down (20 kg at 6 m/s)
     float headMul = 1.6f;
@@ -74,6 +78,7 @@ inline float MinSpeed(const Config& c, float mass, bool player, bool fromAbove =
     if (fromAbove && mass >= c.dropMinKg) { return c.dropMinMps; }
     float base = player ? c.playerMinMps : c.worldMinMps;
     if (mass >= c.worldMinKg) { base = std::fmin(base, c.fallMinMps); }
+    if (player && mass >= c.throwHeavyKg) { base = std::fmin(base, c.throwHeavyMinMps); }
     return player && mass >= c.heavyKg && mass <= c.heavyMaxKg ? std::fmin(base, c.heavyMinMps) : base;
 }
 
@@ -214,6 +219,7 @@ struct Touches {
         }
         slot->obj = obj; slot->at = now;
     }
+    void Forget(uintptr_t obj) { for (E& x : e) { if (x.obj == obj) { x = E{}; } } }
     bool Recent(uintptr_t obj, double now, double linger) const
     {
         if (!obj) { return false; }
@@ -221,6 +227,49 @@ struct Touches {
         return false;
     }
 };
+
+// XP2 (Jay 2026-12-20): which prop hits count as an ENVIRONMENT KILL when the enemy dies of them. "Yes for drops, no for ordinary throws. Same for small
+// ledges but with heavier objects, like a barrel from a single story roof, or a concrete block thrown from flat ground."
+enum class Env { None, HighDrop, HeavyDrop, Concrete };
+constexpr float kEnvHighM = 5.0f, kEnvHighKg = 1.5f;     // two storeys and up: anything that does damage
+constexpr float kEnvStoreyM = 2.0f, kEnvStoreyKg = 10.0f; // a one-storey roof (release about 4.2 m up, a head at 1.6): a barrel (10.5-22 kg), a crate
+constexpr float kEnvConcreteKg = 12.0f;                  // a cored block is 16 kg; a chunk the size of a fist is an ordinary throw
+inline Env EnvKill(float fallM, float kg, bool concrete)
+{
+    if (fallM >= kEnvHighM && kg >= kEnvHighKg) { return Env::HighDrop; }
+    if (fallM >= kEnvStoreyM && kg >= kEnvStoreyKg) { return Env::HeavyDrop; }
+    return concrete && kg >= kEnvConcreteKg ? Env::Concrete : Env::None;
+}
+inline const char* EnvName(Env e) { return e == Env::HighDrop ? "a high drop" : e == Env::HeavyDrop ? "a heavy drop" : e == Env::Concrete ? "a concrete block" : "an ordinary throw"; }
+
+// The height a player's prop fell from: where it LEFT THE HAND, never its highest point (a lob on flat ground is a throw, not a drop).
+// Not held, it only goes down: where the prop rests or rolls for 0.1 s (a landing, a lower ledge) is its new start.
+struct FallRef {
+    float y = 0.0f, calmS = 0.0f;
+    bool  ok = false;
+    void Step(float posY, float velY, bool held, float dt)
+    {
+        if (held || !ok) { y = posY; calmS = 0.0f; ok = true; return; }
+        calmS = velY > -1.5f ? calmS + dt : 0.0f;
+        if (calmS >= 0.1f && posY < y) { y = posY; }
+    }
+    float Fall(float contactY) const { return ok && y > contactY ? y - contactY : 0.0f; }
+};
+
+// PX1 (Jay 2026-12-25): which x-ray a prop's hit may ask for ("the xray slow motion chance to props that we pick up and throw or use as weapons. If I drop
+// a crate, a brick, or concrete block, a barrel off a building"). The chance and the slow motion are xray_logic.h's.
+constexpr float kXrayMinKg = 1.5f;    // the real weight: a brick is 2.3 kg; paper, cartons, cans and bottles crack no bones
+constexpr float kXrayFallM = 1.8f;    // a fall of this gives 6 m/s, the slowest drop that has a chance
+enum class XrayAs { No, Thrown, Swung, Fell };
+struct XrayAsk { bool players = false, blasted = false, held = false, above = false; float fallM = 0.0f, kg = 0.0f; };   // blasted: an explosion or a zombie moved it last
+inline XrayAs XrayOf(const XrayAsk& a, const char** why)
+{
+    if (!(a.kg >= kXrayMinKg)) { *why = "too light for bones"; return XrayAs::No; }
+    if (a.held) { return XrayAs::Swung; }
+    if (!a.players) { *why = "not the player's"; return XrayAs::No; }
+    if (a.blasted) { *why = "a blast or a zombie moved it"; return XrayAs::No; }
+    return a.above && a.fallM >= kXrayFallM ? XrayAs::Fell : XrayAs::Thrown;
+}
 
 inline const char* KnockName(Knock k) { return k == Knock::KnockDown ? "KNOCK-DOWN" : k == Knock::Stagger ? "stagger" : "none"; }
 inline const char* PartName(Part p) { return p == Part::Head ? "head" : p == Part::Limb ? "limb" : "torso"; }

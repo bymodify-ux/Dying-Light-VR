@@ -127,6 +127,10 @@ void ReloadLooseMagPull(const float v[3]);
 void ReloadLooseMagCatch();
 extern float ReloadWellLetGoM;   // reload_well_letgo_m
 extern bool  ReloadBoltLock;     // reload_bolt_lock
+// WEAPONS HP5 (handpass.cpp): the left hand has closed on the right gun's magazine and that is not out yet. Any thread.
+bool ReloadPullHeld();
+bool ReloadCancelPull(uintptr_t inv);   // game thread: that gun has gone to the other hand: the hold on its magazine is over. True = there was one.
+int  ReloadClipOf(uintptr_t inv);       // the rounds in a gun (InventoryItem +0x40, what the game's own count reads), -1 = not read
 bool ReloadMagButtonOwnsB();    // pad thread
 void ReloadMagButtonPress();    // pad thread: one press
 extern bool ReloadRackAfterSeat;   // reload_rack_after_seat

@@ -615,4 +615,28 @@ inline float Calibrate(float base, float delta, float mul, bool killed, int& sam
     return base;
 }
 
+// ---- HIT4: a worn weapon ----
+// The game swaps the mesh of a weapon that wears ("wn_x" -> "wn_x_dm_a" -> "_dm_b"). Its whole one's name; false = not a worn name.
+inline bool WornBase(const char* mesh, char* out, size_t n)
+{
+    if (!out || !n) { return false; }
+    out[0] = 0;
+    size_t len = 0;
+    while (mesh && mesh[len]) { ++len; }
+    if (len < 6 || len - 5 >= n || mesh[len - 5] != '_' || mesh[len - 4] != 'd' || mesh[len - 3] != 'm' || mesh[len - 2] != '_' || mesh[len - 1] < 'a' || mesh[len - 1] > 'z') { return false; }
+    for (size_t i = 0; i < len - 5; ++i) { out[i] = mesh[i]; }
+    out[len - 5] = 0;
+    return true;
+}
+// One calibration for a weapon in every state of wear. The multiplier is our number / the game's number: with the worn weapon's own, weaker number it
+// would give back what the wear takes. So a worn blow is divided by the LARGER of the two: the whole one's, or its own when the whole one's was measured
+// too low (limb hits) or not at all. It never deals more than our number on average, and less as far as the game's wear goes.
+struct Calib { float base; int samples; float worn; int wornSamples; };
+inline float CalibBase(const Calib& c, bool worn) { return worn && c.worn > c.base ? c.worn : c.base; }   // 0 = this hit measures it (x1)
+inline void CalibNote(Calib& c, float delta, float mul, bool killed, bool worn)
+{
+    if (worn) { c.worn = Calibrate(c.worn, delta, mul, killed, c.wornSamples); } else { c.base = Calibrate(c.base, delta, mul, killed, c.samples); }
+}
+inline float CalibLevel(const Calib& c) { return c.samples > 0 ? c.base : c.wornSamples > 0 ? c.worn : 0.0f; }   // this weapon's share in the level
+
 }  // namespace physdmg

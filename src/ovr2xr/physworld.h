@@ -11,6 +11,7 @@
 // Game thread only (fistswap's tick). Hand index: 0 = RIGHT, 1 = LEFT.
 #pragma once
 #include <cstdint>
+#include "physguard_logic.h"   // PF3: PhysAlive's sites
 
 namespace dlvr {
 
@@ -23,6 +24,16 @@ extern bool  PhysJointSpike;     // physics_joint_spike  - J0 test switch: real 
 extern bool  PhysBodyMap;        // physics_bodymap - B1 [BODYMAP] probe (physbody.cpp). ON for test 36
 
 void PhysWorldTick(uintptr_t player, const bool handEmpty[2], const int heldType[2]);
+// PO3 (round 17): the physics update's budget (physbudget_logic.h). A scan that only looks for new things asks before it runs; false = the update has spent
+// its 2 ms, wait for the next one (at most two in a row). The clock starts with PhysWorldTick and runs on through HeavyPropTick and ImpactTick. Game thread.
+enum PhysScan { kScanPile = 0, kScanImpact = 1, kScanFit = 2, kScanProbes = 3 };
+bool PhysBudgetMayRun(int scan);
+// PO4b (round 17b): BodyGrabAisNear, but a second ask with the very same centre, radius and max in the same update gets the first answer (no level
+// query). For the census (physskel.cpp) and the bodymap probe (physbody.cpp), which ask the same 8 m from the same point. Game thread.
+int PhysAisNearShared(const float c[3], float r, void** out, int max);
+// PF3 (round 17c): BodyGrabObjectAlive for a pointer kept across updates, with its site (physguard::Site): a refusal is counted and
+// named in a capped line, so a caught fault in the check is placed without a pdb. Game thread.
+bool PhysAlive(void* obj, int id, int site);
 // boneblend's hand pin (HandPinAny): the blocked hand's grip pose, kPinGrip. Any thread.
 bool PhysWorldHandPin(int side, float pos[3], float rot[9], int* mode);
 bool PhysWorldTakeDrop(int hand);   // a weapon pushed past physics_drop_dist_m: fistswap drops it (taken once)

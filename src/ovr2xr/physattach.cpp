@@ -67,7 +67,9 @@ struct Grab {
     int nBodies, grabBody;
     float mass[bodydrag::kMaxBodies];
     float prevPt[3];
-    ULONGLONG prevMs;
+    double prevS;       // PX3: the real clock (GetTickCount64 moves in 15.6 ms steps: at 90 Hz every third update gave no pull at all)
+    float lead[3];      // the skin point from the palm when the drive began; it comes into the hand (bodydrag::ComeIn)
+    double leadAt;
     bool driving, broken;
     int drives, capped;
     float forceSum, peakN;
@@ -162,12 +164,15 @@ void StartGrab(int side, void* ai, int id, const float palm[3])
 // ---- B4: the whole ragdoll follows the hand (bodydrag_logic.h) - replaces bodygrab's one-body spring while PhysAttachDrives ----
 void DriveGrab(int side, Grab& g, const float pt[3], const float palm[3])
 {
-    const ULONGLONG now = GetTickCount64();
-    const float dt = g.prevMs ? (now - g.prevMs) / 1000.0f : 0.0f;
+    static const double s_f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return 1.0 / static_cast<double>(q.QuadPart); }();
+    LARGE_INTEGER qc;
+    QueryPerformanceCounter(&qc);
+    const double now = static_cast<double>(qc.QuadPart) * s_f;
+    const float dt = g.prevS > 0.0 ? static_cast<float>(now - g.prevS) : 0.0f;
     float ptVel[3] = { 0, 0, 0 };
     if (dt > 0.004f && dt < 0.1f) { for (int k = 0; k < 3; ++k) { ptVel[k] = (pt[k] - g.prevPt[k]) / dt; } }
     for (int k = 0; k < 3; ++k) { g.prevPt[k] = pt[k]; }
-    g.prevMs = now;
+    g.prevS = now;
     if (!PhysBodyDrag || g.broken || g.nBodies <= 0 || dt <= 0.0f) {
         InterlockedExchange(&g_drives[side], (PhysBodyDrag && !g.broken && g.nBodies > 0) ? 1 : 0);
         return;
@@ -182,8 +187,11 @@ void DriveGrab(int side, Grab& g, const float pt[3], const float palm[3])
     bodydrag::Cfg cfg;
     cfg.maxN = BodyDragMaxN;
     cfg.hz = BodyDragHz;
-    const bodydrag::Out o = bodydrag::Drive(b, g.nBodies, g.grabBody, pt, ptVel, palm, hv, cfg);
-    if (o.broken) {
+    if (!g.driving) { for (int k = 0; k < 3; ++k) { g.lead[k] = pt[k] - palm[k]; } g.leadAt = now; }
+    const float in = bodydrag::ComeIn(static_cast<float>(now - g.leadAt)), to[3] = { palm[0] + g.lead[0] * in, palm[1] + g.lead[1] * in, palm[2] + g.lead[2] * in };
+    bodydrag::Out o = bodydrag::Drive(b, g.nBodies, g.grabBody, pt, ptVel, to, hv, cfg);
+    o.errM = bodymap::Dist(pt, palm);   // it breaks by the hand itself, not by what comes into it
+    if (o.broken || o.errM > cfg.breakM) {
         g.broken = true;
         InterlockedExchange(&g_drives[side], 0);
         PulseController(side ? kLeftHand : kRightHand, 1.0f, 120);
@@ -198,15 +206,16 @@ void DriveGrab(int side, Grab& g, const float pt[3], const float palm[3])
     for (int i = 0; i < g.nBodies; ++i) {
         if (!(b[i].m > 0.0f)) { continue; }
         const float* at = i == g.grabBody ? pt : b[i].p;
-        BodyGrabPushBody(g.ai, i, at, o.f[i]);
+        const float share = bodydrag::ShareOf(dt), f[3] = { o.f[i][0] * share, o.f[i][1] * share, o.f[i][2] * share };
+        BodyGrabPushBody(g.ai, i, at, f);
     }
     if (!g.driving) {
         g.driving = true;
         if (g_lines < kMaxLines) {
             ++g_lines;
             LOG("[ATTACH] %s B4 drive ON: %s %d bodies, %.1f kg, the grab on body %d - PD %.1f Hz, strength cap %.0f N (bodygrab's spring "
-                "stands down while PhysAttachDrives)", SideName(side), g.file ? g.file : "?", g.nBodies, o.massKg, g.grabBody, cfg.hz,
-                cfg.maxN);
+                "stands down while PhysAttachDrives) | PX3: the skin point %.0f cm from the palm comes in over %.1f s, damped by mass", SideName(side), g.file ? g.file : "?", g.nBodies, o.massKg, g.grabBody, cfg.hz,
+                cfg.maxN, bodydrag::Len(g.lead) * 100.0f, bodydrag::kComeInS);
         }
     }
     ++g.drives;
@@ -420,7 +429,9 @@ bool PhysArrowShaft(void* obj, void* ai, int parentElem, const float origin[3], 
 int PhysTipRows(const char* norm, const tip::TipRow** rows)
 {
     unsigned f = 0;
-    const int n = tip::FindTips(norm, kTipRows, kTipRowsN, &f);
+    int n = tip::FindTips(norm, kTipRows, kTipRowsN, &f);
+    char whole[64];
+    if (n <= 0 && physdmg::WornBase(norm, whole, sizeof(whole))) { n = tip::FindTips(whole, kTipRows, kTipRowsN, &f); }   // HIT4: a worn pick has the new one's point
     *rows = n > 0 ? kTipRows + f : nullptr;
     return n;
 }

@@ -51,6 +51,8 @@ const std::vector<std::string> kRetiredKeys = {
     "gui_list_walk", "diag_dlss_probe", "diag_maplock_probe",
     "cam_transpose", "cam_order",
     "anim_suppress_bodymod", "anim_suppress_visupdate2",
+    // 2026-12-21 (Jay: "Yes, new cutscene_screen key replacing comfort_cutscene_pitch")
+    "comfort_cutscene_pitch",
     // removal batch 10 (2026-11-15, docs/audit/88_): the item-pose fix + the duck probe
     "item_pose_fix", "item_pose_basis", "item_pose_achieved", "item_pose_max_age_ms", "item_pose_max_jump",
     "item_pose_basis_max_deg", "item_basis_pitch_deg", "item_basis_yaw_deg", "item_basis_roll_deg",

@@ -14,7 +14,7 @@
 #include "boneblend.h"       // ItemMeshName
 #include "impact.h"          // ImpactNoteTouch
 #include "lidhand.h"         // LidObjWorld, LidObjSetVel
-#include "lodge_logic.h"     // PullN
+#include "lodge_logic.h"     // ThrownN
 #include "physattach.h"      // PhysTipRows
 #include "physbody.h"        // BodySkinRead
 #include "physdmg.h"
@@ -263,7 +263,7 @@ bool Land(Flight& f, uintptr_t player, void* ai, int id, const BodySkin& k, cons
     XrayStrike(ai, pl, h.at, vel, fly, f.by, &xr);
     ImpactNoteTouch(ai);
     bool stuck = false;
-    float depth = 0.0f;
+    float depth = 0.0f, holds = 0.0f;
     if (h.tip) {                             // put where it met the skin, as deep as its energy drives it
         float W[12], ax[3], tipNow[3], tipThen[3], axNow[3], H[12];
         wflight::Mix(A, B, h.t, H);
@@ -279,7 +279,9 @@ bool Land(Flight& f, uintptr_t player, void* ai, int id, const BodySkin& k, cons
             pick.boneD = 0.0f;
             pick.hitD = -depth;
             pick.depthM = depth;
-            pick.pullN = lodge::PullN(depth, h.tip->kind != 0);
+            bool hard = false;               // any head or hook on it, as stabstick.cpp asks when it is taken hold of
+            for (int i = 0; i < f.nTips; ++i) { hard = hard || f.tips[i].kind != 0; }
+            pick.pullN = holds = lodge::ThrownN(depth, h.tip->kind != 0, hard);
             strncpy_s(pick.bone, bone, _TRUNCATE);
             strncpy_s(pick.mesh, f.mesh, _TRUNCATE);
             BodyGrabBodyId(ai, &pick.bodyId);
@@ -293,8 +295,8 @@ bool Land(Flight& f, uintptr_t player, void* ai, int id, const BodySkin& k, cons
         wflight::BounceOff(vel, h.n, off);
         LidObjSetVel(f.obj, off);
     }
-    char end[48] = "came off it";
-    if (stuck) { std::snprintf(end, sizeof(end), "STUCK in it, %.0f cm deep", depth * 100.0f); }
+    char end[64] = "came off it";
+    if (stuck) { std::snprintf(end, sizeof(end), "STUCK in it, %.0f cm deep, holds with %.0f N", depth * 100.0f, holds); }
     if (Line()) {
         LOG("[FLIGHT] %s %s -> enemy %d's %s at %.1f m/s (that part of it %.1f): %s, %.2f kg behind it, %.0f J -> %.1f damage (%s), took %.1f%s | x-ray: %s | stagger: %s | %s", ByName(f.by),
             f.mesh[0] ? f.mesh : "an item", id, bone, fly, mps, kind, st.mEff, st.energy, damage, how, took, BodyGrabAiDead(ai) ? ", KILLED" : "", xr, sw, end);

@@ -1107,6 +1107,21 @@ bool HandCollisionNearest(int armIdx, float* gapM, double* atS)
     return true;
 }
 
+// The gravity gloves' enemy rule (trace 20261221_1420): the nearest TRACKED enemy - root element to the shoulders at the last query
+// (Tracked::dist), else the horizontal object gap (bodyXZ). Read only; game thread (the tick's own thread). COST: <= kMaxTracked loads.
+bool HandCollisionNearestEnemyM(float* m)
+{
+    if (!HandCollision || !m || g_resolved != 1) { return false; }
+    float best = -1.0f;
+    for (int i = 0; i < g_nt; ++i) {
+        const float d = g_t[i].dist >= 0.0f ? g_t[i].dist : g_t[i].bodyXZ;
+        if (d >= 0.0f && (best < 0.0f || d < best)) { best = d; }
+    }
+    if (best < 0.0f) { return false; }
+    *m = best;
+    return true;
+}
+
 // COST: the engine's id lookup (one level-tree walk) + the per-update live check (a vftable read, IsDead, the ragdoll read).
 bool HandCollisionRevalidate(const HandContact& c)
 {

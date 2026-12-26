@@ -23,6 +23,7 @@
 // LidHandPoll on the pad thread. They share a seqlocked list and a few interlocked longs only.
 #include "lidhand.h"
 #include "fusehand.h"       // FuseHandTick / FuseHandHolding / FuseHandBusy - the fuse panels by hand (trace 20261204_1118)
+#include "gloveflight_logic.h"  // gglove::EaseSmooth / BlendRigid34 - upstream's glove flight pose (its take path, LidHandGloveTake)
 #include "switchhand.h"     // SwitchHandTick / SwitchHandHolding / SwitchHandBusy - the lever / safe-zone switch by hand (trace 20261209_1435)
 
 #include "boneblend.h"      // RigGripWorldRead (game world grip pose)
@@ -33,7 +34,12 @@
 #include "headpose.h"       // GetHeadPose (the shoulder zone)
 #include "holster.h"        // HolsterZoneLocal, HolsterCenterX / Y / Z, HolsterRadius - the right-shoulder zone
 #include "holster_logic.h"  // holster::kExitScale
+#include "costw.h"
 #include "lidhand_logic.h"
+#include "doorhand_logic.h"   // WEAPONS DH1: doors by the handle
+#include "gripclaim_logic.h"  // gripclaim::kDoor
+#include "handpass.h"         // GripPlaceGivesWay
+#include "door_logic.h"       // D1b: which of a door's words ramp with its swing
 #include "looting.h"        // LootReachM (the same reach as loot by hand)
 #include "looting_logic.h"  // looting::BoxDist
 #include "promptquad.h"     // PromptQuadTick - the in-world prompt, ticked first in LidHandTick (trace 20261123_1356)
@@ -45,7 +51,9 @@
 #include "throwable_logic.h"  // throwable::HandHistory - a carriable's let-go velocity (trace 20261126_1500)
 #include "twohand.h"        // RigTwoHandHaptic - the buzz strength (trace 20261118_1905: reuse, no new key)
 #include "weaponholster_logic.h"
+#include "invkeep.h"   // PackByHand (BP1)
 #include "vest.h"           // VestFreeZoneOf / VestOnStowed - a carried item let go at an empty vest slot goes there
+#include "uvwrap_logic.h"   // WEAPONS UL1: the UV lamp's grip row
 #include "fistswap.h"       // PickupEquip / FistSwapHandEmpty / FistSwapEquip - a grabbed weapon goes straight to the hand
 // the grip throw's catch (plan 2026-12-11-weapon-throw-catch Task 7, trace 20261211_1500_weapon_catch)
 #include "bodygrab.h"       // BodyGrabHandActive - a hand holding a body does not catch
@@ -56,6 +64,7 @@
 #include "weaponhold.h"     // WeaponHoldLive - the select's entry may be the hold's detour (trace 20261211_1250)
 // F5a, the gun throw (trace docs/traces/20261211_1656_gun_throw.md)
 #include "breakout.h"       // BreakoutPlayerGrabbed - no gun throw while a zombie holds the player (as the melee throw)
+#include "climbing.h"       // ClimbOwnsArms - no gun throw while climbing owns the arms (trace 20261223_1320, as the melee throw)
 #include "calibscreen.h"    // CalibScreenActive - nor on the calibration screen
 #include "gunthrow_logic.h" // gthrow::Machine - the gun throw's decision (unit-tested)
 #include "overlay.h"        // OverlayVisible - nor with the mod menu up
@@ -105,6 +114,11 @@ namespace dlvr {
 //      LoadLayerConfig (once-guarded) and never again - a menu change can never strand a carried item, an open lid or a fuse.
 bool  LidByHand = true;       // the value this session runs with (written once at config load)
 bool  LidByHandMenu = true;   // the menu / file value - same compiled default
+// [DEP: gun_throw_enable] required-for=the GUN throw (GunThrowEnable, GunThrowTick) - a tester lost guns to accidental throws (Jay
+//      2026-12-23, trace 20261223_1300). tree=INERT at 0: the tick sees no gun, so no press arms and DropItem is never called; a gun
+//      already in the air is still caught. Off also stops tossing a gun from hand to hand. NEEDS weapon_throw_grip (locked on). The melee
+//      throw and the throwables do not read it. HEADSET only.
+bool  GunThrowEnable = true;
 // [DEP: lid_open_frac] required-for=where the game's own open fires, as a fraction of the lid's open angle (LidOpenFrac). Tier D
 //      (my call 0.5, spec §4.4). tree=INERT at lid_by_hand=0. ALSO the lever / safe-zone switch's flip point (switchhand.cpp, trace
 //      20261209_1435): the game's TurnOn / TurnOff fires at this fraction of the handle's travel from the end it started at.
@@ -113,6 +127,7 @@ float LidOpenFrac = 0.5f;
 bool LidOpenAtGrab = true;
 // D0 (test 6): the log-only door probe (hidden row door_probe)
 bool DoorProbe = true;
+bool DoorPushOpen = true;   // door_push_open (WEAPONS DH1): an open hand, or the held weapon's, that goes into a shut door opens it
 bool DoorGripOpen = true;   // door_grip_open (the push, Jay: "door handles if possible"): a grip at a door's handle runs the game's own open / close
 bool DiagPickupEquip = false;
 bool VestStowProbe = false;
@@ -343,6 +358,7 @@ uintptr_t       g_vtContainer = 0, g_vtItem = 0;
 // world items (trace 20261120_2210): 0 = that class not found by RTTI (named at READY) - only that kind is not taken by hand
 uintptr_t       g_vtDropped = 0, g_vtFlare = 0, g_vtSpawner = 0, g_vtSpawnerR = 0, g_vtSpawnerC = 0;
 uintptr_t       g_vtDoor = 0;   // D0: DoorDI (the door probe)
+uintptr_t       g_vtMovie = 0;  // SD1: InteractiveMovieTrigger (a door into a scene)
 ElemNameFn      g_elemName = nullptr;      // D1 probe v2
 ElemExtLocalFn  g_elemExtLocal = nullptr;  // D1 probe v2
 DropItemFn      g_dropItem = nullptr;    // null = its head bytes do not match (EGL) - a let-go chest / placed item goes home instead
@@ -449,6 +465,14 @@ struct HandState {
     bool     promoteSaid = false;  // the "stays carried / draw waiting" line said once per carry
     bool     waitSaid = false;     // fix list F3a (trace 20261211_1420): the "waits for the game's removal" line said once per carry
     float    backdated = -1.0f;    // fix list F3a: the +1304 the stop call stamped (-1 = not back-dated) - for the CAUGHT line
+    // THE GRAVITY GLOVES' FLIGHT (trace 20261221_1420): this carry was a glove pull - the root elements' worlds just BEFORE the attach
+    // (gloveElem / gloveW0, element order); the placement blends from them to the drawn hand over gloveMs (EaseSmooth), then is today's.
+    bool     gloveFly = false;
+    LONGLONG gloveQpc0 = 0;
+    double   gloveMs = 0.0;
+    int      gloveN = 0;
+    int      gloveElem[kMaxPlaced] = {};
+    float    gloveW0[kMaxPlaced][12] = {};
 };
 HandState g_hand[2];            // 0 = right, 1 = left (RigGripWorldRead's sides)
 volatile LONG g_busy[2] = {};   // tick -> pad: this hand owns a lid / item, or is next to one
@@ -547,6 +571,18 @@ bool SafeParentWorld(void* obj, int elem, float out[12])
     __try {
         const int p = g_getParent(obj, elem);
         const float* m = p >= 0 ? g_getWorldElem(obj, p) : g_getXform(static_cast<char*>(obj) + kCtlObjOff);
+        if (!m) { return false; }
+        memcpy(out, m, 12 * sizeof(float));
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// An element's own world (the gravity gloves' flight start, trace 20261221_1420) - the same reader SafeParentWorld uses.
+bool SafeElemWorld(void* obj, int elem, float out[12])
+{
+    if (!g_getWorldElem || !obj) { return false; }
+    __try {
+        const float* m = g_getWorldElem(obj, elem);
         if (!m) { return false; }
         memcpy(out, m, 12 * sizeof(float));
         return true;
@@ -721,6 +757,13 @@ bool     g_catchIdOk = false;
 bool     g_catchIgn = false;       // fix list F1 (trace 20261211_1420): the tracked item's 3 s player ignore is set (removed at its end)
 void*    g_catchIgnObj = nullptr;  // ... on this item
 void*    g_catchTake[2] = {};      // this tick's caught item per hand (0 right, 1 left) - the per-hand take block takes it
+// THE GRAVITY GLOVES' TAKE (trace 20261221_1420): GravGloveTick (game thread, before the hands) names one item per hand; the per-hand take
+// block takes it this tick (as the catch, without the catch's stop / back-date and without a grip edge). Result read by LidHandGloveResult.
+void*       g_gloveTake[2] = {};
+int         g_gloveKind[2] = {};
+double      g_gloveFlightMs[2] = {};
+int         g_gloveResult[2] = {};   // 0 none, 1 taken, -1 refused
+const char* g_gloveWhy[2] = {};
 float    g_catchDist[2] = {};
 volatile LONG g_nCatch = 0, g_nCatchEnd = 0, g_nDrawn = 0;
 
@@ -1064,6 +1107,17 @@ bool CarriableNow(void* obj, void* player)
     }
     return yes;
 }
+// THE ITEM KINDS (trace 20261120_2210, INV-758) - one rule for LidHandOnNearby and the gravity gloves (trace 20261221_1420): a chest item,
+// a DroppedItem / Flare, a placed spawner (it IS the item), a carriable the game would let the player take NOW; -1 = none of them. A
+// container is tested by the caller first. player == nullptr never asks the carriable test (CarriableNow refuses without a player).
+int ItemKindOf(void* obj, void* player)
+{
+    return IsVt(obj, g_vtItem) ? static_cast<int>(lh::ItemKind::Chest)
+         : (IsVt(obj, g_vtDropped) || IsVt(obj, g_vtFlare)) ? static_cast<int>(lh::ItemKind::Dropped)
+         : (IsVt(obj, g_vtSpawner) || IsVt(obj, g_vtSpawnerR) || IsVt(obj, g_vtSpawnerC)) ? static_cast<int>(lh::ItemKind::Spawner)
+         : CarriableNow(obj, player) ? static_cast<int>(lh::ItemKind::Carriable)
+         : -1;
+}
 // QPC ticks -> ms (the rig's grip read carries its QPC)
 double QpcMs(long long qpc)
 {
@@ -1204,6 +1258,15 @@ bool InvSnapshot(InvSnap& s)
     }
     return true;
 }
+// BP1: the game's own count (+BD1810..: category 4, both quick-slot words negative)
+bool PackCountOne(uintptr_t entry, int* n)
+{
+    __try {
+        if (*reinterpret_cast<const short*>(entry + 0x112) < 0 && *reinterpret_cast<const short*>(entry + 0x110) < 0) { ++*n; }
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 bool IsVt(void* obj, uintptr_t vt)
 {
     uintptr_t v = 0;
@@ -1308,6 +1371,7 @@ bool Ready()
         g_vtSpawnerC = RttiFindVtable(gdb, ".?AVChallengeItemSpawner@@", 0, &t[4]);
         int tDoor = -1;
         g_vtDoor = RttiFindVtable(gdb, ".?AVDoorDI@@", 0, &tDoor);   // D0: the door probe (0 = no DOOR lines)
+        g_vtMovie = RttiFindVtable(gdb, ".?AVInteractiveMovieTrigger@@", 0, &tDoor);
         void* dp = reinterpret_cast<void*>(gdb + DLVR_LID_GD_RVA(kDropItemRva));
         g_dropItem = DropHeadOk(static_cast<const unsigned char*>(dp)) ? reinterpret_cast<DropItemFn>(dp) : nullptr;
         g_setXform = reinterpret_cast<SetXformFn>(GetProcAddress(en, "?SetWorldXform@IControlObject@@QEAAXAEBVmtx34@@@Z"));
@@ -2043,7 +2107,13 @@ bool StowItem(void* player, void* item, lh::ItemKind kind, int vestZone, uintptr
     const PickupSelection selBefore = ReadPickupSelection(reinterpret_cast<uintptr_t>(player));
     VestStackDetails detailsBefore[8] = {}, detailsAfter[8] = {};
     const int nBefore = vestZone >= 0 ? CaptureVestStackDetails(before, beforeOk && before.n < kMaxInv, id, detailsBefore) : 0;
-    const bool called = SafeExecute(player, item);
+    bool called = false;
+    if (takenEntry) {   // BP1: into the hand - a full backpack is no reason to refuse it
+        PackByHand byHand;
+        called = SafeExecute(player, item);
+    } else {
+        called = SafeExecute(player, item);
+    }
     const bool afterOk = InvSnapshot(after);
     const PickupSelection selAfter = ReadPickupSelection(reinterpret_cast<uintptr_t>(player));
     const int nAfter = vestZone >= 0 ? CaptureVestStackDetails(after, afterOk && after.n < kMaxInv, id, detailsAfter) : 0;
@@ -2114,7 +2184,8 @@ void PromoteTake(int side, void* item, bool pass, const char* tail)
 {
     static InvSnap s_b, s_a;   // ~8 KB each - static (game thread only), as TakeAndDrop's
     const bool snapB = InvSnapshot(s_b);
-    const bool took = SafeExecute(g_player, item);
+    bool took = false;
+    { PackByHand byHand; took = SafeExecute(g_player, item); }   // BP1: a catch is a take by hand too
     const bool snapA = InvSnapshot(s_a);
     void* added = nullptr;
     int nNew = 0;
@@ -2220,6 +2291,7 @@ void ReleaseItem(int side, bool lost, bool explodedLive = false, bool promote = 
 {
     HandState& H = g_hand[side];
     if (!H.item) { return; }
+    H.gloveFly = false;   // a glove pull let go mid-flight (trace 20261221_1420): today's let-go below, no more blend
     void* item = H.item;
     if (lost) {
         HandCarryForget(H.carry, "lidhand: the container left the opened state");
@@ -2354,8 +2426,8 @@ void ReleaseItem(int side, bool lost, bool explodedLive = false, bool promote = 
                 if (ok && entry) {
                     FistSwapEquip(reinterpret_cast<uintptr_t>(g_player), side, entry, "physical pickup");
                 } else {
-                    LOG("lidhand: [PICKUP-EQUIP] EQUIP %s hand NOT DONE: take %s, inventory entry %s - the weapon is in the inventory",
-                        kSideName[side], ok ? "called" : "FAULTED", entry ? "found" : "NOT identified (snapshot ambiguous)");
+                    LOG("lidhand: [PICKUP-EQUIP] *** EQUIP %s hand NOT DONE: take %s, %s ***", kSideName[side], ok ? "called" : "FAULTED",
+                        entry ? "its entry was found" : "nothing new in the inventory: the game REFUSED the weapon, it lies where it was let go");
                 }
             }
             // THE STOW BUZZ (trace 20261124_1910, Jay: "Need haptic response for item stowing"): the take's pulse on the stowing hand,
@@ -2480,7 +2552,7 @@ void CatchTick()
         g_catchIgn = false;   // F1: an ignore left set ends by the game's own expiry (<= 3 s)
         return;
     }
-    WeaponCatchLandProbeTick();   // fix list F1c (trace 20261211_1420): the landing probe's install - one load once live
+    // (the landing detour's install moved to LidHandTick - trace 20261221_1000: the landing take rides lid_by_hand, not this switch)
     const dlvr::wcatch::Params prm{ LootReachM, dlvr::wcatch::kMaxTrackMs };
     dlvr::wcatch::Input in{};
     for (int h = 0; h < 2; ++h) {   // the decision's order: 0 left, 1 right
@@ -2694,7 +2766,7 @@ void GunThrowTick()
     const bool gunLeft = WeaponHandLeftGun();
     const int gside = gunLeft ? 1 : 0;
     const Hand ghand = gunLeft ? kLeftHand : kRightHand;
-    if (WeaponThrowGrip && g_gunOk && kind == 2 && cls && std::strcmp(cls, "FireWeaponVis") == 0 && (!WeaponHandLeft() || gunLeft)) {
+    if (GunThrowEnable && WeaponThrowGrip && g_gunOk && kind == 2 && cls && std::strcmp(cls, "FireWeaponVis") == 0 && (!WeaponHandLeft() || gunLeft)) {
         type = SafeHand0Type(g_player);
         gun = type >= 0 && type < 64 && ((kFirearmMask >> type) & 1ULL) != 0 && type != kCrossbowType;
         static bool s_xbowSaid = false;
@@ -2706,7 +2778,9 @@ void GunThrowTick()
     }
     // Fed as NO gun - the melee throw's refusals (meleethrow.cpp ThrowFrame): the hold armed (a thrown weapon not removed yet), a throwable
     // busy (ruling R24), the right hand holding a body or a carried / caught item, the player grabbed, the mod menu / calibration screen.
-    const bool blocked = gun && (WeaponHoldArmed() || ThrowableBusy() || BodyGrabHandActive(ghand) || BreakoutPlayerGrabbed() ||
+    // Climbing (trace 20261223_1320; a tester lost guns, Jay "Yes"): a press free at its start can be claimed by climbing later, and the
+    // let-go's push then threw the gun - an armed throw ends as CancelNoGun, a press begun in a climb never arms.
+    const bool blocked = gun && (ClimbOwnsArms() || WeaponHoldArmed() || ThrowableBusy() || BodyGrabHandActive(ghand) || BreakoutPlayerGrabbed() ||
                                  g_hand[gside].item != nullptr || OverlayVisible() || CalibScreenActive());
     dlvr::gthrow::Input in;
     in.tMs = now;
@@ -2887,53 +2961,357 @@ void DoorProbeGrip(int side, const float hw[3])
         !pickOk ? "unread" : pick == reinterpret_cast<uintptr_t>(best) ? "THIS door" : pick ? "something else" : "none", n);
 }
 
-// DOORS BY THE HANDLE (the push; test 7's probe: every school door swings 90 deg about a vertical line at one edge, its parts with it):
-// a grip that closes at a door's handle - within kDoorGripM of its box, at handle height (0.7 - 1.5 m over its bottom) and away from its
-// middle (an edge, kDoorEdgeM) - with an empty hand runs the game's own execute, once, when the game's CanExecute agrees: the game swings
-// the door its own way (open or closed), a locked one is refused by the game. Any controller: it is the grip. Game thread.
-void DoorGripOpenTry(int side, const float hw[3])
+// DOORS BY THE HANDLE (WEAPONS DH1, round 19; the rules are doorhand_logic.h). An empty hand's grip within 0.20 m of the door's handle part (else of
+// its free edge at 1.0 m), or at the leaf's edge as before, runs the game's own execute once, when its CanExecute agrees: the game swings the door
+// its own way. The press is the door's (LidHandPoll / LidHandDoorPollLate, on the pad): no holster, loot query or bumper gets it too. An open hand or
+// the held weapon's that goes into a SHUT door (state 2, action 6) at the handle's half does the same. While the grip is held the hand is drawn on
+// the handle (LidHandDoorPin). Nothing is written to the door. Everything here runs on the game thread, but for the volatile words.
+struct DoorInfo {
+    void* obj = nullptr;
+    int   gid = -1;
+    int   leafElem = -1, nHandle = 0;
+    int   handleElem[4] = {};
+    float handleAt[4][3] = {};      // in that element's own frame
+    doorhand::Leaf leaf;
+    float was[12] = {};             // the leaf's last world matrix
+    ULONGLONG movedMs = 0, calledMs = 0;
+    char  mesh[64] = "(name not read)";
+};
+DoorInfo g_doorInfo[kDoorProbeRing];
+struct DoorSide {
+    doorhand::Approach approach;
+    doorhand::Push push;
+    void* pushDoor = nullptr;
+    bool  down = false;
+    ULONGLONG pressMs = 0;          // != 0: this press near a door is not answered for yet
+    float pressM = -1.0f, pressBoxM = -1.0f;
+    doorhand::Why pressWhy = doorhand::Why::None;
+    DoorInfo* pressDoor = nullptr;
+    DoorInfo* cand = nullptr;
+    float hwWas[3] = {}, mps = 0.0f;
+    ULONGLONG hwMs = 0;
+    ULONGLONG tick2Ms = 0;          // the locked door's second tick is due
+    bool  storyWas = false;         // SD1: the hand was at a story door last tick
+    // the hold (drawing only)
+    DoorInfo* hold = nullptr;
+    float holdAt[3] = {};
+};
+DoorSide g_doorSide[2];
+struct DoorWatch { DoorInfo* d = nullptr; ULONGLONG at = 0; int state = -1; const char* how = ""; } g_doorWatch;
+// game -> pad: the hand's distance to a door that would take its grip (mm, -1 = none), and when that was
+volatile LONG   g_doorMm[2] = { -1, -1 }, g_doorAtHandle[2] = {};
+volatile LONG64 g_doorMs[2] = {};
+volatile LONG64 g_useTapUntil = 0;                       // SD1, game -> pad: hold the use button until then
+volatile LONG   g_doorReq[2] = {}, g_doorOwns[2] = {};   // pad -> game: a press is the door's (once) / while it is held
+doorhand::Press g_doorPress[2];                          // pad thread
+LONG g_doorLines = 0;
+bool DoorSay() { return g_doorLines++ < 400; }
+
+bool DoorElemRead(void* obj, int e, char* name, size_t cap, float ext[8])
 {
-    constexpr float kDoorGripM = 0.12f, kDoorEdgeM = 0.25f;
-    if (!DoorGripOpen || !g_vtDoor || !g_player || !FistSwapHandEmpty(reinterpret_cast<uintptr_t>(static_cast<void*>(g_player)), side) || g_carried[side]) { return; }
-    void* best = nullptr;
-    float bd = 1.0e9f;
-    for (int k = 0; k < kDoorProbeRing; ++k) {
-        void* obj = g_doorSeen[k];
-        float b[6];
-        if (!obj || !IsVt(obj, g_vtDoor) || !SafeBox(obj, b)) { continue; }
-        const float up = hw[1] - b[1];
-        const float cx = (b[0] + b[3]) * 0.5f, cz = (b[2] + b[5]) * 0.5f;
-        const float off = std::sqrt((hw[0] - cx) * (hw[0] - cx) + (hw[2] - cz) * (hw[2] - cz));
-        const float d = looting::BoxDist(b, hw);
-        if (up < 0.7f || up > 1.5f || off < kDoorEdgeM || d > kDoorGripM) { continue; }
-        if (d < bd) { bd = d; best = obj; }
+    name[0] = 0;
+    __try {
+        if (g_elemName) { const char* p = g_elemName(obj, e); if (p) { strncpy_s(name, cap, p, _TRUNCATE); } }
+        return g_elemExtLocal && g_elemExtLocal(obj, ext, e) != nullptr;
     }
-    if (!best) { return; }
-    static void* s_last = nullptr;
-    static ULONGLONG s_lastMs = 0;
-    const ULONGLONG now = GetTickCount64();
-    if (best == s_last && now - s_lastMs < 1200) { return; }   // the game's swing runs: one grip, one call
-    int action = -1;
-    const bool aOk = SafeAction(best, g_player, &action);
-    bool ce = false;
-    const bool ceOk = aOk && SafeCanExecute(best, g_player, action, &ce);
-    const int s0 = State(best);
-    bool called = false;
-    if (ceOk && ce) { called = SafeExecute(g_player, best); }
-    s_last = best;
-    s_lastMs = now;
-    if (called) { PulseController(side == 0 ? kRightHand : kLeftHand, 0.5f, 40); }
-    char mesh[96] = "(name not read)";
-    if (g_getMeshName) { SafeMeshName(best, mesh, sizeof(mesh)); }
-    static LONG s_n = 0;
-    if (InterlockedIncrement(&s_n) <= 60) {
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// the door's parts, read once per object (its engine id: a freed block can hold another door)
+DoorInfo* DoorInfoOf(void* obj)
+{
+    int gid = -1;
+    bool dying = false;
+    if (!ObjIdentity(obj, &gid, &dying) || dying) { return nullptr; }
+    DoorInfo* slot = nullptr;
+    for (DoorInfo& d : g_doorInfo) {
+        if (d.obj == obj && d.gid == gid) { return &d; }
+        if (d.obj == obj) { slot = &d; }
+    }
+    static int s_next = 0;
+    if (!slot) { slot = &g_doorInfo[s_next++ % kDoorProbeRing]; }
+    for (DoorSide& s : g_doorSide) {   // nothing keeps pointing at what this slot was
+        if (s.hold == slot) { s.hold = nullptr; }
+        if (s.cand == slot) { s.cand = nullptr; }
+        if (s.pressDoor == slot) { s.pressDoor = nullptr; s.pressMs = 0; }
+    }
+    if (g_doorWatch.d == slot) { g_doorWatch = DoorWatch{}; }
+    *slot = DoorInfo{};
+    DoorInfo& d = *slot;
+    d.obj = obj;
+    d.gid = gid;
+    if (g_getMeshName) { SafeMeshName(obj, d.mesh, sizeof(d.mesh)); }
+    int n = 0;
+    SafeElemNum(obj, &n);
+    for (int e = 0; e < n && e < 16; ++e) {
+        char name[64];
+        float ext[8] = {};
+        const bool ok = DoorElemRead(obj, e, name, sizeof(name), ext);
+        if (ok && (d.leafElem < 0 || std::strcmp(name, "bone_door") == 0)) {
+            doorhand::Leaf f;
+            for (int k = 0; k < 3; ++k) { f.lo[k] = ext[k]; f.hi[k] = ext[3 + k]; }
+            if (f.Ok()) { d.leaf = f; d.leafElem = e; }
+        }
+        if (doorhand::IsHandlePart(name) && d.nHandle < 4) {
+            d.handleElem[d.nHandle] = e;
+            // the animated handle's middle; the others are points already
+            if (ok && std::strcmp(name, "bone_handle") == 0) { for (int k = 0; k < 3; ++k) { d.handleAt[d.nHandle][k] = 0.5f * (ext[k] + ext[3 + k]); } }
+            ++d.nHandle;
+        }
+    }
+    if (d.nHandle == 0 && d.leafElem >= 0) {
+        d.handleElem[0] = d.leafElem;
+        doorhand::EdgeHandle(d.leaf, d.handleAt[0]);
+        d.nHandle = 1;
+    }
+    float W[12];
+    if (d.leafElem >= 0 && SafeElemWorld(obj, d.leafElem, W)) { memcpy(d.was, W, sizeof(W)); }
+    if (DoorSay()) {
         // [PROBE: DOORGRIP] gate=door_grip_open  site=HEADSET  log-only=no
-        LOG("lidhand: [DOORGRIP] %s hand at the handle of door %p '%s' (%.2f m from its box): action %d%s, CanExecute %s, execute %s, state %d -> %d",
-            kSideName[side], best, mesh, bd, action, aOk ? "" : " (*** NOT READ ***)", !ceOk ? "*** NOT READ ***" : ce ? "1" : "0 (the game refuses: locked / blocked)",
-            called ? "called - the game swings it" : (ceOk && ce) ? "*** FAULTED ***" : "not called", s0, State(best));
+        LOG("lidhand: [DOORGRIP] HANDLE of door %p '%s': %d point(s), %s | leaf part %d, %.2f x %.2f m", obj, d.mesh, d.nHandle,
+            d.nHandle == 0 ? "*** none, the box rule only ***" : d.leafElem >= 0 && d.handleElem[0] == d.leafElem ? "the free edge at 1.0 m (no handle part)"
+            : "from its handle part", d.leafElem, d.leaf.hi[0] - d.leaf.lo[0], d.leaf.hi[1] - d.leaf.lo[1]);
+    }
+    return slot;
+}
+
+float DoorHandleDist(const DoorInfo& d, const float hw[3])
+{
+    float best = -1.0f;
+    for (int k = 0; k < d.nHandle; ++k) {
+        float W[12], p[3];
+        if (!SafeElemWorld(d.obj, d.handleElem[k], W)) { continue; }
+        doorhand::ToWorld(W, d.handleAt[k], p);
+        const float m = doorhand::Dist(p, hw);
+        if (best < 0.0f || m < best) { best = m; }
+    }
+    return best;
+}
+
+bool DoorAlive(const DoorInfo* d)
+{
+    int gid = -1;
+    bool dying = false;
+    return d && d->obj && IsVt(d->obj, g_vtDoor) && ObjIdentity(d->obj, &gid, &dying) && !dying && gid == d->gid;
+}
+
+doorhand::Why DoorUsable(const DoorInfo& d, ULONGLONG now, int* action, int* state)
+{
+    *state = State(d.obj);
+    *action = -1;
+    if (d.movedMs && now - d.movedMs < 200) { return doorhand::Why::Swings; }
+    if (d.calledMs && now - d.calledMs < 400) { return doorhand::Why::Again; }
+    if (*state == doorhand::kStateLocked) { return doorhand::Why::Locked; }
+    bool ce = false;
+    if (!SafeAction(d.obj, g_player, action) || !SafeCanExecute(d.obj, g_player, *action, &ce)) { return doorhand::Why::Unread; }
+    return ce ? doorhand::Why::None : doorhand::Why::Refused;
+}
+
+void DoorCall(DoorInfo& d, int side, const char* how, float m, int action, int state, ULONGLONG now)
+{
+    const bool called = SafeExecute(g_player, d.obj);
+    d.calledMs = now;
+    if (called) { PulseController(side == 0 ? kRightHand : kLeftHand, 0.5f, 40); }
+    g_doorWatch = DoorWatch{ &d, now, state, how };
+    if (DoorSay()) {
+        // [PROBE: DOORGRIP] gate=door_grip_open  site=HEADSET  log-only=no
+        LOG("lidhand: [DOORGRIP] %s hand %s door %p '%s' (%.2f m): action %d, CanExecute 1, execute %s, state %d -> %d", kSideName[side], how, d.obj,
+            d.mesh, m, action, called ? "called" : "*** FAULTED ***", state, State(d.obj));
     }
 }
 
+// once per tick, before the hands: the doors near a hand, whether they move, and what the last call did
+int DoorNearTick(const float hands[2][3], const bool have[2], ULONGLONG now, DoorInfo* out[4])
+{
+    int n = 0;
+    for (int k = 0; k < kDoorProbeRing && n < 4; ++k) {
+        void* obj = g_doorSeen[k];
+        float b[6];
+        if (!obj || !IsVt(obj, g_vtDoor) || !SafeBox(obj, b)) { continue; }
+        const float m = std::fmin(have[0] ? looting::BoxDist(b, hands[0]) : 9.0f, have[1] ? looting::BoxDist(b, hands[1]) : 9.0f);
+        if (m > 1.0f) { continue; }
+        DoorInfo* d = DoorInfoOf(obj);
+        if (!d) { continue; }
+        float W[12];
+        if (d->leafElem >= 0 && SafeElemWorld(obj, d->leafElem, W)) {
+            float most = 0.0f;
+            for (int i = 0; i < 12; ++i) { most = std::fmax(most, std::fabs(W[i] - d->was[i])); }
+            if (most > 0.002f) { d->movedMs = now; }
+            memcpy(d->was, W, sizeof(W));
+        }
+        out[n++] = d;
+    }
+    if (g_doorWatch.d && now - g_doorWatch.at > 700) {
+        const DoorInfo* d = g_doorWatch.d;
+        if (DoorAlive(d) && DoorSay()) {
+            const bool moved = d->movedMs > g_doorWatch.at;
+            const int s = State(d->obj);
+            // test 16: 'metal_door_a' took the call (action 68, state 21) and nothing moved - the old line said "the game swings it"
+            LOG("lidhand: [DOORGRIP] RESULT door %p '%s' 0.7 s after it was %s: state %d -> %d, the leaf %s", d->obj, d->mesh, g_doorWatch.how, g_doorWatch.state, s,
+                moved ? "SWINGS" : s != g_doorWatch.state ? "has not moved, its state changed" : "*** HAS NOT MOVED, nothing changed ***");
+        }
+        g_doorWatch = DoorWatch{};
+    }
+    return n;
+}
+
+// SD1 (MAIN, round 20). Test 17, 09:27:28: the door into the next scene is no DoorDI but an InteractiveMovieTrigger ('helper_box_a.msh', action 6
+// "Open"), which only the game's X takes; the grip on its handle became a climbing hold (09:27:31). While the game itself OFFERS such a trigger (its
+// pick: the player stands at it and looks at it) an empty hand within kStoryDoorM of its box takes it: the press is the door's, no climb starts, and
+// the game gets its own X. nullptr = none; *m = the hand's distance when one is offered (-1 = none is).
+void* StoryDoorOffered(const float hw[3], float* m)
+{
+    *m = -1.0f;
+    uintptr_t h = 0, pick = 0;
+    const uintptr_t pl = reinterpret_cast<uintptr_t>(g_player);
+    if (!g_vtMovie || !pl || !ReadPtr(pl + 5272, &h) || !h || !ReadPtr(pl + 5280, &pick) || !pick) { return nullptr; }
+    void* obj = reinterpret_cast<void*>(pick);
+    float b[6];
+    if (!IsVt(obj, g_vtMovie) || !SafeBox(obj, b)) { return nullptr; }
+    *m = looting::BoxDist(b, hw);
+    if (*m > doorhand::kStoryDoorM) { return nullptr; }
+    int action = -1;
+    bool ce = false;
+    if (!SafeAction(obj, g_player, &action) || action != doorhand::kActionOpen || !SafeCanExecute(obj, g_player, action, &ce) || !ce) { return nullptr; }
+    return obj;
+}
+
+void DoorHandTick(int side, bool haveHand, const float hw[3], bool down, bool busyHand, DoorInfo* const* doors, int nDoors, ULONGLONG now)
+{
+    using doorhand::Why;
+    DoorSide& s = g_doorSide[side];
+    const Hand hand = side == 0 ? kRightHand : kLeftHand;
+    if (s.tick2Ms && now >= s.tick2Ms) { s.tick2Ms = 0; PulseController(hand, 0.8f, 30); }
+    const bool edge = down && !s.down;
+    s.down = down;
+    s.cand = nullptr;
+    float anchor[3], cby, sby, head[3];
+    if (!haveHand || !RigTrackingFrameRead(anchor, &cby, &sby, head, nullptr)) {
+        InterlockedExchange(&g_doorMm[side], -1);
+        InterlockedExchange(&g_doorAtHandle[side], 0);
+        InterlockedExchange(&g_doorReq[side], 0);
+        s.hold = nullptr;
+        s.pressMs = 0;
+        return;
+    }
+    // the hand's own speed, from the head (a walk past a door is no approach)
+    const float own[3] = { hw[0] - anchor[0], hw[1] - anchor[1], hw[2] - anchor[2] };
+    if (!s.hwMs || now - s.hwMs > 200) { s.hwMs = now; memcpy(s.hwWas, hw, sizeof(s.hwWas)); s.mps = 0.0f; }
+    else if (now - s.hwMs >= 30) {
+        s.mps = doorhand::Dist(hw, s.hwWas) * 1000.0f / static_cast<float>(now - s.hwMs);
+        s.hwMs = now;
+        memcpy(s.hwWas, hw, sizeof(s.hwWas));
+    }
+    const bool empty = FistSwapHandEmpty(reinterpret_cast<uintptr_t>(g_player), side);
+    const Why hands = ClimbOwnsArms() ? Why::Climbs : g_carried[side] || BodyGrabHandActive(hand) ? Why::Carries : busyHand || g_busy[side] ? Why::Busy
+                    : !empty ? Why::HandFull : Why::None;
+    // the nearest door: by the handle first, else by the box rule
+    DoorInfo* best = nullptr;
+    DoorInfo* nearest = nullptr;
+    float bestM = 9.0f, nearM = 9.0f, nearHandleM = -1.0f, handleM = -1.0f;
+    bool atHandle = false;
+    for (int k = 0; k < nDoors; ++k) {
+        float b[6];
+        if (!SafeBox(doors[k]->obj, b)) { continue; }
+        const float hm = DoorHandleDist(*doors[k], hw), bm = looting::BoxDist(b, hw);
+        const float cx = (b[0] + b[3]) * 0.5f, cz = (b[2] + b[5]) * 0.5f;
+        const float off = std::sqrt((hw[0] - cx) * (hw[0] - cx) + (hw[2] - cz) * (hw[2] - cz));
+        if (bm < nearM) { nearM = bm; nearest = doors[k]; nearHandleM = hm; }
+        if (hm >= 0.0f && (handleM < 0.0f || hm < handleM)) { handleM = hm; }
+        const bool h = hm >= 0.0f && hm <= doorhand::kHandleM;
+        if (!h && !doorhand::BoxRule(hw[1] - b[1], off, bm)) { continue; }
+        const float m = h ? hm : bm;
+        if ((h && !atHandle) || (h == atHandle && m < bestM)) { best = doors[k]; bestM = m; atHandle = h; }
+    }
+    int action = -1, state = -1;
+    const Why door = best ? DoorUsable(*best, now, &action, &state) : Why::TooFar;
+    s.cand = hands == Why::None ? best : nullptr;
+    float storyM = -1.0f;
+    void* const story = hands == Why::None && !best ? StoryDoorOffered(hw, &storyM) : nullptr;
+    InterlockedExchange(&g_doorMm[side], s.cand ? static_cast<LONG>(bestM * 1000.0f) : story ? static_cast<LONG>(storyM * 1000.0f) : -1);
+    InterlockedExchange(&g_doorAtHandle[side], story || (s.cand && atHandle) ? 1 : 0);
+    if (story && !s.storyWas && !down) {
+        PulseController(hand, 0.25f, 15);
+        if (DoorSay()) { LOG("lidhand: [STORYDOOR] AT DOOR %s hand, %.2f m from the box of trigger %p the game offers to open: one tick", kSideName[side], storyM, story); }
+    }
+    s.storyWas = story != nullptr;
+    if (story && InterlockedExchange(&g_doorReq[side], 0)) {
+        InterlockedExchange64(&g_useTapUntil, static_cast<LONG64>(now + doorhand::kUseTapMs));
+        PulseController(hand, 0.5f, 40);
+        if (DoorSay()) {
+            LOG("lidhand: [STORYDOOR] OPENS by the %s hand's grip, %.2f m from its box: trigger %p, the game's own use button for %llu ms", kSideName[side],
+                storyM, story, doorhand::kUseTapMs);
+        }
+    } else if (edge && storyM > doorhand::kStoryDoorM && storyM < 3.0f && DoorSay()) {
+        LOG("lidhand: [STORYDOOR] %s press %.2f m from the box of a door the game offers: too far (reach %.2f)", kSideName[side], storyM, doorhand::kStoryDoorM);
+    }
+    InterlockedExchange64(&g_doorMs[side], static_cast<LONG64>(now));
+    const bool just = door == Why::Swings || door == Why::Again;   // it has just been used: the approach has had its say
+    if (s.approach.Step(hands == Why::None && (door == Why::None || !best || just) ? handleM : -1.0f, s.mps, !down && !just, now)) {
+        PulseController(hand, 0.25f, 15);
+        if (DoorSay()) { LOG("lidhand: [DOORGRIP] AT HANDLE %s hand, %.2f m from the handle of a door it can use: one tick", kSideName[side], handleM); }
+    }
+    if (edge && nearest && nearM <= doorhand::kSayM) {
+        s.pressMs = now;
+        s.pressDoor = nearest;
+        s.pressM = nearHandleM;
+        s.pressBoxM = nearM;
+        s.pressWhy = hands != Why::None ? hands : best ? Why::None : Why::TooFar;
+    }
+    if (InterlockedExchange(&g_doorReq[side], 0) && s.cand) {
+        s.pressMs = 0;
+        if (atHandle && best->leafElem >= 0) {
+            float W[12];
+            if (SafeElemWorld(best->obj, best->leafElem, W)) { doorhand::ToLocal(W, hw, s.holdAt); s.hold = best; }
+        }
+        if (door == Why::None) { DoorCall(*best, side, atHandle ? "GRIPS the handle of" : "grips the edge of", bestM, action, state, now); }
+        else {
+            if (door == Why::Locked || door == Why::Refused) { PulseController(hand, 0.8f, 30); s.tick2Ms = now + 110; }
+            if (DoorSay()) {
+                LOG("lidhand: [DOORGRIP] %s hand at door %p '%s' (%.2f m): NOTHING - %s | state %d, action %d", kSideName[side], best->obj, best->mesh, bestM,
+                    doorhand::Text(door), state, action);
+            }
+        }
+    }
+    // a press near a door that did nothing: why, once, when it can no longer become the door's
+    if (s.pressMs && (now - s.pressMs > doorhand::Press::kLateMs + 60 || !down)) {
+        const Why w = s.pressWhy != Why::None ? s.pressWhy : Why::Owned;
+        if (s.pressDoor && DoorSay()) {
+            LOG("lidhand: [DOORGRIP] %s press %.2f m from door '%s' (its handle %.2f m): NOTHING - %s", kSideName[side], s.pressBoxM, s.pressDoor->mesh, s.pressM,
+                doorhand::Text(w));
+        }
+        s.pressMs = 0;
+    }
+    // the hold: until the grip opens, or the door has taken the handle out of reach
+    if (s.hold) {
+        float W[12], p[3];
+        if (!down || !DoorAlive(s.hold) || !SafeElemWorld(s.hold->obj, s.hold->leafElem, W)) { s.hold = nullptr; }
+        else {
+            doorhand::ToWorld(W, s.holdAt, p);
+            if (doorhand::HoldOver(doorhand::Dist(p, anchor), doorhand::Dist(p, hw))) { s.hold = nullptr; }
+        }
+    }
+    // the push
+    float sq = 0.0f;
+    const bool free = !ClimbOwnsArms() && !g_carried[side] && !BodyGrabHandActive(hand) && !busyHand && !OverlayVisible() &&
+                      (!empty || !GetControllerSqueeze(hand, sq) || sq < 0.35f);
+    float W[12], l[3], hl[3], gap = 0.0f;
+    if (DoorPushOpen && free && nearest && nearM < 0.5f && nearest->leafElem >= 0 && SafeElemWorld(nearest->obj, nearest->leafElem, W)) {
+        if (s.pushDoor != nearest->obj) { s.push = doorhand::Push{}; s.pushDoor = nearest->obj; }
+        doorhand::ToLocal(W, hw, l);
+        doorhand::ToLocal(W, anchor, hl);
+        int pa = -1, ps = -1;
+        const bool can = doorhand::HandleHalf(nearest->leaf, l) && doorhand::FaceGap(nearest->leaf, hl[2], l[2], &gap) && State(nearest->obj) == doorhand::kStateClosed &&
+                         DoorUsable(*nearest, now, &pa, &ps) == Why::None && pa == doorhand::kActionOpen;
+        const float toHead = hl[2] > 0.0f ? 1.0f : -1.0f;
+        const float along = toHead * (W[2] * own[0] + W[6] * own[1] + W[10] * own[2]);
+        if (s.push.Step(can, gap, along, now)) {
+            const float mps = s.push.mps;
+            DoorCall(*nearest, side, empty ? "PUSHES" : "PUSHES (with what it holds)", gap, pa, ps, now);
+            if (DoorSay()) { LOG("lidhand: [DOORGRIP] PUSH %s hand into the leaf at %.1f m/s, %.2f m from the hinge line", kSideName[side], mps, std::fabs(l[0])); }
+        }
+    } else { s.push = doorhand::Push{}; s.pushDoor = nullptr; }
+}
 // ---- D1 PROBE v2 (test 7; MAIN 2026-12-18 "D1 step 1: YES"): LOG ONLY - nothing is written to a door. The school doors have no
 // bone_door / bone_handle (D0), so the hinge is MEASURED from the game's own swing. HUD side (DoorProbe2Parts, from DoorProbeOnGather):
 // per door once, its world xform and every part's name / parent / local extents / local position ([DOORPROBE2] WHOLE, [DOORPROBE2]
@@ -3042,6 +3420,152 @@ struct Door2Swing {
     int     nSeries = 0;
 };
 Door2Swing g_door2;
+
+// D1b, STEP 3a (log only; rides on door_probe): how the game drives the swing. The DoorDI's first 0x800 bytes are copied at the start and
+// every 0.1 s, and each float that ramped one way to 90 / 1.5708 / 1 / 0 is logged ([DOORPROBE2] RAMP); its physics before and after
+// (BODY); then 3 s of the still door: is its xform changed again, and which of its words go on changing (STILL).
+constexpr int kDoor3Words = 0x800 / 4;
+float g_door3Mem[kDoor2Series][kDoor3Words];
+bool  g_door3Ok[kDoor3Words / 64];       // per 256 bytes: readable in every copy
+struct Door3Body { bool read = false; void* phys = nullptr; int type = -1; char cls[64] = ""; int bodies = -1; bool pose = false; float pos[3] = {}, quat[4] = {}; };
+Door3Body g_door3Before;
+struct Door3Still {
+    void* obj = nullptr;
+    int64_t q0 = 0;
+    int   state = -1, ticks = 0, changed = 0, copies = 0;
+    float last[12] = {}, biggest = 0.0f;
+    float words[kDoor3Words] = {};
+    unsigned short nChanged[kDoor3Words] = {};
+};
+Door3Still g_door3;
+
+bool Door3Copy(const void* obj, int block, float* to)
+{
+    __try { memcpy(to, static_cast<const char*>(obj) + 256 * block, 256); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+void Door3Sample(const void* obj, int at)
+{
+    for (int b = 0; b < kDoor3Words / 64; ++b) {
+        if (at == 0) { g_door3Ok[b] = true; }
+        if (g_door3Ok[b] && !Door3Copy(obj, b, &g_door3Mem[at][64 * b])) { g_door3Ok[b] = false; }
+    }
+}
+// The bind's current physics (+160, any type) and its type (slot 0), as bodygrab.cpp reads them. The bodies only of a type 4 (single) one:
+// +248 the count, +272 body i are proven for that class (bodygrab.cpp, bg54) and for no other a door may have.
+bool Door3PhysRead(void* obj, Door3Body* o)
+{
+    using Fn = void* (*)(void*);
+    using IntFn = int (*)(void*);
+    using AtFn = void* (*)(void*, unsigned);
+    using RefFn = const float* (*)(const void*);
+    static const HMODULE en = GetModuleHandleA("engine_x64_rwdi.dll");
+    static const RefFn pos = en ? reinterpret_cast<RefFn>(GetProcAddress(en, "?GetPosition@IPhBody@@QEBAAEBVvec3@@XZ")) : nullptr;
+    static const RefFn quat = en ? reinterpret_cast<RefFn>(GetProcAddress(en, "?GetQuaternion@IPhBody@@QEBAAEBVquat@@XZ")) : nullptr;
+    __try {
+        void* bind = g_physBind(static_cast<char*>(obj) + kCtlObjOff);
+        if (!bind) { return true; }
+        o->phys = reinterpret_cast<Fn>((*reinterpret_cast<const uintptr_t* const*>(bind))[160 / 8])(bind);
+        if (!o->phys) { return true; }
+        const uintptr_t* vt = *reinterpret_cast<const uintptr_t* const*>(o->phys);
+        o->type = reinterpret_cast<IntFn>(vt[0])(o->phys);
+        if (o->type != kPhysTypeDynamic) { return true; }
+        o->bodies = reinterpret_cast<IntFn>(vt[248 / 8])(o->phys);
+        if (o->bodies < 1 || o->bodies > 64 || !pos || !quat) { return true; }
+        const void* body = reinterpret_cast<AtFn>(vt[272 / 8])(o->phys, 0);
+        const float *p = body ? pos(body) : nullptr, *q = body ? quat(body) : nullptr;
+        if (!p || !q) { return true; }
+        memcpy(o->pos, p, sizeof(o->pos));
+        memcpy(o->quat, q, sizeof(o->quat));
+        o->pose = true;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+Door3Body Door3Phys(void* obj)
+{
+    Door3Body o;
+    o.read = g_physBind && Door3PhysRead(obj, &o);
+    if (o.phys) { RttiClassNameOf(reinterpret_cast<uintptr_t>(o.phys), o.cls, sizeof(o.cls)); }
+    return o;
+}
+void Door3Report(const Door2Swing& w, int64_t now)
+{
+    int ramps = 0, unread = 0;
+    for (int b = 0; b < kDoor3Words / 64; ++b) { unread += g_door3Ok[b] ? 0 : 1; }
+    for (int i = 0; i < kDoor3Words; ++i) {
+        if (!g_door3Ok[i / 64]) { continue; }
+        float v[kDoor2Series];
+        for (int k = 0; k < w.nSeries; ++k) { v[k] = g_door3Mem[k][i]; }
+        const char* to = doorlogic::RampTo(v, w.nSeries);
+        if (!to || ++ramps > 16) { continue; }
+        char ser[kDoor2Series * 10 + 8] = "";
+        size_t len = 0;
+        for (int k = 0; k < w.nSeries && len + 12 < sizeof(ser); ++k) {
+            const int n = _snprintf_s(ser + len, sizeof(ser) - len, _TRUNCATE, k ? " %.3f" : "%.3f", v[k]);
+            if (n < 0) { break; }
+            len += static_cast<size_t>(n);
+        }
+        // [PROBE: DOORPROBE2] gate=door_probe  site=HEADSET  log-only=yes
+        LOG("lidhand: [DOORPROBE2] RAMP door %p +0x%X goes to %s, every 0.1 s: %s", w.obj, 4 * i, to, ser);
+    }
+    const Door3Body a = g_door3Before, b = Door3Phys(w.obj);
+    float turned = 0.0f, moved = 0.0f;
+    if (a.pose && b.pose) {
+        float d = 0.0f;
+        for (int k = 0; k < 4; ++k) { d += a.quat[k] * b.quat[k]; }
+        turned = 2.0f * std::acos(std::fmin(1.0f, std::fabs(d))) * 57.2957795f;
+        moved = std::sqrt((b.pos[0] - a.pos[0]) * (b.pos[0] - a.pos[0]) + (b.pos[1] - a.pos[1]) * (b.pos[1] - a.pos[1]) + (b.pos[2] - a.pos[2]) * (b.pos[2] - a.pos[2]));
+    }
+    // [PROBE: DOORPROBE2] gate=door_probe  site=HEADSET  log-only=yes
+    LOG("lidhand: [DOORPROBE2] BODY door %p: %d words ramped (%d of 8 blocks unread) | physics before %s%p type %d %s, after %s%p type %d %s | %d bodies, body 0 %s: "
+        "turned %.1f deg, moved %.3f m, (%.3f, %.3f, %.3f) -> (%.3f, %.3f, %.3f)", w.obj, ramps, unread, a.read ? "" : "UNREAD ", a.phys, a.type, a.cls, b.read ? "" : "UNREAD ",
+        b.phys, b.type, b.cls, b.bodies, a.pose && b.pose ? "read" : "not read (only a type 4 is asked)", turned, moved, a.pos[0], a.pos[1], a.pos[2], b.pos[0], b.pos[1], b.pos[2]);
+    g_door3 = Door3Still{};
+    g_door3.obj = w.obj;
+    g_door3.q0 = now;
+    g_door3.state = w.stateNow;
+    memcpy(g_door3.last, w.now[0], sizeof(g_door3.last));
+}
+void Door3StillTick(int64_t now, int64_t freq)
+{
+    Door3Still& s = g_door3;
+    if (!s.obj) { return; }
+    if (!IsVt(s.obj, g_vtDoor)) { s.obj = nullptr; return; }   // gone: no report
+    const double t = static_cast<double>(now - s.q0) / static_cast<double>(freq);
+    const bool moving = State(s.obj) != s.state;
+    float X[12];
+    if (!moving && SafeGetXform(s.obj, X)) {
+        ++s.ticks;
+        if (memcmp(X, s.last, sizeof(X)) != 0) {
+            ++s.changed;
+            for (int i = 0; i < 12; ++i) { s.biggest = std::fmax(s.biggest, std::fabs(X[i] - s.last[i])); }
+            memcpy(s.last, X, sizeof(X));
+        }
+    }
+    if (!moving && t >= 0.1 * s.copies) {
+        float m[64];
+        for (int b = 0; b < kDoor3Words / 64; ++b) {
+            if (!g_door3Ok[b] || !Door3Copy(s.obj, b, m)) { continue; }
+            for (int i = 0; i < 64; ++i) { if (s.copies && memcmp(&m[i], &s.words[64 * b + i], 4) != 0) { ++s.nChanged[64 * b + i]; } }
+            memcpy(&s.words[64 * b], m, sizeof(m));
+        }
+        ++s.copies;
+    }
+    if (t < 3.0 && !moving) { return; }
+    char busy[256] = "";
+    size_t len = 0;
+    int n = 0;
+    for (int i = 0; i < kDoor3Words; ++i) {
+        if (!s.nChanged[i] || ++n > 12) { continue; }
+        const int k = _snprintf_s(busy + len, sizeof(busy) - len, _TRUNCATE, " +0x%X x%d", 4 * i, s.nChanged[i]);
+        if (k > 0) { len += static_cast<size_t>(k); }
+    }
+    // [PROBE: DOORPROBE2] gate=door_probe  site=HEADSET  log-only=yes
+    LOG("lidhand: [DOORPROBE2] STILL door %p: %.1f s after the swing%s | its xform changed on %d of %d updates (by %.5f at most; a rewrite of the SAME values cannot be "
+        "seen) | %d of its words go on changing:%s", s.obj, t, moving ? ", cut short by a new state" : "", s.changed, s.ticks, s.biggest, n, n ? busy : " none");
+    s.obj = nullptr;
+}
 int        g_door2Done = 0;
 void*      g_door2Obj[kDoorProbeRing] = {};
 int        g_door2State[kDoorProbeRing] = {};
@@ -3112,12 +3636,13 @@ void Door2Report(Door2Swing& w, double secs)
 // every game tick: watch the seen doors' states; sample one swing at a time
 void DoorProbe2Tick()
 {
-    if (!DoorProbe || !g_vtDoor || g_door2Done >= 24) { return; }
+    if (!DoorProbe || !g_vtDoor || (g_door2Done >= 24 && !g_door3.obj)) { return; }
     static int64_t s_f = 0;
     if (!s_f) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_f = f.QuadPart; }
     LARGE_INTEGER q;
     QueryPerformanceCounter(&q);
     Door2Swing& w = g_door2;
+    Door3StillTick(q.QuadPart, s_f);
     for (int k = 0; k < kDoorProbeRing; ++k) {
         void* obj = g_doorSeen[k];
         if (!obj || !IsVt(obj, g_vtDoor)) { g_door2Obj[k] = nullptr; continue; }
@@ -3127,7 +3652,7 @@ void DoorProbe2Tick()
         const int was = g_door2State[k];
         g_door2State[k] = st;
         if (w.obj == obj) { w.stateNow = st; ++w.changes; w.qLast = q.QuadPart; continue; }
-        if (w.obj) { continue; }   // one swing at a time
+        if (w.obj || g_door2Done >= 24) { continue; }   // one swing at a time
         // a new swing: the start matrices are this tick's (the state flips as the game starts the swing)
         w = Door2Swing{};
         w.obj = obj;
@@ -3142,6 +3667,7 @@ void DoorProbe2Tick()
             w.ok[m] = Door2Read(obj, m, w.start[m]);
             memcpy(w.now[m], w.start[m], sizeof(w.start[m]));
         }
+        g_door3Before = Door3Phys(obj);
     }
     if (!w.obj) { return; }
     if (!IsVt(w.obj, g_vtDoor)) { w.obj = nullptr; return; }   // gone mid-swing: no report
@@ -3152,10 +3678,12 @@ void DoorProbe2Tick()
     }
     while (w.nSeries < kDoor2Series && since0 >= 0.1 * w.nSeries) {
         for (int m = 0; m <= w.nParts; ++m) { w.series[m][w.nSeries] = w.ok[m] ? Door2Angle(w.start[m], w.now[m]) : -1.0f; }
+        Door3Sample(w.obj, w.nSeries);
         ++w.nSeries;
     }
     if (sinceLast >= kDoor2QuietSec || since0 >= kDoor2MaxSec) {
         Door2Report(w, since0);
+        Door3Report(w, q.QuadPart);
         w.obj = nullptr;
     }
 }
@@ -3198,6 +3726,7 @@ void PickSeenSay(void* pick, bool withheld)
 bool LidHandOnNearby(void* player, void* const* gameData, unsigned gameCount, void* const* gazeData, unsigned gazeCount,
                      void** promptOut)
 {
+    COSTW("LidGather");
     if (promptOut) { *promptOut = nullptr; }
     if (!LidByHand || !Ready() || !player) { return false; }
     g_player = player;
@@ -3264,11 +3793,7 @@ bool LidHandOnNearby(void* player, void* const* gameData, unsigned gameCount, vo
             }
         } else if (ni < kMaxPub) {
             // a chest item, or a world item (trace 20261120_2210, INV-758): a DroppedItem / Flare, or a placed spawner (it IS the item)
-            const int kind = IsVt(obj, g_vtItem) ? static_cast<int>(lh::ItemKind::Chest)
-                           : (IsVt(obj, g_vtDropped) || IsVt(obj, g_vtFlare)) ? static_cast<int>(lh::ItemKind::Dropped)
-                           : (IsVt(obj, g_vtSpawner) || IsVt(obj, g_vtSpawnerR) || IsVt(obj, g_vtSpawnerC)) ? static_cast<int>(lh::ItemKind::Spawner)
-                           : CarriableNow(obj, player) ? static_cast<int>(lh::ItemKind::Carriable)
-                           : -1;
+            const int kind = ItemKindOf(obj, player);   // the shared rule (trace 20261221_1420 - the same expression, moved)
             if (kind >= 0 && SafeBox(obj, ibox[ni])) {
                 items[ni] = obj; ikind[ni] = kind; ++ni;
                 if (kind != static_cast<int>(lh::ItemKind::Chest)) { ++nw; }
@@ -3428,6 +3953,7 @@ void LidHandTick()
                                  g_hand[1].lid >= 0 || g_hand[1].item != nullptr || FuseHandHolding(1) };
         SwitchHandTick(padOwned, swOwns);
     }
+    COSTW("LidHand");   // this file's own part of the tick
     // D1 probe v2 (log only) - before this feature's gate, so lid_by_hand=0 still measures the doors (its own gate: door_probe)
     if (g_ready == 1) { DoorProbe2Tick(); }
     if (!LidByHand || g_ready != 1 || !g_player) {
@@ -3564,8 +4090,22 @@ void LidHandTick()
     };
     // F5a, THE GUN THROW (trace 20261211_1656): decided before the catch (its record is read by PromoteTake / CatchTick, later ticks).
     GunThrowTick();
+    // THE LANDING DETOUR's INSTALL (fix list F1c, trace 20261211_1420; moved here from CatchTick by trace 20261221_1000): every tick with
+    // lid_by_hand on - its detour clears the game's 3 s take refusal on a weapon the player threw once it lands. One load once live.
+    WeaponCatchLandProbeTick();
     // THE GRIP THROW's CATCH (plan 2026-12-11 Task 7, trace 20261211_1500): decided before the hands, taken by them below this tick.
     CatchTick();
+    // (upstream 1.2.5 calls its own GravGloveTick() here. Ours runs from RegripTick and names a loot pull through LidHandGloveTake.)
+    // WEAPONS DH1: the doors near the hands (their state is read once for both)
+    DoorInfo* doors[4] = {};
+    int nDoors = 0;
+    const ULONGLONG doorNow = GetTickCount64();
+    const bool doorsOn = DoorGripOpen && g_vtDoor;
+    if (doorsOn) {
+        float hands[2][3] = {};
+        const bool have[2] = { HandWorldPos(0, hands[0]), HandWorldPos(1, hands[1]) };
+        nDoors = DoorNearTick(hands, have, doorNow, doors);
+    }
     for (int side = 0; side < 2; ++side) {
         HandState& H = g_hand[side];
         float sq = 0.0f;
@@ -3575,7 +4115,8 @@ void LidHandTick()
         H.prevDown = down;
         float hw[3];
         const bool haveHand = HandWorldPos(side, hw);
-        if (edge && haveHand) { DoorProbeGrip(side, hw); DoorGripOpenTry(side, hw); }   // D0: log only; the handle by hand
+        if (edge && haveHand) { DoorProbeGrip(side, hw); }   // D0: log only
+        if (doorsOn) { DoorHandTick(side, haveHand, hw, down, FuseHandHolding(side) || SwitchHandHolding(side) || H.lid >= 0, doors, nDoors, doorNow); }
         bool isNear = false;   // (not `near`: windows.h defines near / far as empty macros)
         bool inZone = false;   // g_zone[side] at the end of this tick (trace 20261119_1215: the hip holsters yield to it)
         // ---- a carried item ----
@@ -3630,9 +4171,25 @@ void LidHandTick()
                 float D0[12], D[12];
                 bool okAll = RigDrawnHolderRead(side, D0);
                 if (okAll) { Mul34(D0, H.rel, D); }   // the approved grip's item frame (identity rel = today's placement; trace 20261120_2057)
+                // THE GRAVITY GLOVES' FLIGHT (trace 20261221_1420): from where the item lay (W0) to this placement over gloveMs, eased;
+                // u >= 1 ends it and every later tick is exactly today's placement.
+                float u = 1.0f;
+                if (H.gloveFly) {
+                    LARGE_INTEGER gq;
+                    QueryPerformanceCounter(&gq);
+                    const double el = QpcMs(gq.QuadPart) - QpcMs(H.gloveQpc0);
+                    u = H.gloveMs > 0.0 ? static_cast<float>(el / H.gloveMs) : 1.0f;
+                    if (u >= 1.0f) { H.gloveFly = false; u = 1.0f; }
+                }
+                const float ue = gglove::EaseSmooth(u);
                 for (int k = 0; okAll && k < H.placeN; ++k) {
                     float W[12];
                     Mul34(D, H.placeLocal[k], W);
+                    if (ue < 1.0f && k < H.gloveN && H.gloveElem[k] == H.placeElem[k]) {
+                        float Wb[12];
+                        gglove::BlendRigid34(H.gloveW0[k], W, ue, Wb);
+                        memcpy(W, Wb, sizeof(W));
+                    }
                     okAll = SafeSetWorld(H.item, H.placeElem[k], W);
                 }
                 if (!okAll && !H.placeSaidFail) {
@@ -3779,7 +4336,7 @@ void LidHandTick()
         // (a caught weapon is taken without a gather snapshot - plan 2026-12-11 Task 7; s reads empty then)
         // step 2 W7 (trace 20261211_1530): the hand holding the left-wielded weapon grabs nothing new (a lid, an item, a catch)
         const bool wieldBusy = side == 1 && WeaponHandLeft();
-        if (!passed && !wieldBusy && H.lid < 0 && !H.item && haveHand && (haveSnap || g_catchTake[side])) {
+        if (!passed && !wieldBusy && H.lid < 0 && !H.item && haveHand && (haveSnap || g_catchTake[side] || g_gloveTake[side])) {
             // THE ARMORY'S TAKE (test vest-17): a real item the armory just spawned at this hand for a grip on its display model - taken
             // here like a grabbed world item. One shot, and only while fresh (a pending take never fires late).
             void* forced = static_cast<void*>(InterlockedExchangePointer(&g_forceTake[side], nullptr));
@@ -3915,12 +4472,15 @@ void LidHandTick()
             // have a weapon in my hand, I MUST empty the hand"): a weapon grabbed by a busy hand is refused - not even carried.
             // THE ARMORY'S TAKE (test vest-17): `forced` - the armory's spawned item, taken like a world item.
             void* const caught = g_catchTake[side];
-            const bool wantTake = forced || caught || (edge && !g_padOwned[side] && bi >= 0);
+            // THE GRAVITY GLOVES' LOOT PULL (Jay 2026-12-23; upstream 1.2.5's path): gravglove.cpp named this hand's pulled item - taken
+            // here like the catch (no grip edge: the grip is held), with the flight from where it lay (gloveW0). The catch keeps priority.
+            void* const gloved = (forced || caught) ? nullptr : g_gloveTake[side];
+            const bool wantTake = forced || caught || gloved || (edge && !g_padOwned[side] && bi >= 0);
             int wType = -1;
             bool weapon = false, grabRefused = false;
             if (wantTake && body && !caught) {
-                const lh::ItemKind k0 = forced ? lh::ItemKind::Dropped : static_cast<lh::ItemKind>(s.ikind[bi]);
-                void* const it0 = forced ? forced : s.item[bi];
+                const lh::ItemKind k0 = forced ? lh::ItemKind::Dropped : gloved ? static_cast<lh::ItemKind>(g_gloveKind[side]) : static_cast<lh::ItemKind>(s.ikind[bi]);
+                void* const it0 = forced ? forced : gloved ? gloved : s.item[bi];
                 weapon = PickupEquip && k0 != lh::ItemKind::Carriable && IsWieldable(it0, k0, &wType);
                 if (weapon && !FistSwapHandEmpty(reinterpret_cast<uintptr_t>(g_player), side)) {
                     grabRefused = true;
@@ -3934,8 +4494,23 @@ void LidHandTick()
             }
             if (wantTake && body && !grabRefused) {
                 if (caught) { g_catchTake[side] = nullptr; }
-                void* item = forced ? forced : caught ? caught : s.item[bi];
-                const lh::ItemKind kind = (forced || caught) ? lh::ItemKind::Dropped : static_cast<lh::ItemKind>(s.ikind[bi]);
+                if (gloved) { g_gloveTake[side] = nullptr; }
+                void* item = forced ? forced : caught ? caught : gloved ? gloved : s.item[bi];
+                const lh::ItemKind kind = (forced || caught) ? lh::ItemKind::Dropped
+                                        : gloved ? static_cast<lh::ItemKind>(g_gloveKind[side]) : static_cast<lh::ItemKind>(s.ikind[bi]);
+                // the glove flight's start: each ROOT element's world BEFORE the attach, in element order (upstream 1.2.5)
+                H.gloveN = 0;
+                if (gloved) {
+                    int nE = 0;
+                    if (g_elemNum && SafeElemNum(item, &nE)) {
+                        for (int e = 0; e < nE && H.gloveN < kMaxPlaced; ++e) {
+                            int par = -2;
+                            if (SafeElemParent(item, e, &par) && par < 0 && SafeElemWorld(item, e, H.gloveW0[H.gloveN])) {
+                                H.gloveElem[H.gloveN++] = e;
+                            }
+                        }
+                    }
+                }
                 // A PILE (HeavyObjectsSpawner, trace 20261126_1500): its own spawn once, then the object it handed out is the one taken
                 if (kind == lh::ItemKind::Carriable && IsVt(item, g_vtHeavySpawner)) {
                     // only when the take can follow (review minor 4, trace 20261126_1800): a spawn whose take is refused leaves its
@@ -3991,6 +4566,16 @@ void LidHandTick()
                     H.promoteSaid = false;
                     H.waitSaid = false;
                     H.backdated = backRc == 1 ? stampWas : -1.0f;
+                    // a glove pull (trace 20261221_1420): fly from W0 when every start pose was read, else the snap (today's take)
+                    H.gloveFly = gloved != nullptr && H.gloveN > 0;
+                    if (gloved) {
+                        LARGE_INTEGER gq;
+                        QueryPerformanceCounter(&gq);
+                        H.gloveQpc0 = gq.QuadPart;
+                        H.gloveMs = g_gloveFlightMs[side];
+                        g_gloveResult[side] = 1;
+                        g_gloveWhy[side] = H.gloveFly ? "taken - it flies to the hand" : "taken - SNAP (no start pose read: no flight)";
+                    }
                     if (caught) {
                         LARGE_INTEGER cq;
                         QueryPerformanceCounter(&cq);
@@ -4044,6 +4629,9 @@ void LidHandTick()
                         }
                         sprintf_s(placeText, " | placed from the drawn hand: %d root element(s) of %d", H.placeN, nEl);
                     }
+                    // a glove flight starts where the item lay THIS tick too (the placement above ran before the take; without this
+                    // write the item would sit on the holder for one frame)
+                    for (int k = 0; H.gloveFly && k < H.gloveN; ++k) { SafeSetWorld(item, H.gloveElem[k], H.gloveW0[k]); }
                     // The item's mesh, once per take (trace 20261120_1905): the base name every per-item pose row is keyed by.
                     char itemMesh[96] = "(name not read)";
                     {
@@ -4136,6 +4724,10 @@ void LidHandTick()
                     LOG("lidhand: [LIDHAND] REFUSED take of %s item %p (%s hand): home element %d, hand element %d - not carried%s",
                         KindName(kind), item, kSideName[side], home, onElem,
                         world ? " (a world item: see WORLD TAKE REFUSED / WORLD CARRY for the reason)" : "");
+                    if (gloved) {
+                        g_gloveResult[side] = -1;
+                        g_gloveWhy[side] = "lidhand's take refused (see the REFUSED take line above)";
+                    }
                     if (caught) {
                         // [PROBE: GRIPTHROW] gate=weapon_throw_grip  site=HEADSET  log-only=no
                         LOG("lidhand: [GRIPTHROW] CATCH TAKE REFUSED %s hand: weapon %p | stop call %s | %s", kSideName[side], item,
@@ -4286,6 +4878,15 @@ void LidHandTick()
                                                          : "the hand already holds a lid / an item");
             g_catchTake[side] = nullptr;
         }
+        if (g_gloveTake[side]) {
+            // THE GRAVITY GLOVES (trace 20261221_1420): a pull named for this hand that its take block did not take this tick - refused
+            // with the reason, never kept for a later tick
+            g_gloveResult[side] = -1;
+            g_gloveWhy[side] = !body ? "no player body model" : !haveHand ? "no game-world hand this tick"
+                             : passed ? "this press passed a weapon" : wieldBusy ? "the left hand wields a weapon"
+                             : (H.lid >= 0 || H.item) ? "the hand already holds a lid / an item" : "the catch took this hand this tick";
+            g_gloveTake[side] = nullptr;
+        }
         InterlockedExchange(&g_busy[side], isNear ? 1 : 0);
         InterlockedExchange(&g_zone[side], inZone ? 1 : 0);
     }
@@ -4335,6 +4936,33 @@ void LidHandTick()
     }
 }
 
+float LidHandDoorReach(int side)
+{
+    if (!DoorGripOpen || !LidByHand || side < 0 || side > 1) { return -1.0f; }
+    const ULONGLONG age = GetTickCount64() - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_doorMs[side], 0, 0));
+    const LONG mm = InterlockedCompareExchange(&g_doorMm[side], 0, 0);
+    return age < 250 && mm >= 0 ? static_cast<float>(mm) / 1000.0f : -1.0f;
+}
+
+// WEAPONS DH1, pad thread: whose this press is (doorhand::Press). early = in LidHandPoll, before the loot query; late = after every other owner.
+static void DoorPadStep(int side, bool down, bool owned, bool early, bool& withhold)
+{
+    const float m = LidHandDoorReach(side);
+    static bool s_was[2] = {};
+    bool cand = m >= 0.0f;
+    if (early) {   // the weapon in the other hand may be nearer than the door (gripclaim_logic.h), decided at the press
+        const bool edge = down && !s_was[side];
+        s_was[side] = down;
+        cand = !GripPlaceGivesWay(side, gripclaim::kDoor, "the door", owned ? -1.0f : m, edge, down) && cand;
+    }
+    if (g_doorPress[side].Step(down, owned, cand, early, GetTickCount64())) {
+        InterlockedExchange(&g_doorOwns[side], 1);
+        InterlockedExchange(&g_doorReq[side], 1);
+    }
+    if (!g_doorPress[side].claim) { InterlockedExchange(&g_doorOwns[side], 0); }
+    if (g_doorPress[side].claim) { withhold = true; }
+}
+
 void LidHandPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bool& withholdR1)
 {
     withholdL1 = withholdR1 = false;
@@ -4346,8 +4974,33 @@ void LidHandPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1,
     InterlockedExchange(&g_padOwned[0], downR && rightOwned ? 1 : 0);
     // a fuse in / within reach of the hand withholds its bumper too (trace 20261204_1118 - the lids' rule)
     // ... and a switch handle in / within reach of the hand (trace 20261209_1435)
+    // (upstream 1.2.5 also withholds for its own gravity glove here; ours withholds in GravGlovePoll)
     withholdL1 = downL && !leftOwned && (g_busy[1] != 0 || FuseHandBusy(1) || SwitchHandBusy(1));
     withholdR1 = downR && !rightOwned && (g_busy[0] != 0 || FuseHandBusy(0) || SwitchHandBusy(0));
+    DoorPadStep(1, downL, leftOwned || withholdL1, true, withholdL1);
+    DoorPadStep(0, downR, rightOwned || withholdR1, true, withholdR1);
+}
+
+void LidHandDoorPollLate(bool leftOwned, bool rightOwned, bool& withholdL1, bool& withholdR1)
+{
+    float sqL = 0.0f, sqR = 0.0f;
+    DoorPadStep(1, GetControllerSqueeze(kLeftHand, sqL) && sqL >= kGrip, leftOwned, false, withholdL1);
+    DoorPadStep(0, GetControllerSqueeze(kRightHand, sqR) && sqR >= kGrip, rightOwned, false, withholdR1);
+}
+
+bool LidHandDoorAtHandle(int side)
+{
+    return DoorGripOpen && (side == 0 || side == 1) && InterlockedCompareExchange(&g_doorAtHandle[side], 0, 0) && LidHandDoorReach(side) >= 0.0f;
+}
+
+bool LidHandDoorPin(int side, float pos[3])
+{
+    if (side < 0 || side > 1 || !g_doorSide[side].hold) { return false; }
+    const DoorInfo* d = g_doorSide[side].hold;
+    float W[12];
+    if (!IsVt(d->obj, g_vtDoor) || !SafeElemWorld(d->obj, d->leafElem, W)) { return false; }
+    doorhand::ToWorld(W, g_doorSide[side].holdAt, pos);
+    return true;
 }
 
 bool LidHandHandInZone(int side)
@@ -4358,6 +5011,30 @@ bool LidHandHandInZone(int side)
     if (SwitchHandBusy(side)) { return true; }   // a switch handle within reach / in the hand (trace 20261209_1435)
     if (g_ready != 1) { return false; }
     return g_zone[side] != 0;
+}
+
+int LidBackpackUsed()
+{
+    uintptr_t g = 0, inv = 0, cont = 0;
+    const HMODULE gd = GetModuleHandleA("gamedll_x64_rwdi.dll");
+    if (!gd || !ReadPtr(reinterpret_cast<uintptr_t>(gd) + DLVR_LID_GD_RVA(kPlayerGlobalRva), &g) || !g || !ReadPtr(g + 1920, &inv) || !inv ||
+        !ReadPtr(inv + 2360, &cont) || !cont) { return -1; }
+    InvVec v = {};
+    if (!InvEnumOne(reinterpret_cast<void*>(cont), 4, &v) || (v.n && !v.d)) { return -1; }
+    int n = 0;
+    for (uint32_t i = 0; i < v.n; ++i) {
+        uintptr_t e = 0;
+        if (ReadPtr(reinterpret_cast<uintptr_t>(v.d) + static_cast<uintptr_t>(i) * sizeof(void*), &e) && e) { PackCountOne(e, &n); }
+    }
+    free(v.d);
+    return n;
+}
+
+// SD1: a grip took a story door - the game's use button for a moment, so the game does exactly what X does (its walk-up, its scene)
+bool LidHandUseTap()
+{
+    const LONG64 until = InterlockedCompareExchange64(&g_useTapUntil, 0, 0);
+    return until != 0 && GetTickCount64() < static_cast<ULONGLONG>(until);
 }
 
 // The vest (vest.cpp): the inventory as entries / ItemIDs / stack counts. -1 = the snapshot failed. Game thread.
@@ -4477,6 +5154,68 @@ bool LidHandCarrying(int side)
     return g_carried[side] != nullptr || FuseHandHolding(side) || SwitchHandHolding(side);
 }
 
+// ---- THE GRAVITY GLOVES' hand-offs (trace 20261221_1420; spec 2026-12-21-gravity-gloves-design §7 items 3 / 8) ----
+int LidHandGloveClassify(void* obj, void* player, float box[6])
+{
+    (void)player;   // the carriable test is never asked: carriables are not the gloves' (Jay: "I don't agree with it being able to grab
+                    // other objects")
+    if (!LidByHand || g_ready != 1 || !obj || !box || IsVt(obj, g_vtContainer)) { return -1; }
+    const int k = ItemKindOf(obj, nullptr);
+    if (k < 0 || k == static_cast<int>(lh::ItemKind::Carriable)) { return -1; }
+    return SafeBox(obj, box) ? k : -1;
+}
+
+bool LidHandGloveEligible(void* obj, int kind)
+{
+    if (!LidByHand || g_ready != 1 || !obj) { return false; }
+    if (obj == g_carried[0] || obj == g_carried[1]) { return false; }   // the in-reach take's rule (trace 20261124_1950)
+    if (ItemKindOf(obj, nullptr) != kind) { return false; }              // still the object it was published as
+    if (kind == static_cast<int>(lh::ItemKind::Dropped)) {
+        unsigned char flying = 0;                                         // a DroppedItem flying to a target is not taken
+        return SafeReadByte(reinterpret_cast<uintptr_t>(obj) + kDropFlyingOff, &flying) && !flying;
+    }
+    if (kind == static_cast<int>(lh::ItemKind::Chest)) {
+        uintptr_t owner = 0;                                              // a chest item only while its container is OPENED
+        return ReadPtr(reinterpret_cast<uintptr_t>(obj) + kItemOwnerOff, &owner) && IsVt(reinterpret_cast<void*>(owner), g_vtContainer) &&
+               State(reinterpret_cast<void*>(owner)) == kStateOpened;
+    }
+    return kind == static_cast<int>(lh::ItemKind::Spawner);
+}
+
+bool LidHandGloveTake(int side, void* obj, int kind, double flightMs)
+{
+    if (!LidByHand || g_ready != 1 || side < 0 || side > 1 || !obj) { return false; }
+    const HandState& H = g_hand[side];
+    if (H.item || H.lid >= 0 || g_gloveTake[side] || g_catchTake[side]) { return false; }
+    // the kind, flight and result first, the pointer LAST and fenced (PHYSICS R3, round 17): a reader that sees the pointer sees its kind
+    g_gloveKind[side] = kind;
+    g_gloveFlightMs[side] = flightMs;
+    g_gloveResult[side] = 0;
+    g_gloveWhy[side] = nullptr;
+    InterlockedExchangePointer(&g_gloveTake[side], obj);
+    return true;
+}
+
+int LidHandGloveResult(int side, const char** why)
+{
+    if (side < 0 || side > 1) { return 0; }
+    const int r = g_gloveResult[side];
+    if (why) { *why = g_gloveWhy[side] ? g_gloveWhy[side] : ""; }
+    g_gloveResult[side] = 0;
+    return r;
+}
+
+bool LidHandObjIdentity(void* obj, int* id, bool* dying)
+{
+    if (!LidByHand || g_ready != 1 || !id || !dying) { return false; }
+    return ObjIdentity(obj, id, dying);
+}
+
+const char* LidHandKindName(int kind)
+{
+    return kind >= 0 && kind <= static_cast<int>(lh::ItemKind::Carriable) ? KindName(static_cast<lh::ItemKind>(kind)) : "?";
+}
+
 bool LidHandIsCarriable(void* obj)
 {
     // the vtables are written once before g_ready = 1 (Ready); IsVt reads the object's first qword, guarded (trace 20261126_1815)
@@ -4500,6 +5239,17 @@ int LidHandPoseRow(int side)
         const int w = WieldLeftRow();
         if (w >= 0 && w < kLidPoseCount) { return w; }
     }
+    // WEAPONS UL1 (uv_lamp_wrap, on since round 19): the UV lamp in the hand takes the game's baton grip (uvwrap_logic.h) - the fingers
+    // round its 0.03 m barrel instead of Jay's closed fist through it. Looked up once by name; missing -> today's fist, named once.
+    if (UvLampWrap && UvLampInHand && UvLampHeldBy() == side) {
+        static const int s_uvRow = lh::PoseFind(kLidPoseNames.n, kLidPoseCount, uvwrap::kGripRow);
+        static LONG s_uvSaid = 0;
+        if (InterlockedIncrement(&s_uvSaid) == 1) {
+            LOG("lidhand: [UVLAMP] WRAP GRIP - the lamp in the hand takes pose row %d (%s, the game's baton grip): the fingers round the barrel%s",
+                s_uvRow, uvwrap::kGripRow, s_uvRow < 0 ? " *** NOT IN THE TABLE - Jay's closed fist as before ***" : "");
+        }
+        if (s_uvRow >= 0) { return s_uvRow; }
+    }
     // a fuse in the hand: Jay's posed fuse grip (row dlvr_fuse_hold, trace 20261209_1950; was food_cans_a, trace 20261204_1118), looked
     // up once by name in this TU's table; missing -> -1 (the game's fingers), named once
     if (!FuseHandHolding(side)) { return -1; }
@@ -4520,6 +5270,19 @@ bool LidHandFuseHold(int side, float rel[12])
     static const int s_row = lh::PoseFind(kLidPoseNames.n, kLidPoseCount, "dlvr_fuse_hold");
     if (s_row < 0) { return false; }
     const LidPoseRow& PR = kLidPoses[s_row];
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) { rel[4 * r + c] = PR.relR[side][3 * r + c]; }
+        rel[4 * r + 3] = PR.relT[side][r];
+    }
+    return true;
+}
+
+bool LidHandRowHold(const char* mesh, int side, float rel[12])
+{
+    if (!LidByHand || !mesh || side < 0 || side > 1) { return false; }
+    const int row = lh::PoseFind(kLidPoseNames.n, kLidPoseCount, mesh);
+    if (row < 0) { return false; }
+    const LidPoseRow& PR = kLidPoses[row];
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) { rel[4 * r + c] = PR.relR[side][3 * r + c]; }
         rel[4 * r + 3] = PR.relT[side][r];

@@ -27,6 +27,9 @@
 #include <cstring>
 
 #include "../common/log.h"
+#include "fistswap.h"     // FistSwapCarriedWeapons (BP1)
+#include "packroom_logic.h"
+#include "lidhand.h"      // LidBackpackUsed (BP1)
 #include "boneblend.h"    // PatchGameBytes - the shared byte-check + suspend + write path
 #include "rtti_vtable.h"  // RttiFindVtable
 
@@ -464,6 +467,122 @@ void __fastcall HideHook(void* a1, unsigned char clear, void* a3)
     }
 }
 
+// ---- MAIN BP1: the backpack's size (packroom_logic.h) -------------------------------------------------------------------------------
+// Two `mov edx,1D2h ; call <attribute read>` sites: the inventory owner's "may this be added" (+BD18C5) and the inventory screen's
+// "used / size" (+8D1517). Each is found by its own bytes, which must be there exactly once (both game builds); the call goes to a stub.
+typedef float (__fastcall* AttrFn)(void* attrs, unsigned id);
+AttrFn         g_attrTrue = nullptr;
+int            g_packState = 0;          // 0 not tried, 1 live, -1 refused
+volatile float g_packSize = 0.0f;        // the size as the game last read it
+thread_local int t_byHand = 0;
+
+bool ReadShort(uintptr_t a, short* out)
+{
+    __try { *out = *reinterpret_cast<const short*>(a); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+int PackOnBody()
+{
+    uintptr_t it[packroom::kMaxCarried] = {};
+    const int n = FistSwapCarriedWeapons(it, packroom::kMaxCarried);
+    packroom::Carried c[packroom::kMaxCarried];
+    for (int i = 0; i < n; ++i) {
+        if (ReadShort(it[i] + 0x110, &c[i].quickA) && ReadShort(it[i] + 0x112, &c[i].quickB)) { c[i].item = it[i]; }
+    }
+    return packroom::OnBody(c, n);
+}
+
+float __fastcall PackSizeHook(void* attrs, unsigned id)
+{
+    const float size = g_attrTrue(attrs, id);
+    g_packSize = size;
+    const int body = PackOnBody();
+    static volatile LONG s_was = -1, s_lines = 0;
+    if (InterlockedExchange(&s_was, body) != body && InterlockedIncrement(&s_lines) <= 60) {
+        // [PROBE: PACKROOM] gate=none (a fix, always on)  site=HEADSET  log-only=no
+        LOG("invkeep: [PACKROOM] ON THE BODY: %d weapon(s) in the hands and holsters take no place | the backpack's size %.0f -> %.0f", body, size,
+            packroom::PackSize(size, body, false));
+    }
+    return packroom::PackSize(size, body, t_byHand > 0);
+}
+
+// the one place in the gamedll's code where `sig` stands (-1 in sig = any byte). 0 = none, or more than one.
+uintptr_t FindOnce(uintptr_t mod, const short* sig, int n, int* hits)
+{
+    *hits = 0;
+    uintptr_t at = 0;
+    __try {
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(mod + reinterpret_cast<const IMAGE_DOS_HEADER*>(mod)->e_lfanew);
+        const IMAGE_SECTION_HEADER* s = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++s) {
+            if (std::memcmp(s->Name, ".text", 6) != 0) { continue; }
+            const auto* b = reinterpret_cast<const unsigned char*>(mod + s->VirtualAddress);
+            const auto* e = b + s->Misc.VirtualSize - n;
+            for (const auto* p = b; p <= e; ++p) {
+                p = static_cast<const unsigned char*>(std::memchr(p, sig[0], static_cast<size_t>(e - p) + 1));
+                if (!p) { break; }
+                int k = 1;
+                while (k < n && (sig[k] < 0 || p[k] == sig[k])) { ++k; }
+                if (k == n) { ++*hits; at = reinterpret_cast<uintptr_t>(p); }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return *hits == 1 ? at : 0;
+}
+
+void PackRoomInstall(uintptr_t gd)
+{
+    if (g_packState != 0) { return; }
+    g_packState = -1;
+    //                              mov edx, 1D2h              call rel32               cvttss2si eax,xmm0      sub eax,r12d      cmp eax,1
+    static const short kAdd[20] = { 0xBA, 0xD2, 0x01, 0, 0, 0xE8, -1, -1, -1, -1, 0xF3, 0x0F, 0x2C, 0xC0, 0x41, 0x2B, 0xC4, 0x83, 0xF8, 0x01 };
+    //                                                                               mov eax,[rsp+38h]       xor ebx,ebx  mov r13d,ebx
+    static const short kMenu[19] = { 0xBA, 0xD2, 0x01, 0, 0, 0xE8, -1, -1, -1, -1, 0x8B, 0x44, 0x24, 0x38, 0x33, 0xDB, 0x44, 0x8B, 0xEB };
+    int hitsA = 0, hitsM = 0;
+    const uintptr_t a = FindOnce(gd, kAdd, 20, &hitsA), m = FindOnce(gd, kMenu, 19, &hitsM);
+    uintptr_t callee[2] = {};
+    const uintptr_t site[2] = { a ? a + 5 : 0, m ? m + 5 : 0 };
+    unsigned char live[2][5] = {};
+    const char* why = nullptr;
+    if (!a) { why = "the add test's code was not found once"; }
+    for (int i = 0; i < 2 && !why; ++i) {
+        if (!site[i]) { continue; }
+        int32_t rel = 0;
+        memcpy(live[i], reinterpret_cast<const void*>(site[i]), 5);
+        memcpy(&rel, live[i] + 1, 4);
+        callee[i] = site[i] + 5 + static_cast<intptr_t>(rel);
+    }
+    unsigned char* page = why ? nullptr : AllocNear(gd);
+    if (!why && !page) { why = "no free page within reach"; }
+    bool ok[2] = {};
+    if (!why) {
+        g_attrTrue = reinterpret_cast<AttrFn>(callee[0]);
+        page[0] = 0x48; page[1] = 0xB8;   // mov rax, imm64 ; jmp rax
+        const uintptr_t t = reinterpret_cast<uintptr_t>(&PackSizeHook);
+        memcpy(page + 2, &t, 8);
+        page[10] = 0xFF; page[11] = 0xE0;
+        FlushInstructionCache(GetCurrentProcess(), page, 16);
+        for (int i = 0; i < 2; ++i) {
+            if (!site[i] || callee[i] != callee[0]) { continue; }
+            const intptr_t rel = reinterpret_cast<intptr_t>(page) - static_cast<intptr_t>(site[i] + 5);
+            if (rel > INT32_MAX || rel < INT32_MIN) { continue; }
+            unsigned char repl[5] = { 0xE8 };
+            const int32_t r32 = static_cast<int32_t>(rel);
+            memcpy(repl + 1, &r32, 4);
+            int attempts = 0;
+            // [LOADBEARING: backpack size] the two reads of the backpack's size -> PackSizeHook. Without the first a full pack refuses every
+            //      weapon the hand picks up; without the second only the inventory screen's number is the old one.
+            ok[i] = PatchGameBytes(site[i], live[i], repl, 5, &attempts);
+        }
+        if (!ok[0]) { why = "the write was refused"; }
+        else { g_packState = 1; }
+    }
+    // [PROBE: PACKROOM] gate=none (a fix, always on)  site=FLAT  log-only=no
+    LOG("invkeep: [PACKROOM] %s - the add test gamedll +%zX (%d found) %s, the inventory screen +%zX (%d found) %s%s%s", ok[0] ? "LIVE" : "*** NOT INSTALLED ***",
+        static_cast<size_t>(a ? a - gd : 0), hitsA, ok[0] ? "on" : "off", static_cast<size_t>(m ? m - gd : 0), hitsM, ok[1] ? "on" : "off",
+        why ? " | " : "", why ? why : "");
+}
+
 void Refuse(const char* why)
 {
     g_state = -1;
@@ -479,6 +598,7 @@ void InvKeepInstall()
     const uintptr_t gd = reinterpret_cast<uintptr_t>(GetModuleHandleA("gamedll_x64_rwdi.dll"));
     if (!gd) { return; }   // retried by camhook's 1 Hz thread
     g_gd = gd;
+    PackRoomInstall(gd);   // BP1: its own patches, whatever becomes of the keep-built ones
     const uintptr_t backpack = gd + DLVR_IK_GD(kBackpackRva), quick = gd + DLVR_IK_GD(kQuickRva);
     const uintptr_t siteB = gd + DLVR_IK_GD(kBackpackCallRva), siteQ = gd + DLVR_IK_GD(kQuickCallRva);
     const uintptr_t show = gd + DLVR_IK_GD(kShowRva), showScreen = gd + DLVR_IK_GD(kShowScreenRva);
@@ -585,6 +705,17 @@ void InvKeepInstall()
         showOk ? "swapped" : "NOT swapped", kShowScreenSlot, stM, stD,
         g_ssLive ? "swapped (both)" : (mOk && dOk ? "NOT swapped - the first open after a load rebuilds" :
                                      "NOT found holding ShowScreen - the first open after a load rebuilds"));
+}
+
+PackByHand::PackByHand() { ++t_byHand; }
+PackByHand::~PackByHand() { --t_byHand; }
+
+bool PackFits(uintptr_t held)
+{
+    if (g_packState != 1) { return true; }
+    short qa = 0, qb = 0;
+    if (!ReadShort(held + 0x110, &qa) || !ReadShort(held + 0x112, &qb)) { return true; }
+    return packroom::FitsIn(g_packSize, LidBackpackUsed(), PackOnBody(), packroom::Counts(qa, qb));
 }
 
 }  // namespace dlvr

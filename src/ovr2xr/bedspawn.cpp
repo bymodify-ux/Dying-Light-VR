@@ -29,6 +29,7 @@
 #include "bedspawn_logic.h"
 #include "boneblend.h"     // InstallSingleGameDetour (byte-verified, threads-suspended commit)
 #include "rtti_vtable.h"   // RttiFindVtable
+#include "../common/buildrva.h"   // the EGL rvas on the Epic build (trace 20261221_1053: the raw reads / calls below go through Gd)
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -75,6 +76,9 @@ typedef void(__fastcall* DrawFn)(void* ctl, char forced);
 // draw: +4DB4A0(ctl, ctl+80, 0) + +4DB670(ctl) (the calls +4DB290 makes per update), then start = target and current = target.
 constexpr uintptr_t kScenUpdRva = 0x4DB4A0, kPickSlotRva = 0x4DB670;
 const unsigned char kScenUpdHead[16] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x05, 0x1F, 0x67, 0x73};
+// The same 16 bytes on the Epic (EGL) gamedll at +4DB410 (trace 20261221_1053): the last three are mov rax,[rip+disp32]'s disp, which
+// differs per build (Steam 1F 67 73, EGL FF 56 73); the function is fingerprint-identical. The head is picked by the loaded build.
+const unsigned char kScenUpdHeadEgl[16] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x05, 0xFF, 0x56, 0x73};
 const unsigned char kPickSlotHead[16] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x33, 0xDB, 0x41, 0xB9, 0xFF, 0xFF, 0xFF, 0xFF, 0x4C, 0x8B};
 constexpr size_t kWcValue = 0, kWcForced = 4, kWcFadeStart = 8, kWcTarget = 12, kWcTasks = 80, kWcWinner = 136;
 typedef void(__fastcall* ScenUpdFn)(void* ctl, void* tasks, char force);
@@ -183,7 +187,7 @@ uintptr_t TrackedCheckpoint()
 {
     uintptr_t gdi = 0, a = 0, v0 = 0, q = 0, tree = 0, cp = 0;
     int flag = 0;
-    if (!RdPtr(g_gd + kGameDiRva, gdi) || !gdi || !RdPtr(gdi + 2272, a) || !a || !RdPtr(a + 72, v0) || !v0 || !RdPtr(v0 + 16, q) || !q
+    if (!RdPtr(g_gd + buildrva::Gd(kGameDiRva), gdi) || !gdi || !RdPtr(gdi + 2272, a) || !a || !RdPtr(a + 72, v0) || !v0 || !RdPtr(v0 + 16, q) || !q
         || !RdPtr(q + 8, tree) || !tree || !RdI32(tree + 224, flag)) {
         return 0;
     }
@@ -444,7 +448,7 @@ void* __fastcall RestHook(void* rp)
 {
     uintptr_t tc = 0;
     int dayBefore = 0;
-    const bool dayOk = g_draw && RdPtr(g_gd + kTimeCtlRva, tc) && tc && RdI32(tc + kTcDay, dayBefore);
+    const bool dayOk = g_draw && RdPtr(g_gd + buildrva::Gd(kTimeCtlRva), tc) && tc && RdI32(tc + kTcDay, dayBefore);
     void* const r = g_trueRest(rp);   // the game's ChangeDayPhase, whole
     SleepWeather(dayOk, tc, dayBefore);
     if (!g_armed) { return r; }
@@ -562,13 +566,19 @@ DWORD WINAPI Thread(LPVOID)
         apply = SwapSlot(vt, kApplySlot, kApplyHead, sizeof(kApplyHead), reinterpret_cast<void*>(&ApplyHook), reinterpret_cast<void**>(&g_trueApply), "apply") != 0;
     }
     // the sleep weather draw's target, checked before the sleep detour (which reads g_draw) goes in
-    const bool drawOk = HeadMatches(g_gd + kDrawRva, kDrawHead, sizeof(kDrawHead));
-    if (drawOk) { g_draw = reinterpret_cast<DrawFn>(g_gd + kDrawRva); }
-    const bool snapOk = HeadMatches(g_gd + kScenUpdRva, kScenUpdHead, sizeof(kScenUpdHead)) &&
-                        HeadMatches(g_gd + kPickSlotRva, kPickSlotHead, sizeof(kPickSlotHead));
+    // trace 20261221_1053: the loaded build's rvas (Steam unchanged; the EGL table on Epic), and +4DB4A0's head for that build
+    const uintptr_t drawAt = g_gd + buildrva::Gd(kDrawRva);
+    const uintptr_t scenUpdAt = g_gd + buildrva::Gd(kScenUpdRva), pickSlotAt = g_gd + buildrva::Gd(kPickSlotRva);
+    const unsigned char* const scenUpdHead =
+        buildrva::ModuleBuild(buildrva::kGamedll) == buildrva::kEgl ? kScenUpdHeadEgl : kScenUpdHead;
+    static_assert(sizeof(kScenUpdHeadEgl) == sizeof(kScenUpdHead), "one length for both builds' +4DB4A0 heads");
+    const bool drawOk = HeadMatches(drawAt, kDrawHead, sizeof(kDrawHead));
+    if (drawOk) { g_draw = reinterpret_cast<DrawFn>(drawAt); }
+    const bool snapOk = HeadMatches(scenUpdAt, scenUpdHead, sizeof(kScenUpdHead)) &&
+                        HeadMatches(pickSlotAt, kPickSlotHead, sizeof(kPickSlotHead));
     if (snapOk) {
-        g_scenUpd = reinterpret_cast<ScenUpdFn>(g_gd + kScenUpdRva);
-        g_pickSlot = reinterpret_cast<PickSlotFn>(g_gd + kPickSlotRva);
+        g_scenUpd = reinterpret_cast<ScenUpdFn>(scenUpdAt);
+        g_pickSlot = reinterpret_cast<PickSlotFn>(pickSlotAt);
     }
     int restTries = 0, enterTries = 0;
     bool rest = false, enter = false;
@@ -594,7 +604,7 @@ DWORD WINAPI Thread(LPVOID)
     LOG("[SLEEPWX] %s - +4DBCC0 head %s, sleep detour %s, wake snap (+4DB4A0 / +4DB670 heads) %s",
         (drawOk && rest) ? "LIVE (logged unconditionally): a sleep across midnight draws the day's weather scenario"
                          : "*** OFF *** (logged unconditionally): sleeps keep the load's weather scenario",
-        drawOk ? "matches 97046bba" : "DIFFERS (another gamedll build?)", rest ? "in" : "NOT in (the bed spawn hooks above)",
+        drawOk ? "matches" : "DIFFERS (another gamedll build?)", rest ? "in" : "NOT in (the bed spawn hooks above)",
         snapOk ? "match - LIVE" : "DIFFER - *** OFF *** (a wake fades in as stock)");
     return 0;
 }

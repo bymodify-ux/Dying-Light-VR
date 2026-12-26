@@ -43,6 +43,7 @@
 #include "boneblend.h"      // InstallSingleGameDetour - the shared verify / suspend / commit path
 #include "wristquad.h"      // wristquad::OnThisLaunch - gates the wrist HUD's gun-family read (stage B)
 #include "pumpsound.h"      // PumpSoundInstall - the pump shotgun's rack-sound detour (+110D890)
+#include "handpass.h"       // HandPassKept (WEAPONS HP5)
 #include "gravglove.h"      // GravGloveMagPointed (public test 2 W2)
 #include "bownock.h"        // BowNockCatchM / HoldM / SeatM / CatchDeg / CatchLenM - the crossbow's lay / seat tolerances (no new key)
 #include "camhook.h"        // BoneProbeCapturedEntity
@@ -86,6 +87,7 @@ namespace reload {
 #include <cstdint>
 #include <cstring>
 
+#include "costw.h"
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -321,6 +323,7 @@ volatile LONG g_withholdR2 = 0;
 volatile LONG g_ownsLeft = 0;     // a left-grip press starting now belongs to a reload step (at the mag / slide, or mid-reload)
 volatile LONG64 g_publishMs = 0;
 // Pad thread only.
+volatile LONG g_pullHeld = 0;     // WEAPONS HP5: the reloading hand holds the magazine and it is still in the gun
 bool g_padPressWas = false, g_padPressOwned = false;
 bool g_padOwnedRight = false;     // F5b stage 3: the owned press is the RIGHT hand's
 
@@ -1182,8 +1185,9 @@ const char* EventName(reload::Event e)
     return "?";
 }
 
-void Publish(bool withholdR2, bool ownsLeft)
+void Publish(bool withholdR2, bool ownsLeft, bool pullHeld = false)
 {
+    InterlockedExchange(&g_pullHeld, pullHeld ? 1 : 0);
     InterlockedExchange(&g_withholdR2, withholdR2 ? 1 : 0);
     InterlockedExchange(&g_ownsLeft, ownsLeft ? 1 : 0);
     InterlockedExchange64(&g_publishMs, static_cast<LONG64>(GetTickCount64()));
@@ -5526,7 +5530,7 @@ const char* DriveSteps(uintptr_t ctrl, ItemState* st, const float* hand, const f
     // public test 2 W2: with the mag out in the world (Empty), a press of the reloading hand while it points at that mag is the gravity
     // glove's (it brings the mag; the catch is the reload's again). One interlocked read + a clock read, only in Empty.
     const bool gloveMag = o.step == reload::Step::Empty && GravGloveMagPointed(ReloadHandRight() ? 0 : 1);
-    Publish(o.withholdR2, reload::ReloadOwnsLeftPress(o.step != reload::Step::Idle && !gloveMag, atPart));
+    Publish(o.withholdR2, reload::ReloadOwnsLeftPress(o.step != reload::Step::Idle && !gloveMag, atPart), o.step == reload::Step::Pulling);
     // The left hand's poses for the solve and the finger pass (plan 2026-11-01-reload-hand-poses Task 3 step 1): the rack lock while
     // Racking on a gun with a rack row, locked to bone_chamber as drawn (the pistol's slide is the game's - reload.cpp above; the
     // SMG's bolt is ours); the fingers from the active pose's row. A gun with no row for a pose keeps today's hand for it.
@@ -5828,6 +5832,7 @@ int ReloadAmmoReserve(int mags, bool raiseOnly, const char* why)
 void ReloadTick(void* playerVis, const float* leftPos, const float* leftR9, bool leftAchieved, const float* leftCmdPos,
                 const float* leftHolderT, void* playerModel, int lHandId, const float* gunHolderW)
 {
+    COSTW("Reload");
     g_ammoVis = playerVis;
     g_fl.on = false;   // set below, per tick
     g_stageOn = false;   // staged again below only while a step draws the mag in the hand (never stale across a return)
@@ -5883,7 +5888,10 @@ void ReloadTick(void* playerVis, const float* leftPos, const float* leftR9, bool
         if (!g_gun.built) { Publish(false, false); return; }
     }
     const ULONGLONG now = GetTickCount64();
+    ULONGLONG lastMs = 0;   // WEAPONS HP5: when this gun was driven last
+    if (!sameModel) { for (const ItemState& s : g_items) { if (s.item == g_gun.item) { lastMs = s.lastUsedMs; } } }
     ItemState* st = StateFor(g_gun.item, now);
+    if (!sameModel && now - lastMs > 150) { st->machine.Arrive(g_gripDown != 0); }   // it came into the hand (not a blip of its model)
     float flPos[3], flR9[9], flCmd[3];
     if (g_fl.on) {
         const float* m = gunHolderW;   // HandGateTick checked it
@@ -6079,7 +6087,12 @@ void ReloadPadPoll(bool vrGripOn, bool& withholdL1, bool& withholdR1)
         vrGripOn && GetControllerSqueeze(right ? kRightHand : kLeftHand, sq) && sq >= kGripThreshold);
     InterlockedExchange(&g_gripDown, down ? 1 : 0);
     const bool fresh = static_cast<LONG64>(GetTickCount64()) - g_publishMs <= static_cast<LONG64>(kPublishFreshMs);
-    if (down && !g_padPressWas) { g_padPressOwned = fresh && g_ownsLeft != 0; g_padOwnedRight = right; }   // decided once, at the press edge
+    // WEAPONS HP5: the gun's hand keeps it off its main grip and no reload is under way: this press is for the grip, not for a part of the gun
+    static bool s_forGrip = false;
+    if (!down) { s_forGrip = false; }
+    else if (!g_padPressWas) { s_forGrip = HandPassKept(right ? 1 : 0) && !(fresh && g_withholdR2 != 0); }
+    if (s_forGrip) { InterlockedExchange(&g_gripDown, 0); }
+    if (down && !g_padPressWas) { g_padPressOwned = !s_forGrip && fresh && g_ownsLeft != 0; g_padOwnedRight = right; }   // decided once, at the press edge
     if (!down) { g_padPressOwned = false; }
     g_padPressWas = down;
     // [LOADBEARING: manual reload L1 withhold] (manual_reload) a grab of the mag / slide is the left GRIP, which is also the game's
@@ -6257,6 +6270,27 @@ void ReloadRackPress() { InterlockedIncrement(&g_rackSeq); }
 bool ReloadHandRight()
 {
     return ManualReload && WeaponHandLeftGun() && g_rhOk != 0;
+}
+
+bool ReloadPullHeld()
+{
+    return ManualReload && !WeaponHandLeft() && g_gripDown != 0 && g_pullHeld != 0 &&
+           static_cast<LONG64>(GetTickCount64()) - g_publishMs <= static_cast<LONG64>(kPublishFreshMs);
+}
+
+bool ReloadCancelPull(uintptr_t inv)
+{
+    if (!inv) { return false; }
+    for (ItemState& s : g_items) {
+        if (s.item == inv && s.machine.CancelPull()) { InterlockedExchange(&g_pullHeld, 0); return true; }
+    }
+    return false;
+}
+
+int ReloadClipOf(uintptr_t inv)
+{
+    int n = -1;
+    return inv && ReadInt(inv + kItemClipOff, &n) ? n : -1;
 }
 
 bool ReloadStandsDown()

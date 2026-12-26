@@ -9,11 +9,13 @@
 
 namespace dlvr {
 
+extern bool DoorPushOpen;   // door_push_open - DEFAULT ON (WEAPONS DH1): a hand that goes into a shut door opens it (needs door_grip_open)
 extern bool DoorGripOpen;   // door_grip_open - DEFAULT ON: a grip at a door's handle runs the game's own open / close
 
 extern bool  LidByHand;     // lid_by_hand - the feature (needs vr_grip; NOT loot_by_hand - the camouflage poll installs the detour).
                             // Constant for the session: set once from LidByHandMenu in LoadLayerConfig (2026-12-04).
 extern bool  LidByHandMenu; // lid_by_hand's settings-row / file value - applies at the next launch
+extern bool  GunThrowEnable; // gun_throw_enable - 0: a gun is never thrown by the grip (melee and grenades unchanged). Live.
 extern float LidOpenFrac;   // lid_open_frac - the open point as a fraction of the lid's own open angle (Tier D)
 extern bool  DoorProbe;     // door_probe - D0 (test 6): log-only [DOORPROBE] lines on the game's doors / other triggers
 extern bool  LidOpenAtGrab; // lid_open_at_grab - L1 (test 5): the game's open at the GRAB of a closed lid, the hand keeps the lid
@@ -38,6 +40,16 @@ void LidHandTick();
 // scePad poll, BEFORE LootPoll (trace 20261119_1240 - a press the lid claims is "owned elsewhere" for loot) and before PushGrabPoll /
 // the grip send. leftOwned / rightOwned = a holster / the two-handed hold / the reload took this press (never loot). withholdL1 / withholdR1 come back true while that hand owns a lid / an item, or is next to one with the grip squeezed.
 void LidHandPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bool& withholdR1);
+
+// WEAPONS DH1 (round 19), pad thread: the door's second chance at a press, after every other owner has polled (regrip.cpp RegripPoll) - a grip closed
+// up to 250 ms before the hand reached the handle, or one the limb query held back.
+void LidHandDoorPollLate(bool leftOwned, bool rightOwned, bool& withholdL1, bool& withholdR1);
+// Metres from the empty hand to the handle (or the leaf's edge) of a door that would take its grip; -1 = none. Any thread.
+float LidHandDoorReach(int side);
+bool LidHandUseTap();                            // SD1, pad thread: press the game's use button (X) now - a grip took a story door
+int  LidBackpackUsed();                          // BP1: the weapons the game counts in the backpack, -1 = not read. Game thread
+bool LidHandDoorAtHandle(int side);              // ... and it is the HANDLE: no climb hold starts there
+bool LidHandDoorPin(int side, float pos[3]);     // game thread: the hand holds a handle - where it is drawn (handpass.cpp HandPassPin)
 
 // The hip yield (trace 20261119_1215, Jay: "We'd have to make it both hip holsters"): true while hand `side` (0 = RIGHT, 1 = LEFT)
 // was, at the last game tick, in a published lid's edge zone or an item's zone, or owns a lid / an item. LootYieldAt asks it for both
@@ -102,11 +114,32 @@ bool LidHandIsDroppedItem(void* obj);
 // Jay's posed fuse hold (trace 20261209_1950): the dlvr_fuse_hold row's frame for hand `side` in the DRAWN SOCKET frame (W = D x rel,
 // 3x4 row-major, translation in column 3). False = no such row, or lid_by_hand off. Read by fusehand at a grab (an event).
 bool LidHandFuseHold(int side, float rel[12]);
+// WEAPONS UL1: a pose row's item frame (the item in the drawn holder frame, as LidHandFuseHold) by the row's mesh name; false = no such row
+bool LidHandRowHold(const char* mesh, int side, float rel[12]);
 // STEP 2 W2 (trace 20261211_1530): for a weapon mesh (the drawn model's name - "_hq" is tried off when there is no exact row), the row's
 // mirror map T = rel_L x inv(rel_R) (3x4 row-major): a hold in the RIGHT drawn socket frame x T-mapped = Jay's approved LEFT hold in the
 // left socket frame. rowOut = the row (-1 = none -> false). Read by boneblend ItemCtlPlace once per item (an event).
 bool LidHandWieldMap(const char* mesh, float T[12], int* rowOut);
 // The same row's RIGHT hold: the world item's root in the right drawn socket frame (3x4). False = no row. An event (a let-go).
 bool LidHandRightRel(const char* mesh, float rel[12]);
+
+// ---- THE GRAVITY GLOVES (trace 20261221_1420; spec docs/superpowers/specs/2026-12-21-gravity-gloves-design.md) - the take and the
+// flight are THIS file's (one take path: Jay's grip rows, physics off, the collision category, every let-go). lid_by_hand=0 / not ready
+// -> every one refuses. Item kinds are lidhand's (0 Chest, 1 Spawner, 2 Dropped, 3 Carriable).
+// HUD thread: obj's item kind by lidhand's own rule (LidHandOnNearby's) and its world box; -1 = not a glove pickup (a container, not an
+// item, a carriable - never the gloves', or no box). COST: a few guarded vtable compares + one extents call.
+int  LidHandGloveClassify(void* obj, void* player, float box[6]);
+// Game thread: may a glove take obj of that kind NOW - not carried by either hand, still that kind, a DroppedItem not flying, a chest item
+// only while its container is opened (the in-reach take's item filter). COST: a few guarded reads.
+bool LidHandGloveEligible(void* obj, int kind);
+// Game thread, from GravGloveTick BEFORE the hands this tick: hand `side` (0 RIGHT, 1 LEFT) takes obj in its take block this tick and
+// flies it from where it lies to the hand over flightMs. False = refused now (that hand carries / owns a lid / has a take pending).
+bool LidHandGloveTake(int side, void* obj, int kind, double flightMs);
+// Game thread: the last glove take's outcome for `side` - 1 taken, -1 refused (*why says why), 0 nothing new. Reading clears it.
+int  LidHandGloveResult(int side, const char** why);
+// Game thread: obj's engine id and whether it is being destroyed (lidhand's instance check). False = not read / not ready.
+bool LidHandObjIdentity(void* obj, int* id, bool* dying);
+// The kind's name for logs ("chest", ...).
+const char* LidHandKindName(int kind);
 
 }  // namespace dlvr

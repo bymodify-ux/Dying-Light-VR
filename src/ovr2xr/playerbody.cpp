@@ -1,5 +1,6 @@
 // playerbody.cpp - the player's own body, solid (playerbody.h).
 #include "playerbody.h"
+#include "costp.h"   // PERF-P
 #include "camhook.h"          // CamHookGetRenderedViewMatrix - [HITCAM] the drawn camera
 
 #include <windows.h>
@@ -238,6 +239,7 @@ Solid SolidOfHitbox(const BodyGrabHitbox& x)
 
 int SolidsOf(void* obj, const Pose& frame, Solid* out, int cap, const char** what)
 {
+    COSTP("body solids");
     const char* unasked = nullptr;
     if (!what) { what = &unasked; }
     *what = "its bones' boxes";
@@ -342,6 +344,39 @@ Sum g_hit, g_calm;
 long g_type = -1;
 ULONGLONG g_from = 0, g_off = 0, g_calmFrom = 0;
 bool g_in = false;
+// S1c (log only): the same camera offset split into drift and back-and-forth, a hit against the last five calm seconds
+hitcam::Splitter g_split;
+hitcam::Split g_hitSplit;
+hitcam::Calm g_calmS;
+ULONGLONG g_stepMs = 0;
+unsigned g_splitLines = 0;
+void SplitTake()
+{
+    const hitcam::Split s = g_split.Take();
+    if (g_in) { g_hitSplit.Join(s); } else { g_calmS.Put(s); }
+}
+void SplitSay(const char* who, const hitcam::Split& s, char* out, int n)
+{
+    if (!(s.ms > 0.0f)) { std::snprintf(out, n, "%s: none", who); return; }
+    const auto mm = [&s](float x) { return s.PerS(x) * 1000.0f; };
+    std::snprintf(out, n, "%s (%.1f s): feet %.0f, eye against the body %.0f mm/s | drift side %.0f up %.0f fore-aft %.0f mm/s | back-and-forth side %.0f up %.0f fore-aft %.0f mm/s | "
+        "turns a second %.1f / %.1f / %.1f, swing %.0f / %.0f / %.0f mm (largest %.0f / %.0f / %.0f)", who, s.ms / 1000.0f, mm(s.feetM), mm(s.eyeM), mm(s.driftM[0]), mm(s.driftM[1]),
+        mm(s.driftM[2]), mm(s.backM[0]), mm(s.backM[1]), mm(s.backM[2]), s.PerS(static_cast<float>(s.turns[0])), s.PerS(static_cast<float>(s.turns[1])),
+        s.PerS(static_cast<float>(s.turns[2])), s.Swing(0) * 1000.0f, s.Swing(1) * 1000.0f, s.Swing(2) * 1000.0f, s.swingMax[0] * 1000.0f, s.swingMax[1] * 1000.0f, s.swingMax[2] * 1000.0f);
+}
+void SplitLine()   // a hit is over
+{
+    SplitTake();
+    g_split.Break();
+    if (g_splitLines >= 200) { return; }
+    ++g_splitLines;
+    char a[480], b[480], c[480];
+    SplitSay("THE HIT", g_hitSplit, a, sizeof(a));
+    SplitSay("RUNNING before it", g_calmS.Sum(true), b, sizeof(b));
+    SplitSay("ALL CALM before it", g_calmS.Sum(false), c, sizeof(c));
+    LOG("[HITCAM] SPLIT reaction %ld, the drawn camera off the tracked eye in the body's frame || %s || %s || %s", g_type, a, b, c);
+    g_calmS = hitcam::Calm{};
+}
 void Add(Sum& s, float feet, float eye, float yaw)
 {
     s.feetM += feet; s.feetMax = std::fmax(s.feetMax, feet);
@@ -359,6 +394,9 @@ void Tick(uintptr_t player)
     const hitcam::V3 e = { anchor[0], anchor[1], anchor[2] }, f = { feet[0], feet[1], feet[2] }, h = { head[0], head[1], head[2] };
     const bool react = hitcam::IsHitReaction(type);
     if (react && !g_in) {   // a hit lands
+        SplitTake();   // the calm second so far
+        g_split.Break();
+        g_hitSplit = hitcam::Split{};
         g_in = true;
         g_type = type;
         g_from = now;
@@ -382,9 +420,18 @@ void Tick(uintptr_t player)
         const hitcam::V3 x = hitcam::Excess(g_last.eye, g_last.feet, g_last.head, e, f, h, cby, sby);
         const float fm = hitcam::Len(hitcam::Sub(f, g_last.feet)), em = hitcam::Len(x), yd = hitcam::YawStepDeg(g_last.cby, g_last.sby, cby, sby);
         if (fm < hitcam::kTeleportM && em < hitcam::kTeleportM) { Add(g_in ? g_hit : g_calm, fm, em, yd); }
-    }
+        // S1c: only updates whose camera was read, one after the other; a jump or a snap turn begins anew
+        const ULONGLONG dt = now - g_stepMs;
+        if (!camOk || !(hitcam::Len(off) < hitcam::kTeleportM) || fm >= hitcam::kTeleportM || em >= hitcam::kTeleportM || std::fabs(yd) > hitcam::kSnapDeg || dt > 250) { g_split.Break(); }
+        else {
+            g_split.Step(hitcam::ToBody(off, cby, sby), static_cast<float>(dt), fm, em);
+            if (g_split.Ms() >= hitcam::kPieceMs) { SplitTake(); }
+        }
+    } else { g_split.Break(); }
+    g_stepMs = now;
     g_last = { true, e, f, h, cby, sby, camOk && hitcam::Len(off) < hitcam::kTeleportM, off };
     if (g_in && g_off && now - g_off >= hitcam::kSettleMs) {
+        SplitLine();
         g_in = false;
         if (g_lines < 400) {
             ++g_lines;
@@ -406,6 +453,7 @@ void Tick(uintptr_t player)
 
 void PlayerBodyTick(uintptr_t player)
 {
+    COSTP("player body");
     hit::Tick(player);
     if (!PlayerBodySolid || !player || !Follow(player)) { g_now = PlayerBodyNow{}; return; }
     Loose(player, GetTickCount64());

@@ -212,6 +212,36 @@ int main()
         CHECK(std::fabs(rim.y - 1.0f) < 1e-5f);
         CHECK(std::fabs(BlowKg(10.0f, 0.0f) - 10.0f) < 1e-5f && std::fabs(BlowKg(10.0f, 10.0f) - 5.0f) < 1e-5f);
     }
+    // ---- PO1: the skip refuses only what Fastest would have refused ----
+    {
+        unsigned s = 12345u;
+        const auto rnd = [&s](float lo, float hi) { s = s * 1664525u + 1013904223u; return lo + (hi - lo) * static_cast<float>(s >> 8) / 16777216.0f; };
+        const auto rv = [&rnd](float m) { return V3{ rnd(-m, m), rnd(-m, m), rnd(-m, m) }; };
+        int skipped = 0, wrong = 0;
+        for (int i = 0; i < 20000; ++i) {
+            const float m = i % 3 == 0 ? 0.3f : 0.05f;        // mostly still things, some that move
+            Memory k;
+            const double t = 2.0;
+            Note(k, { rv(m), rv(m), rv(1.0f) }, t - 0.05);
+            Note(k, { rv(m), rv(m), rv(1.0f) }, t - 0.025);
+            const Motion now = { rv(m), rv(m), rv(1.0f) }, carrier = { rv(m), rv(m), rv(1.0f) };
+            const V3 T = rv(1.0f), u = Norm(rv(1.0f));
+            const bool moves = i % 2 == 0;
+            const float cMps = moves ? Len(At(carrier, T)) : 0.0f;
+            if (!TooSlow(cMps, FastestAt(k, now, T, t), 0.4f)) { continue; }
+            ++skipped;
+            const V3 v = Sub(moves ? At(carrier, T) : V3{}, Came(k, now, T, u, t));
+            if (Dot(v, u) > 0.4f) { ++wrong; }
+        }
+        CHECK(skipped > 1000);
+        CHECK(wrong == 0);
+        Memory k;
+        Note(k, { { 0, -3, 0 }, {}, {} }, 1.0);              // it fell fast 40 ms ago and the engine stopped it: not still
+        CHECK(!TooSlow(0.0f, FastestAt(k, { {}, {}, {} }, {}, 1.04), 0.4f));
+        CHECK(TooSlow(0.0f, FastestAt(k, { {}, {}, {} }, {}, 1.2), 0.4f));   // long ago: still
+        CHECK(TooSlow(0.2f, 0.2f, 0.4f) && !TooSlow(0.25f, 0.2f, 0.4f));
+        CHECK(NextTurn(0, 3, 8, true) == 3 && NextTurn(6, 3, 8, true) == 1 && NextTurn(5, 3, 8, false) == 0 && NextTurn(2, 0, 8, true) == 0 && NextTurn(1, 1, 0, true) == 0);
+    }
     // ---- R4: two hands, and only two ----
     {
         const bool two[2] = { true, true }, one[2] = { true, false };

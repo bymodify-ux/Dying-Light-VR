@@ -1061,6 +1061,57 @@ static void Tier2_OffKeepsTheOldDrop()
     CHECK(o.step == Step::Empty && o.ev != Event::Catch);
 }
 
+// WEAPONS HP5: the gun passes to the hand on its magazine. Ammo and steps are those of a gun nobody touched.
+void PassCancelsTheHoldOnly()
+{
+    for (int rounds : { 0, 1, 7, 15 }) {
+        Driver a, b;   // a: grabbed, then passed. b: never touched
+        Input in = Pistol(rounds, 15, 30);
+        a.Step(in);
+        b.Step(in);
+        in.handToMagM = 0.03f;
+        in.gripDown = true;
+        CHECK(a.Step(in).ev == Event::Grab && a.m.step() == Step::Pulling);
+        in.pullFromGrabM = 0.05f;   // tugged, still in
+        a.Step(in);
+        CHECK(a.m.CancelPull() && a.m.step() == Step::Idle && a.m.firedEmpty() == b.m.firedEmpty());
+        CHECK(!a.m.CancelPull());
+        for (int i = 0; i < 5; ++i) {   // the hand stays closed there: no new grab, the mag drawn at its seat, the gun can fire
+            const Out o = a.Step(in);
+            CHECK(o.ev == Event::None && o.magAtSeat && !o.withholdR2 && !o.callAddBullet && o.step == Step::Idle);
+        }
+        CHECK(a.addBulletOn.empty());
+        in.gripDown = false;
+        in.pullFromGrabM = 0.0f;
+        a.Step(in);
+        b.Step(in);
+        a.events.clear();
+        PullDropTake(a, in, 0.07f);   // and a whole reload later runs the same on both
+        PullDropTake(b, in, 0.07f);
+        CHECK(a.events == b.events && a.m.step() == b.m.step() && a.m.firedEmpty() == b.m.firedEmpty() && a.addBulletOn == b.addBulletOn);
+    }
+    Driver d;   // out already: the reload keeps it
+    Input in = Pistol(7, 15, 30);
+    d.Step(in);
+    in.handToMagM = 0.03f;
+    in.gripDown = true;
+    d.Step(in);
+    in.pullFromGrabM = 0.07f;
+    CHECK(d.Step(in).ev == Event::PullOut && !d.m.CancelPull() && d.m.step() == Step::MagInHand);
+    d.m.Arrive(true);
+    CHECK(d.m.step() == Step::MagInHand);
+    Driver e;   // a gun that comes while the other hand is closed near its magazine: that is no grab; the next squeeze is
+    in = Pistol(7, 15, 30);
+    in.handToMagM = 0.03f;
+    in.gripDown = true;
+    e.m.Arrive(true);
+    CHECK(e.Step(in).ev == Event::None);
+    in.gripDown = false;
+    e.Step(in);
+    in.gripDown = true;
+    CHECK(e.Step(in).ev == Event::Grab);
+}
+
 int main()
 {
     Tier2_DroppedMagIsCaughtAndSeatedWithoutRefill();
@@ -1103,6 +1154,7 @@ int main()
     RifleTacticalNoRack();
     RifleFiredEmptyFx();
     LeftPressGoesToReloadOrTwoHand();
+    PassCancelsTheHoldOnly();
     std::printf("reload_logic_test: %d failure(s)\n", g_fail);
     return g_fail;
 }

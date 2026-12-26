@@ -8,7 +8,8 @@
 #   plain    what the game makes of it when it is loose: its preset's cylinder or ball, else ONE box (test 45), as big as the mesh
 #   gap_mm   the worst distance from that shape's surface to the nearest drawn point; air = the share of the shape that is open to the outside
 #   open_l   litres that stay in it when water is poured on it from above; hole_mm = the widest round thing that goes right through it along x, y or z
-#   shape    plain = the plain shape stays (GAP or less, nothing open); done = it has rows; todo = it needs them
+#   shape    plain = the plain shape stays (GAP or less, nothing open); done = it has rows; todo = it needs them; own = the game builds it from two or
+#            more helper boxes of its own (FROM_MESH_HELPERS): propopen.cpp only replaces a single solid, so rows would never go on its body
 #   same_as  the mesh further up with the very same drawn points: it gets the same shape
 import math, multiprocessing, os, re, sys
 
@@ -148,20 +149,41 @@ def look(arg):
                    hole_mm="%.0f" % (1000 * w) if w >= HOLE else "", hole_axis=axis if w >= HOLE else "", note=note), key
 
 def usable():
-    """{mesh: [placed, whose, what, kg, preset]} of what is loose or can be, the most placed first"""
-    out = {}
-    for r in W.read("things"):
-        if not (r["status"] == "OURS" or r["status"] == "PROP" and int(r["placed"])): continue
+    """{mesh: [placed, whose, what, kg, preset]} of what is loose or can be, the most placed first. A broken-off piece is placed nowhere: it is in when
+    its whole is (test 11: one smashed crate left 22 of them, none was listed)"""
+    out, T = {}, list(W.read("things")); whole = {r["mesh"] for r in T if int(r["placed"])}
+    for r in T:
+        if not (r["status"] == "OURS" or r["status"] == "PROP" and (int(r["placed"]) or "#" in r["mesh"] and r["mesh"].split("#")[0] in whole)): continue
         d = out.setdefault(r["mesh"], [0, set(), r["what"], r["kg"], r["preset"]])
         d[0] += int(r["placed"]); d[1].add({"OURS": "ours", "PROP": "game"}[r["status"]]); d[4] = d[4] or r["preset"]
     return dict(sorted(out.items(), key=lambda x: (-x[1][0], x[0])))
+
+def chunk_types(scripts):
+    """{(preset, "" or the piece's number): PhysicsVolumeType} of the presets that name one, for the whole and for each broken-off piece"""
+    out = {}
+    for path, (_, text) in scripts.items():
+        if not path.endswith(".chs"): continue
+        name, text = os.path.basename(path)[:-4].lower(), re.sub(r"//.*", "", text)
+        for k, part in enumerate(re.split(r"\bChunk\s*\(", text)):
+            at = re.match(r'\s*"#(\w+)"', part) if k else None
+            t = re.findall(r"PhysicsVolumeType\((\w+)\)", part)
+            if t and (at or not k): out[name, at[1] if at else ""] = t[-1]
+    return out
+
+def helpers(body):
+    """how many helper boxes ("oh_...") a mesh carries"""
+    try: return sum(b["name"].startswith("oh_") for b in MG.bones(body))
+    except Exception: return 0
 
 def table():
     game = sys.argv[sys.argv.index("--game") + 1] if "--game" in sys.argv else "D:/Steam/steamapps/common/Dying Light"
     use = usable()
     scripts = P.read_paks(game)[0]; vols = GC.volume_types(scripts)
     kind = lambda pre: {"CYLINDER": "cylinder", "SPHERE": "ball"}.get(vols.get(re.sub(r"\.chs$", "", pre.lower())), "box")
-    parts = MG.read_parts(game, set(use))
+    parts = MG.read_parts(game, set(use)); types, roots = chunk_types(scripts), P.parse_chunk_roots(scripts)
+    def own(m):
+        whole, _, n = m.partition("#")
+        return m in parts and types.get((roots.get(whole), n)) == "FROM_MESH_HELPERS" and helpers(parts[m][0x10]) > 1
     with multiprocessing.Pool(max(1, (os.cpu_count() or 2) - 2)) as pool:
         got = {m: (r, k) for m, r, k in pool.imap_unordered(look, [(m, parts[m], kind(u[4])) for m, u in use.items() if m in parts])}
     first, rows = {}, []
@@ -172,6 +194,7 @@ def table():
         n = H.boxes_of(m)
         if m in SP.PLAIN or r.get("same_as") in SP.PLAIN: r["note"] = SP.PLAIN.get(m) or SP.PLAIN[r["same_as"]]; n = 0
         r["shape"] = "done" if n else "plain" if r.get("note") in SP.PLAIN.values() else "?" if "gap_mm" not in r else "plain" if int(r["gap_mm"]) <= GAP and not r["open_l"] and not r["hole_mm"] else "todo"
+        if r["shape"] == "todo" and own(m): r["shape"], r["note"] = "own", "the game's own helper boxes"
         r["boxes"] = str(n or "")
         rows.append(r)
     return rows

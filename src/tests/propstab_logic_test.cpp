@@ -52,6 +52,28 @@ int main()
     i = Stab(Mat::Wood, Form::Point, 5.0f, 3.0f);
     i.normal[0] = 1.0f; i.normal[2] = -0.1f;
     CHECK(Decide(i).v == V::Glance);
+    // ---- W1b: the level's wood ----
+    {
+        const In axe = Stab(Mat::Solid, Form::Chop, 6.0f, 4.0f, 0.04f, 0.044f), tap = Stab(Mat::Solid, Form::Chop, 2.0f, 4.0f, 0.04f, 0.044f);
+        LevelOut w = DecideLevel(axe, 12, "furniture_int_d.msh", true);
+        CHECK(w.would && !w.does && w.o.v == V::In && w.o.depthM > 0.01f);   // UNPROVEN: even with the switch on it does nothing
+        CHECK(w.o.depthM == Decide(Stab(Mat::Wood, Form::Chop, 6.0f, 4.0f, 0.04f, 0.044f)).depthM);   // the same wood as a wooden prop's
+        CHECK(!DecideLevel(tap, 12, "furniture_int_d.msh", true).would);
+        for (int s = -1; s < 20; ++s) { if (s != 12) { CHECK(!DecideLevel(axe, s, "int_low_wall_school_a.msh", true).would); } }   // 18 and all others: nothing
+        CHECK(!DecideLevel(axe, 12, "int_door_wood_a.msh", true).would && !DecideLevel(axe, 12, "", true).would && !DecideLevel(axe, 12, nullptr, true).would);
+        In side = axe;
+        side.vel[0] = 12.0f;
+        CHECK(!DecideLevel(side, 12, "furniture_int_d.msh", true).would);
+        const LevelOut soft = DecideLevel(axe, 12, "carton_box_e.msh", true);
+        CHECK(soft.would && soft.o.pullN < w.o.pullN);
+        CHECK(NameSaysWood("ot_planks_deco_a.msh") == 1 && NameSaysWood("Wooden_Box_b") == 1 && NameSaysWood("wall_brick_a") == 0 && NameSaysWood("furniture_int_d") == -1);
+        CHECK(NameSaysWood("carton_box_e") == 0 && NameSaysWood(nullptr) == -1);
+        Readings r;
+        CHECK(r.New("a.msh", 12) && !r.New("a.msh", 12) && r.New("a.msh", 18) && r.New("b.msh", 12) && r.New("", 12) && !r.New(nullptr, 12) && r.n == 4);
+        char nm[16];
+        for (int q = 0; q < 400; ++q) { std::snprintf(nm, sizeof(nm), "m%d", q); r.New(nm, 3); }
+        CHECK(r.n == Readings::kMax && !r.New("one more", 1));
+    }
     // ---- the far side ----
     i = Stab(Mat::Soft, Form::Point, 6.0f, 3.0f);
     i.throughM = 0.03f;

@@ -108,7 +108,7 @@ void SpikeTick(uintptr_t player, const float centre[3])
         ++i;
     }
     uintptr_t objs[64];
-    const int n = BodyGrabObjectsNear(centre, 15.0f, objs, 64);
+    const int n = PhysObjectsNear(centre, 15.0f, objs, 64);
     for (int i = 0; i < n; ++i) {
         void* o = reinterpret_cast<void*>(objs[i]);
         bool known = false;

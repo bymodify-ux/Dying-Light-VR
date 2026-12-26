@@ -29,6 +29,7 @@ void AimNoteLeftShot(unsigned ms);   // aimhook.cpp - fallback window when the S
 // controller of each hand's last shot. False = the Shoot thunk is not installed (counts stay 0).
 bool AimShotCounts(long long out[2], uintptr_t wfcOut[2]);
 }
+#include "costw.h"
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -175,6 +176,7 @@ void LeftReloadRequest() { InterlockedExchange(&g_reloadReq, 1); }
 
 void LeftFireTick(uintptr_t player, bool leftGun)
 {
+    COSTW("LeftFire");
     // Test vest-22: the D-pad-left tap with a gun in the left hand -> the LEFT controller's reload start (action 0x15, value 1.0, the
     // handler's own route to +DA6E00) - the game's own reload for that gun.
     if (InterlockedExchange(&g_reloadReq, 0) && leftGun && Resolve()) {

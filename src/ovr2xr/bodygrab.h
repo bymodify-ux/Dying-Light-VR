@@ -87,7 +87,8 @@ int BodyGrabBodyNear(void* obj, const float pt[3], int* bodyIndex, float pos[3],
 bool BodyGrabPushBody(void* obj, int bodyIndex, const float pt[3], const float force[3]);
 // The AIs (alive or dead) within r of c, up to max (the engine's radius query). Game thread.
 int BodyGrabAisNear(const float c[3], float r, void** out, int max);
-// Every object the radius query returns (its object base, control object - 24), up to max - for probes. Game thread.
+// The objects the radius query returns (their base, control object - 24), up to max. Game thread. O1: without the entries whose class keeps its control
+// object elsewhere (lights, areas, sound emitters, the terrain - ctlobj_logic.h): that base is not theirs.
 int BodyGrabObjectsNear(const float c[3], float r, uintptr_t* out, int max);
 bool BodyGrabBodyAlive(void* b, int id);
 // Pad thread, every poll the hand is mapped: the hand's world point and its time (looting.cpp NowS, QPC seconds), seqlocked. Tick

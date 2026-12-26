@@ -8,6 +8,7 @@
 //     caller would have to repeat.
 //   - so: the body must be standing still first (its velocity would come back with the next start), and every body pointer is dead after.
 #include "propguard.h"
+#include "costp.h"   // PERF-P
 
 #include <windows.h>
 #include <cmath>
@@ -827,6 +828,7 @@ void PropGuardBlast(const float p[3], float r)
 
 void PropGuardTick(uintptr_t player)
 {
+    COSTP("prop guard");
     RebarCarryTick(player);          // R1: every update - a prop whose physics just started must not meet its own rebar
     RebarProbeTick(player);
     const ULONGLONG now = GetTickCount64();
