@@ -224,6 +224,34 @@ int main()
         CHECK(GripStays(g, 1100, false) && GripStays(g, 1150, true) && GripStays(g, 1160, true));   // it closed again: never let go
         CHECK(!CarriedOff(12, 1) && !CarriedOff(8, 6) && CarriedOff(12, 9));
     }
+    // HIT1: met with an unknown speed: judged at the first update it is known while it touches, and only once
+    {
+        Once o{};
+        CHECK(!JudgeNow(o, true, false, 0) && !JudgeNow(o, true, false, 22) && !JudgeNow(o, false, true, 44) && !o.judged);
+        CHECK(JudgeNow(o, true, true, 66) && o.judged && o.judgedAt == 66);
+        CHECK(!JudgeNow(o, true, true, 88) && !JudgeNow(o, true, false, 110) && o.judgedAt == 66);
+        o = Once{};
+        CHECK(JudgeNow(o, true, true, 5) && !JudgeNow(o, true, true, 5));   // known at the touch: at once, as before
+    }
+    // HIT2: in, out, in again = one more stroke. Resting, leaning, pulling out, still going in, shaking far behind it, in the flesh = none
+    {
+        auto run = [&](std::initializer_list<float> into, float behind, bool flesh, bool known) {
+            Again a{};
+            const Once o{ true, 1000, 1000 };
+            unsigned long long t = 1000;
+            for (float v : into) { t += 22; NewStroke(a, o, known, v > -0.1f, flesh, v, behind, t); }
+            return a.n;
+        };
+        CHECK(run({ 8, 6, 3, -2, -5, -3, 2, 6, 8 }, 0.02f, false, true) == 1);
+        CHECK(run({ 8, 3, 0.2f, -4, -2, 5, 7, 2, -3, -5, 1, 6, 8 }, 0.02f, false, true) == 2);
+        CHECK(run({ 8, 3, 0.2f, 0.1f, 0.3f, 4 }, 0.05f, false, true) == 1);                // stood still, then struck
+        CHECK(run({ 8, 7, 6, 5, 4, 3, 3, 3 }, 0.05f, false, true) == 0);                   // the same blow going on
+        CHECK(run({ 8, 3, 0.2f, 0.3f, 1.0f, 1.8f, 0.4f, 1.2f }, 0.05f, false, true) == 0); // rests, leans
+        CHECK(run({ 8, 3, 0.2f, -1, -3, -6, -4 }, 0.05f, false, true) == 0);               // pulled out
+        CHECK(run({ 8, 3, -4, -2, 6, 8 }, 0.60f, false, true) == 0);                       // the hand far beyond it
+        CHECK(run({ 8, 3, -4, -2, 6, 8 }, 0.02f, true, true) == 0);
+        CHECK(run({ 8, 3, -4, -2, 6, 8 }, 0.02f, false, false) == 0);
+    }
     std::printf("%d checks, %d failed\n", g_n, g_fail);
     return g_fail != 0;
 }

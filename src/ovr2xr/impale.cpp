@@ -9,6 +9,7 @@
 //    energy is worth.
 //  - The game's own kill of a living zombie on a spike that stands in the world is not touched.
 #include "impale.h"
+#include "costp.h"   // PERF-P
 
 #include <windows.h>
 #include <cmath>
@@ -21,6 +22,7 @@
 #include "impact.h"
 #include "impact_logic.h"      // SegSeg
 #include "impale_logic.h"
+#include "physworld.h"   // PF3: PhysAlive
 #include "lidhand.h"           // LidObjWorld
 #include "physdmg.h"
 #include "physjoint.h"
@@ -441,25 +443,106 @@ void HoldAll(ULONGLONG now)
     }
 }
 
+// ---- PO1 (round 17): what each thing near the bundles is and does, read once an update and shared by every bundle ----
+// Before, every bundle read every candidate's shape (a dead body: all its hitboxes) and motion again: bundles x bodies each update (test 15 09:22,
+// 3.6 ms an update). Now a thing's motion is read once an update, its shape only when some bundle could really meet it (impale::TooSlow), and the
+// shape and motion are shared. The memory of how it came (70 ms) lives with it, per body, across updates.
+constexpr int kCands = 48, kCandBodies = 16;
+struct Cand {
+    void* obj = nullptr; int id = -1; bool ai = false;
+    double lastT = -1.0;                       // when it was last asked for: the oldest goes when a new one needs room
+    unsigned shapeAt = 0, stateAt = 0;         // the update its shape / its state was read in (0 = never)
+    int nb = 0;                                // its bodies, from its last shape
+    int body[kCandBodies] = {};
+    V3 at[kCandBodies];                        // where each body's motion is read (any point serves: At() carries it rigidly)
+    unsigned readAt[kCandBodies] = {};
+    bool read[kCandBodies] = {};
+    impale::Motion now[kCandBodies];
+    impale::Memory mem[kCandBodies];
+    int ns = 0;
+    pbody::Solid so[pbody::kSolidsMax];
+    int bodies[pbody::kSolidsMax] = {};
+    const char* via = "";
+    bool alive = false, dead = false, placed = false;   // stateAt: an AI's BodyGrabObjectAlive, BodyGrabAiDead == 1, LidObjWorld
+    V3 pos;
+};
+Cand g_cand[kCands];
+unsigned g_update = 0;                         // ImpaleTick's count (never 0 while it runs)
+struct CostCount { unsigned full = 0, skipped = 0, shapes = 0, cuts = 0, updates = 0; double worstUs = 0.0; } g_cost;
+Cand& CandOf(void* obj, int id, bool ai, double t)
+{
+    int old = 0;
+    for (int i = 0; i < kCands; ++i) {
+        Cand& c = g_cand[i];
+        if (c.obj == obj && c.id == id && c.ai == ai) { c.lastT = t; return c; }
+        if (c.lastT < g_cand[old].lastT) { old = i; }
+    }
+    Cand& c = g_cand[old];
+    c = Cand{};
+    c.obj = obj;
+    c.id = id;
+    c.ai = ai;
+    c.lastT = t;
+    return c;
+}
+void ReadShape(Cand& c)
+{
+    if (c.shapeAt == g_update) { return; }
+    c.shapeAt = g_update;
+    ++g_cost.shapes;
+    c.ns = ShapeOf(c.obj, c.ai, c.so, c.bodies, &c.via);
+    bool first[kCandBodies] = {};
+    for (int i = 0; i < c.ns; ++i) {
+        int k = 0;
+        while (k < c.nb && c.body[k] != c.bodies[i]) { ++k; }
+        if (k == c.nb) {
+            if (c.nb >= kCandBodies) { continue; }
+            c.body[c.nb] = c.bodies[i];
+            c.mem[c.nb] = impale::Memory{};
+            c.readAt[c.nb] = 0;
+            ++c.nb;
+        }
+        if (!first[k]) { first[k] = true; c.at[k] = c.so[i].c; }   // at its first solid, where Fastest read it before
+    }
+}
+void ReadMotion(Cand& c, double t)
+{
+    for (int k = 0; k < c.nb; ++k) {
+        if (c.readAt[k] == g_update) { continue; }
+        c.readAt[k] = g_update;
+        float p[3], v[3], w[3];
+        FromV(c.at[k], p);
+        c.read[k] = HeavyPropBodyMotion(c.obj, c.body[k], p, v, w);
+        if (!c.read[k]) { continue; }
+        c.now[k] = { ToV(v), ToV(w), c.at[k] };
+        impale::Note(c.mem[k], c.now[k], t);
+    }
+}
+// True = no bar of b can go into it now: it and the bar are too slow at every tip. A body whose motion cannot be read meets nothing (Fastest skips it).
+bool TooSlowFor(const Bundle& b, const Cand& c, double t)
+{
+    const impale::Motion carrier = MotionOf(b);
+    for (int r = 0; r < kRows; ++r) {
+        const float cm = b.moves ? Len(impale::At(carrier, b.tip[r])) : 0.0f;
+        for (int k = 0; k < c.nb; ++k) {
+            if (c.read[k] && c.readAt[k] == g_update && !impale::TooSlow(cm, impale::FastestAt(c.mem[k], c.now[k], b.tip[r], t), kFastMps)) { return false; }
+        }
+    }
+    return true;
+}
+
 // ---- R2: who comes down on a point ----
 struct Meet { int row = -1, part = -1; V3 at, n, v; float against = kFastMps; };   // v = the tip against the thing
 // The bar it runs onto fastest. Only what is there within the next physics step counts.
-Meet Fastest(const Bundle& b, const pbody::Solid* so, const int* bodies, int n, void* obj, int id, double t)
+Meet Fastest(const Bundle& b, const Cand& c, double t)
 {
     Meet m;
-    struct Mo { int body; impale::Motion now; const impale::Memory* mem; } mo[16];
+    const pbody::Solid* so = c.so;
+    const int* bodies = c.bodies;
+    const int n = c.ns;
+    struct Mo { int body; impale::Motion now; const impale::Memory* mem; } mo[kCandBodies];
     int nm = 0;
-    for (int i = 0; i < n && nm < 16; ++i) {
-        int k = 0;
-        while (k < nm && mo[k].body != bodies[i]) { ++k; }
-        float p[3], v[3], w[3];
-        FromV(so[i].c, p);
-        if (k < nm || !HeavyPropBodyMotion(obj, bodies[i], p, v, w)) { continue; }
-        impale::Memory& mem = MemoryOf(obj, id, bodies[i], t);
-        mo[nm] = { bodies[i], { ToV(v), ToV(w), so[i].c }, &mem };
-        impale::Note(mem, mo[nm].now, t);
-        ++nm;
-    }
+    for (int k = 0; k < c.nb; ++k) { if (c.read[k] && c.readAt[k] == g_update) { mo[nm++] = { c.body[k], c.now[k], &c.mem[k] }; } }
     const impale::Motion carrier = MotionOf(b);
     for (int r = 0; r < kRows && nm; ++r) {
         const V3 T = b.tip[r], u = b.axis[r], from = Sub(T, Mul(u, 0.30f)), to = Add(T, Mul(u, 0.14f));
@@ -489,6 +572,17 @@ Meet Fastest(const Bundle& b, const pbody::Solid* so, const int* bodies, int n, 
     }
     return m;
 }
+// One bundle and one thing: skipped when neither moves enough, else its shape (once an update) and the bars against it.
+Meet Look(const Bundle& b, Cand& c, double t)
+{
+    if (!c.shapeAt) { ReadShape(c); }          // first sight: which bodies it has
+    ReadMotion(c, t);
+    if (c.nb > 0 && TooSlowFor(b, c, t)) { ++g_cost.skipped; return Meet{}; }
+    ReadShape(c);
+    ReadMotion(c, t);                          // a body the new shape names
+    ++g_cost.full;
+    return c.ns > 0 ? Fastest(b, c, t) : Meet{};
+}
 void SayVerdict(const char* what, const void* obj, const Bundle& b, const char* verdict, float mps, float kg, float J, float need, float deg, ULONGLONG now)
 {
     if (mps < 1.0f) { return; }
@@ -514,12 +608,10 @@ void Props(const Bundle& b, double t, ULONGLONG now)
         const PropHit& h = hits[i];
         if (!h.obj || h.obj == b.carrier || h.obj == b.obj || (h.kind & propidx::kWeapon) || h.anchored || h.mass > 200.0f || Busy(h.obj)) { continue; }
         if (std::strncmp(h.cls, "AIRelict", 8) == 0 || Cooling(h.obj, b.obj, now)) { continue; }
-        pbody::Solid so[pbody::kSolidsMax];
-        int bodies[pbody::kSolidsMax];
-        const char* via = "";
-        const int ns = ShapeOf(h.obj, false, so, bodies, &via);
-        const Meet m = ns > 0 ? Fastest(b, so, bodies, ns, h.obj, h.id, t) : Meet{};
+        Cand& c = CandOf(h.obj, h.id, false, t);
+        const Meet m = Look(b, c, t);
         if (m.row < 0) { continue; }
+        const char* via = c.via;
         propstab::In in;
         PropContactInfo part;
         float at[3], back[3];
@@ -595,15 +687,20 @@ void Bodies(const Bundle& b, double t, ULONGLONG now)
 {
     for (int i = 0; i < g_nAi; ++i) {
         const Ai a = g_ai[i];
-        float W[12];
-        if (Busy(a.obj) || Cooling(a.obj, b.obj, now) || !BodyGrabObjectAlive(a.obj, a.id) || BodyGrabAiDead(a.obj) != 1) { continue; }
-        if (!LidObjWorld(a.obj, W) || Len(Sub({ W[3], W[7], W[11] }, b.mid)) > 4.0f) { continue; }
-        pbody::Solid so[pbody::kSolidsMax];
-        int bodies[pbody::kSolidsMax];
-        const char* via = "";
-        const int ns = ShapeOf(a.obj, true, so, bodies, &via);
-        const Meet m = ns > 0 ? Fastest(b, so, bodies, ns, a.obj, a.id, t) : Meet{};
+        if (Busy(a.obj) || Cooling(a.obj, b.obj, now)) { continue; }
+        Cand& c = CandOf(a.obj, a.id, true, t);
+        if (c.stateAt != g_update) {               // once an update, not once a bundle
+            c.stateAt = g_update;
+            float W[12];
+            c.alive = PhysAlive(a.obj, a.id, physguard::kImpaleCache);   // PF3: named when refused
+            c.dead = c.alive && BodyGrabAiDead(a.obj) == 1;
+            c.placed = c.dead && LidObjWorld(a.obj, W);
+            if (c.placed) { c.pos = { W[3], W[7], W[11] }; }
+        }
+        if (!c.dead || !c.placed || Len(Sub(c.pos, b.mid)) > 4.0f) { continue; }
+        const Meet m = Look(b, c, t);
         if (m.row < 0) { continue; }
+        const int* bodies = c.bodies;
         float at[3], com[3], kg = 0.0f;
         int bi = -1;
         FromV(m.at, at);
@@ -685,11 +782,15 @@ void Living(uintptr_t player, const EnemyBody* e, int ne, double t, ULONGLONG no
             FromV(Sub(at, Mul(vel, 0.5f / std::fmax(0.1f, st.speed))), origin);
             const char* why = "";
             const float dmg = PhysDmgFlightHit(player, e[k].ai, st, origin, &took, &why);
+            float spot[3], way[3];                     // PX1: a block's rebar that ran in is that block's hit
+            FromV(at, spot);
+            FromV(vel, way);
+            const char* const xr = took != 0.0f ? ImpactXray(reinterpret_cast<void*>(player), e[k].ai, b.carrier, spot, way, st.speed) : "-";
             ImpactDealt(b.carrier, e[k].ai);
             ImpactNoteTouch(e[k].ai);
             if (Say()) {
-                LOG("[IMPALE] a spike of prop %p RAN INTO enemy %p's %s at %.1f m/s, %.1f kg behind the point = %.0f J: %.0f damage, it cost %.0f, %.0f cm deep%s%s", b.carrier, e[k].ai, boneName,
-                    o.alongMps, in.massKg, o.energyJ, dmg, took, o.depthM * 100.0f, BodyGrabAiDead(e[k].ai) == 1 ? " - DEAD" : "", took > 0.0f || !why ? "" : why);
+                LOG("[IMPALE] a spike of prop %p RAN INTO enemy %p's %s at %.1f m/s, %.1f kg behind the point = %.0f J: %.0f damage, it cost %.0f, %.0f cm deep%s%s | x-ray: %s", b.carrier, e[k].ai, boneName,
+                    o.alongMps, in.massKg, o.energyJ, dmg, took, o.depthM * 100.0f, BodyGrabAiDead(e[k].ai) == 1 ? " - DEAD" : "", took > 0.0f || !why ? "" : why, xr);
             }
             if (!PropImpale) { continue; }   // R2 off: nothing stays on a point
             Dying* d = &g_dying[0];
@@ -754,6 +855,7 @@ int ImpaleBarsNear(const float p[3], float r, BarNow* out, int max)
 
 void ImpaleTick(uintptr_t player)
 {
+    COSTP("impale");
     float P[12];
     if (!player || !LidObjWorld(reinterpret_cast<void*>(player), P)) { return; }
     const ULONGLONG now = GetTickCount64();
@@ -763,7 +865,37 @@ void ImpaleTick(uintptr_t player)
     HoldAll(now);
     if (!g_nb || (!PropImpale && !PropImpaleLiving)) { return; }
     AisTick(me, now);
-    if (PropImpale && JointDrivesOk()) { for (int i = 0; i < g_nb; ++i) { Props(g_b[i], t, now); Bodies(g_b[i], t, now); } }
+    if (PropImpale && JointDrivesOk()) {
+        static int s_turn = 0;
+        if (++g_update == 0) { g_update = 1; }
+        ++g_cost.updates;
+        const int start = s_turn < g_nb ? s_turn : 0;
+        const double t0 = NowS();
+        int done = 0;
+        bool cut = false;
+        while (done < g_nb) {
+            const Bundle& b = g_b[(start + done) % g_nb];
+            Props(b, t, now);
+            Bodies(b, t, now);
+            ++done;
+            if (done < g_nb && (NowS() - t0) * 1.0e6 > impale::kBudgetUs) { cut = true; break; }   // the rest go first next update
+        }
+        const double us = (NowS() - t0) * 1.0e6;
+        g_cost.worstUs = std::fmax(g_cost.worstUs, us);
+        if (cut) { ++g_cost.cuts; }
+        s_turn = impale::NextTurn(start, done, g_nb, cut);
+    }
+    static ULONGLONG s_costAt = 0;
+    if (!s_costAt) { s_costAt = now; }
+    if (now - s_costAt >= 60000) {
+        s_costAt = now;
+        if (g_cost.updates) {
+            LOG("[IMPALE] COST 60 s: %u updates looked for things on points | %u bundle-thing pairs checked in full, %u skipped (neither moved enough to go in) | "
+                "%u shapes read | %u updates ran over %.0f us and went on with the next bundle next update | worst %.0f us",
+                g_cost.updates, g_cost.full, g_cost.skipped, g_cost.shapes, g_cost.cuts, impale::kBudgetUs, g_cost.worstUs);
+        }
+        g_cost = CostCount{};
+    }
     bool any = false;
     for (int i = 0; i < g_nb; ++i) { any = any || g_b[i].carrier; }
     for (const Dying& d : g_dying) { any = any || d.a.obj; }

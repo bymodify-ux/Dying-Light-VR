@@ -60,8 +60,75 @@ int main()
         CHECK(!Keep(i12, i12, rel));
     }
     // M6: the free grip of a kept gun is taken from as far as the magnet reaches, and no further
-    CHECK(Decide(21, true, false, 0.05f, 0.19f, kZoneM) == Press::Take && Decide(21, true, false, 0.05f, 0.21f, kZoneM) == Press::OnIt);
+    CHECK(Decide(21, true, false, 0.05f, 0.19f, kZoneM) == Press::Take && Decide(21, true, false, 0.05f, 0.26f, kZoneM) == Press::OnIt);
     CHECK(Decide(21, true, false, 0.05f, 0.28f, kZoneFastM) == Press::Take && Decide(21, true, false, 0.2f, 0.32f, kZoneFastM) == Press::None);
+    {   // HP1: a squeeze the loot query holds back for a poll or two still counts, once
+        Squeeze s;
+        int took = 0;
+        CHECK(SqueezeStep(s, false, false, 1, 0, &took) == SqueezeEnd::None);
+        CHECK(SqueezeStep(s, true, true, 1, 10, &took) == SqueezeEnd::None && SqueezeStep(s, true, true, 1, 20, &took) == SqueezeEnd::None);
+        CHECK(SqueezeStep(s, true, false, 2, 32, &took) == SqueezeEnd::Free && took == 2);        // where the hand is now
+        for (int t = 40; t < 400; t += 10) { CHECK(SqueezeStep(s, true, false, 1, t, &took) == SqueezeEnd::None); }
+        CHECK(SqueezeStep(s, false, false, 1, 400, &took) == SqueezeEnd::None);
+        CHECK(SqueezeStep(s, true, true, 1, 410, &took) == SqueezeEnd::None);
+        CHECK(SqueezeStep(s, true, false, 0, 430, &took) == SqueezeEnd::Free && took == 1);       // it swung past meanwhile
+        took = 0;
+        SqueezeStep(s, false, false, 0, 440, &took);
+        CHECK(SqueezeStep(s, true, false, 0, 450, &took) == SqueezeEnd::Free && took == 0);       // nothing there: a miss, not the last one's
+        SqueezeStep(s, false, false, 0, 460, &took);
+        CHECK(SqueezeStep(s, true, true, 1, 500, &took) == SqueezeEnd::None && SqueezeStep(s, true, true, 1, 750, &took) == SqueezeEnd::None);
+        CHECK(SqueezeStep(s, true, true, 1, 751, &took) == SqueezeEnd::Owned && SqueezeStep(s, true, false, 1, 760, &took) == SqueezeEnd::None);
+        SqueezeStep(s, false, false, 0, 770, &took);
+        CHECK(SqueezeStep(s, true, true, 1, 780, &took) == SqueezeEnd::None && SqueezeStep(s, false, true, 1, 790, &took) == SqueezeEnd::Opened);
+        CHECK(took == 0);
+    }
+    // HP2, the four cases: a gun kept by the hand at its foregrip (0.28 m from the trigger grip, as in test 15), drawn up to 35 deg off its line; the
+    // hand that comes back is where the trigger grip IS, not where a straight gun would have it. Left and right are one rule.
+    for (int side = 0; side < 2; ++side) {
+        for (int type : { 18, 19, 21, 24, 34, 37 }) {
+            for (float turn : { 0.0f, 0.35f, 0.6f }) {
+                const float at[3] = { side ? -0.1f : 0.1f, 1.3f, 0.4f }, fore[3] = { 0.0f, 0.02f, 0.28f };
+                float H[12], W[12], rel[12], drawn[12], H2[12];
+                Rot(0.2f, side ? -0.4f : 0.4f, at, H);
+                for (int k = 0; k < 12; ++k) { W[k] = H[k]; }
+                for (int r = 0; r < 3; ++r) { W[4 * r + 3] = H[4 * r + 3] - (H[4 * r] * fore[0] + H[4 * r + 1] * fore[1] + H[4 * r + 2] * fore[2]); }
+                CHECK(Keep(H, W, rel));
+                Rot(0.2f + turn, side ? -0.4f : 0.4f, at, H2);                              // the wrist that keeps it has turned
+                CHECK(Place(H2, rel, drawn));
+                const float g[3] = { drawn[3], drawn[7], drawn[11] }, muzzle[3] = { at[0] + H2[2] * 0.3f, at[1] + H2[6] * 0.3f, at[2] + H2[10] * 0.3f };
+                const float grip[3] = { g[0] + 0.05f, g[1], g[2] }, body[3] = { at[0], at[1] + 0.03f, at[2] };
+                CHECK(Decide(type, true, false, SegDist(grip, g, muzzle), SegDist(grip, g, g), kZoneM) == Press::Take);     // the trigger again
+                CHECK(Decide(type, true, false, SegDist(body, g, muzzle), SegDist(body, g, g), kZoneM) == Press::OnIt);    // the foregrip side
+            }
+        }
+    }
+    // and the hand that stays: no new squeeze, though the gun has turned away from it a little; never without the hand-over
+    CHECK(Stays(true, false, 0.05f) && Stays(false, true, 0.2f) && !Stays(false, false, 0.2f) && !Stays(false, true, 0.3f) && !Stays(false, true, -0.001f));
+    // HP3: test 15, 08:44:46: 0.12 m off the weapon, 0.117 m from the slot -> the weapon's. A medkit under the hand stays the vest's.
+    CHECK(KeepsPress(0.12f, 0.117f) && KeepsPress(0.05f, 0.03f) && !KeepsPress(0.12f, 0.031f) && !KeepsPress(0.2f, 0.1f));
+    CHECK(!KeepsPress(-0.001f, 0.1f) && !KeepsPress(-0.001f, -1.0f) && KeepsPress(0.0f, 0.0f) && KeepsPress(0.1f, -1.0f));
+    // HP4: one-handed at its main grip unless the hand is clearly up its body; two-handed where the hand holds it (M4)
+    for (int t : { 11, 12, 13, 14, 18 }) { CHECK(!KeepsBody(t, 0.05f) && !KeepsBody(t, 0.24f) && KeepsBody(t, 0.26f) && !KeepsBody(t, 1.6f)); }
+    for (int t : { 15, 16, 17, 19, 21, 24, 37 }) { CHECK(!KeepsBody(t, 0.09f) && KeepsBody(t, 0.11f) && !KeepsBody(t, 1.6f)); }
+    for (int i = 0; i < 40; ++i) {   // the ease: begins where it was, ends at the grip, stays a rotation, never turns or moves back
+        const float ta[3] = { 0.1f * i, 1.0f, 0.2f }, tb[3] = { 0.1f * i + 0.15f, 1.1f, 0.1f };
+        float A[12], B[12], o[12], last = 9.0f, lastM = 9.0f;
+        Rot(0.31f * i, 0.17f * i, ta, A);
+        Rot(0.31f * i + 0.6f, -0.4f * i, tb, B);
+        for (int n = 0; n <= 10; ++n) {
+            Ease(A, B, 0.1f * n, o);
+            float e = 0.0f, m = 0.0f, tr = 0.0f, ortho = 0.0f;
+            for (int k = 0; k < 12; ++k) { e = std::fmax(e, std::fabs(o[k] - (n ? B[k] : A[k]))); }
+            for (int r = 0; r < 3; ++r) { m += (o[4 * r + 3] - B[4 * r + 3]) * (o[4 * r + 3] - B[4 * r + 3]); }
+            for (int r = 0; r < 3; ++r) { for (int c = 0; c < 3; ++c) { tr += o[4 * r + c] * B[4 * r + c]; } }
+            for (int c = 0; c < 3; ++c) { for (int d = 0; d < 3; ++d) { ortho = std::fmax(ortho, std::fabs(o[c] * o[d] + o[4 + c] * o[4 + d] + o[8 + c] * o[8 + d] - (c == d ? 1.0f : 0.0f))); } }
+            const float ang = std::acos(std::fmax(-1.0f, std::fmin(1.0f, (tr - 1.0f) * 0.5f)));
+            CHECK((n != 0 && n != 10) || e < 2e-3f);
+            CHECK(ortho < 1e-4f && ang <= last + 2e-3f && m <= lastM + 1e-5f);
+            last = ang;
+            lastM = m;
+        }
+    }
     std::printf("handpass_logic: %d checks, %d failed\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

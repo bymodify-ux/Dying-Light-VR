@@ -1093,6 +1093,17 @@ static void gravity_cleanup_is_not_gated_by_active_input()
     GravityLease cleared=staleOrCancelled; cleared.armed=false;
     CHECK(GravityRestoreForStep(cleared,100,200)==RestoreAction::None);
 }
+// trace 20261222_2015: the motor steps another walk object while a lease is still armed. The last argument = does the ALREADY stranded
+// lease's walk object still own its body (false once the game destroyed it).
+static void a_destroyed_stranded_lease_never_blocks_the_next_swap()
+{
+    const GravityLease none{}, first{100,200,1,true}, second{300,400,1,true};
+    CHECK(StrandLease(none,none,300,false)==StrandAction::None);          // Nothing owed.
+    CHECK(StrandLease(second,first,300,false)==StrandAction::None);       // Our own object's lease: not stranded, the caller's fault rule.
+    CHECK(StrandLease(first,none,300,false)==StrandAction::Move);         // The first swap in the window.
+    CHECK(StrandLease(second,first,500,false)==StrandAction::ReplaceGone);// A second swap, the first object is gone.
+    CHECK(StrandLease(second,first,500,true)==StrandAction::Fault);       // The first object still owes a live restore: never lost.
+}
 
 // trace 20261129_1945 (climbing item 2d): the climb-up's Frame inputs - climbUp + liftVelocity carry a still hand's body, the pull is
 // ignored, the Stretch release is suspended; a grip open releases before the lip and is held through once climbUpKeepHolds is set.
@@ -1403,6 +1414,7 @@ int main()
     native_transfer_is_explicit_rebased_and_once_only();
     blocked_hand_stretch_falls_back_without_a_jump();
     gravity_cleanup_is_not_gated_by_active_input();
+    a_destroyed_stranded_lease_never_blocks_the_next_swap();
     std::printf("%s: %d checks, %d failures\n",failures?"FAILED":"PASSED",checks,failures);
     return failures ? 1 : 0;
 }

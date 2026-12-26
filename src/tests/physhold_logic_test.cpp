@@ -32,10 +32,11 @@ static const float kH = 0.02f;
 static void Move(Body& b) { b.pos = Add(b.pos, Mul(b.v, kH)); b.q = NormQ(MulQ(Exp(Mul(b.w, kH)), b.q)); }
 static void Kick(Body& b, V3 j, V3 t) { b.v = Add(b.v, Mul(j, 1.0f / b.mass)); b.w = Add(b.w, InvI(b, t)); }
 // the solver: (J M^-1 J^T + cfm/h) f = (c - J v) / h, lo <= f <= hi; projected Gauss-Seidel, run until it stands still (the engine's is exact)
-static void Solve(Body& b, const std::vector<Row>& rows, std::vector<float>* out = nullptr)
+static void Solve(Body& b, const std::vector<Row>& rows, std::vector<float>* out = nullptr, int rounds = 400)
 {
     std::vector<float> f(rows.size(), 0.0f);
-    for (int it = 0; it < 400; ++it) {
+    for (int it = 0; it < rounds; ++it) {
+        float most = 0.0f;
         for (size_t i = 0; i < rows.size(); ++i) {
             const Row& r = rows[i];
             const float A = Dot(r.l, r.l) / b.mass + Dot(r.a, InvI(b, r.a)) + r.cfm / kH;
@@ -43,7 +44,9 @@ static void Solve(Body& b, const std::vector<Row>& rows, std::vector<float>* out
             const float was = f[i];
             f[i] = std::fmax(r.lo, std::fmin(r.hi, was + (r.c - jv) / kH / A));
             Kick(b, Mul(r.l, (f[i] - was) * kH), Mul(r.a, (f[i] - was) * kH));
+            most = std::fmax(most, std::fabs(f[i] - was));
         }
+        if (most < 1e-5f) { break; }   // it stands still
     }
     if (out) { *out = f; }
 }
@@ -218,6 +221,75 @@ static Two TwoHold(int way)
 // K2: two hands STAND STILL with a real hand's tremble (mm each, 1 deg of wrist), on props of several weights, `tipped` = the prop has been turned that far
 // round from how it was taken. calm = the new hold. Judge: the spin, as the log's median of one-second peaks, and the pull.
 struct Still { float spin = 0, pull = 0, off = 0; };
+static float Rnd();
+// PX3: ONE hand with real tracking noise (mm rms on each axis, and the wrist that goes with it). w > 0: it moves to and fro, 0 = it stands. follow = the new hold.
+struct OneH { float shake = 0, turn = 0, lagMs = 0; };
+static OneH OneHand(const Prop& p, float hz, float mm, float amp, float w, bool follow)
+{
+    Body b = Make(p);
+    b.pos = Sub({ 0, 1.2f, 0 }, p.grip);
+    Drive d;
+    d.on = true;
+    d.local = p.grip;
+    Follow f;
+    V3 was, vs, ws, sum;
+    Q wasQ;
+    std::vector<V3> pts;
+    float acc = 0, ss = 0, sc = 0, cc = 0, xs = 0, xc = 0, turn = 0;
+    const float dt = 1.0f / hz;
+    const auto gauss = [] { return 0.5f * (Rnd() + Rnd() + Rnd() + Rnd()) * 1.7320508f; };   // rms 1
+    for (int n = 0; n * dt < 6.0f; ++n) {
+        const float t = n * dt;
+        V3 palm = { amp * std::sin(w * t) + 0.001f * mm * gauss(), 1.2f + 0.001f * mm * gauss(), 0.001f * mm * gauss() };
+        Q hq = Exp({ 0.004f * mm * gauss(), 0.004f * mm * gauss(), 0.004f * mm * gauss() });
+        if (follow) { FollowStep(f, palm, hq, n ? dt : 0.0f); palm = f.at; hq = f.turn; }
+        if (n) { vs = Smooth(vs, Mul(Sub(palm, was), hz), dt); ws = Smooth(ws, Mul(Log(MulQ(hq, Conj(wasQ))), hz), dt); }
+        was = palm;
+        wasQ = hq;
+        d.at = palm; d.vel = Asked(vs, kStillMps); d.turn = hq; d.spin = Asked(ws, kStillRadS);
+        for (acc += dt; acc >= kH; acc -= kH) {
+            Row r[6];
+            CHECK(Rows(d, b, kH, r));
+            b.v.y -= 9.81f * kH;
+            Solve(b, std::vector<Row>(r, r + 6), nullptr, 60);
+            const Q q0 = b.q;
+            Move(b);
+            if (t < 1.0f) { continue; }
+            const V3 at = Add(b.pos, Rot(b.q, p.grip));
+            pts.push_back(at);
+            sum = Add(sum, at);
+            const float s = std::sin(w * t), c = std::cos(w * t), g = Len(Log(MulQ(b.q, Conj(q0))));
+            ss += s * s; sc += s * c; cc += c * c; xs += at.x * s; xc += at.x * c; turn += g * g;
+        }
+    }
+    OneH o;
+    const float N = static_cast<float>(pts.size()), D = ss * cc - sc * sc;
+    if (w > 0.0f) { o.lagMs = 1000.0f / w * std::atan2(-(xc * ss - xs * sc) / D, (xs * cc - xc * sc) / D); }
+    for (const V3& x : pts) { const V3 y = Sub(x, Mul(sum, 1.0f / N)); o.shake += Dot(y, y); }
+    o.shake = 1000.0f * std::sqrt(o.shake / N);
+    o.turn = 57.3f * std::sqrt(turn / N);
+    return o;
+}
+static void one_hand_is_calm()
+{
+    for (const Prop& p : { kProps[0], kProps[1] }) {
+        for (const float hz : { 60.0f, 90.0f }) {
+            const OneH a = OneHand(p, hz, 2.0f, 0, 0, false), b = OneHand(p, hz, 2.0f, 0, 0, true);
+            const OneH s0 = OneHand(p, hz, 1.0f, 0.16f, 1.57f, false), s1 = OneHand(p, hz, 1.0f, 0.16f, 1.57f, true), q0 = OneHand(p, hz, 1.0f, 0.25f, 5.0f, false), q1 = OneHand(p, hz, 1.0f, 0.25f, 5.0f, true);
+            std::printf("  %s %.0f Hz, one hand: shakes %.2f -> %.2f mm, turns %.3f -> %.3f deg a step | lag slow %.0f -> %.0f ms, quick %.0f -> %.0f ms\n", p.name, hz, a.shake, b.shake, a.turn, b.turn,
+                        s0.lagMs, s1.lagMs, q0.lagMs, q1.lagMs);
+            CHECK(b.shake < 0.7f * a.shake && b.turn < 0.6f * a.turn);
+            CHECK(s1.lagMs < s0.lagMs + 10.0f && q1.lagMs < q0.lagMs + 5.0f);
+        }
+    }
+    Follow f;
+    FollowStep(f, { 0, 1, 0 }, Q{}, 0.011f);
+    FollowStep(f, { 1, 1, 0 }, Q{}, 0.011f);   // a jump (a turn of the player): there at once
+    CHECK(Far(f.at, { 1, 1, 0 }) < 0.02f);
+    FollowStep(f, { NAN, 1, 0 }, Q{}, 0.011f);
+    FollowStep(f, { 1, 1, 0 }, Q{}, 0.011f);
+    CHECK(Finite(f.at) && Far(f.at, { 1, 1, 0 }) < 1e-4f);
+}
 static float Rnd() { static unsigned s = 7u; s = s * 1664525u + 1013904223u; return (s >> 8) / 8388608.0f - 1.0f; }
 static Still StillHold(const Prop& p, bool calm, float tipped, bool caught)
 {
@@ -328,6 +400,7 @@ static float Leaning(const Prop& p, bool back, float* shake)
 
 int main()
 {
+    one_hand_is_calm();
     // ---- rotations ----
     CHECK(Far(Rot(Exp({ 0, 1.5707963f, 0 }), { 1, 0, 0 }), { 0, 0, -1 }) < 1e-5f);
     CHECK(Far(Log(Exp({ 0.3f, -0.8f, 0.2f })), { 0.3f, -0.8f, 0.2f }) < 1e-5f);

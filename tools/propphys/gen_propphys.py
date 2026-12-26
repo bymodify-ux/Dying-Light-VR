@@ -93,7 +93,7 @@ DYN_SUBS = {   # dynamic_objects_syntax.def: sub -> (class, default reason name)
 DYN_REASON_BITS = ["shot", "player", "vehicle", "envtarget", "melee", "explosion", "", "ai", "armored", "spawn"]   # bit i = 1 << i
 
 def parse_dynobj(scripts):
-    """[(mesh, skin, cls, reason, scope)] - scope 0 = every level (common default()), 1 = the slums / wasteland extras"""
+    """[(mesh, skin, cls, reason, scope)] - scope 0 = every level (common default()), 1 = only the levels of extra_levels()"""
     reasons = {}
     for path, (_, t) in scripts.items():
         if path.endswith("dynamic_objects_reason.def"):
@@ -123,6 +123,14 @@ def parse_dynobj(scripts):
                 rows[key] = (mesh, skin, cls, reason_of(args.get("reason", dflt)), scope)
     if unknown: raise SystemExit("dynamic objects: unknown declare subs %s - add them to DYN_SUBS" % sorted(unknown))
     return sorted(rows.values())
+
+def extra_levels(scripts):
+    """the levels that load the lists of scope 1: gamedll loads dynamic_objects_settings_<level>.scr when it exists, else dynamic_objects_settings.scr"""
+    out = []
+    for path in scripts:
+        m = re.search(r"/dynamic_objects_settings_(\w+)\.scr$", path)
+        if m and m.group(1) != "common": out.append(m.group(1))
+    return sorted(out)
 
 def reason_names(r):
     return "never" if r == 0 else "|".join(n for i, n in enumerate(DYN_REASON_BITS) if n and r & (1 << i))
@@ -339,14 +347,15 @@ def kg_for(f, size):
 # ------------------------------------------------------------------ the approved clutter list
 APPROVED = os.path.join(HERE, "clutter", "approved.tsv")
 def approved_clutter(path=APPROVED):
-    """[(mesh as written, skin as written, family in the comment, maps)] in the file's order: the only lines dlvr_clutter.scr may hold"""
+    """[(mesh as written, skin as written, family in the comment, maps, its own reason or None)] in the file's order: the only lines dlvr_clutter.scr may
+    hold. A line with its own reason is for every map but The Following"""
     out = []
     for n, l in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
         if not l.strip() or l.startswith("#"): continue
         c = l.split("\t")
-        if len(c) != 4 or not c[3].isdigit(): raise SystemExit("approved.tsv line %d: 4 columns expected" % n)
-        out.append((c[0], c[1], c[2], int(c[3])))
-    keys = [(norm_mesh(m), s.lower()) for m, s, _, _ in out]
+        if len(c) not in (4, 5) or not all(x.isdigit() for x in c[3:]): raise SystemExit("approved.tsv line %d: 4 or 5 columns expected" % n)
+        out.append((c[0], c[1], c[2], int(c[3]), int(c[4]) if len(c) == 5 else None))
+    keys = [(norm_mesh(r[0]), r[1].lower()) for r in out]
     if len(set(keys)) != len(keys): raise SystemExit("approved.tsv names a pair twice")
     return out
 
@@ -421,7 +430,7 @@ def main():
                 and not never_prop(m) and not s["cls"].startswith(tuple(D.NEVER_CLASSES)) and s["cls"] not in D.THROWN_CLASSES and s["cls"] not in D.LOOT_CLASSES}
     presetPool = {m for m in allMeshes if preset_of(m) and not m.startswith(EXCLUDE_PREFIX) and not never_prop(m)}
     likePool = {m for m in allMeshes if named_like_preset(m) and not m.startswith(EXCLUDE_PREFIX) and not never_prop(m)}
-    candPool = {m for m in allMeshes if prop_like(m, famWords)} | seenPool | presetPool | likePool
+    candPool = {m for m in allMeshes if prop_like(m, famWords)} | seenPool | presetPool | likePool | {m for m in D.MESH_PINS if "#" in m and m in allMeshes}   # a pinned broken piece has its row
     rows = {}
     for m in sorted(candPool):
         key, tok = family_of(m, tokens)
@@ -458,10 +467,18 @@ def main():
     # only the pairs MAIN approved are written: what the data would add or drop is printed, never applied
     approved = approved_clutter()
     wantedPairs = set(clutter)
-    have = {(norm_mesh(m), sk.lower()) for m, sk, _, _ in approved}
+    have = {(norm_mesh(m), sk.lower()) for m, sk, _, _, _ in approved}
     proposals = [("add", k) for k in sorted(wantedPairs - have)] + [("drop", k) for k in sorted(have - wantedPairs - set(D.CLUTTER_KEEP))]
-    clutter = {(norm_mesh(m), sk.lower()): dict(raw=m, skin=sk, fam=f, nmaps=n) for m, sk, f, n in approved}   # in the file's order
-    clutterRows = [(m, sk, "PhysicsObject", D.CLUTTER_REASON, 2) for (m, sk) in sorted(clutter)]
+    clutter = {(norm_mesh(m), sk.lower()): dict(raw=m, skin=sk, fam=f, nmaps=n, own=r) for m, sk, f, n, r in approved}   # in the file's order
+    reasonOf = lambda c: D.CLUTTER_REASON if c["own"] is None else c["own"]
+    clutterRows = [(m, sk, "PhysicsObject", reasonOf(clutter[(m, sk)]), 2) for (m, sk) in sorted(clutter)]
+    # the table holds one row per mesh + skin, except LEVEL_SCOPED (MAIN, round 17): our own-reason line is not loaded in The Following, so there
+    # the game's own any-skin row (scope 1) stays next to ours and is the true one. Any other overlap stops the generator.
+    LEVEL_SCOPED = {"brick_a"}
+    for m, sk in clutter:
+        both = [r for r in dyn if r[0] == m and r[1] in ("", sk)]
+        if both and (m not in LEVEL_SCOPED or clutter[(m, sk)]["own"] is None or any(r[4] != 1 or r[1] for r in both)):
+            raise SystemExit("clutter: our row %s '%s' would shadow the game's %s - only a level-scoped own-reason row may" % (m, sk, both))
     dynAll = sorted(dyn + clutterRows)
     cl = io.StringIO(); cw = cl.write
     cw("// GENERATED by tools/propphys/gen_propphys.py from tools/propphys/propphys_data.py (CLUTTER_FAMILIES) - do not edit.\n"
@@ -470,10 +487,17 @@ def main():
        "// and on a hand's squeeze. tools/propphys/make_clutter.py adds `import \"dlvr_clutter.scr\"` and `use dlvr_clutter();` to the game's\n"
        "// settings files (their main()) at packaging - the way they import and use the common list. %d mesh-skin pairs, %d meshes.\n\n" % (len(clutter), len(set(m for m, _ in clutter))))
     cw("import \"dynamic_objects_syntax.def\"\n\nsub dlvr_clutter()\n{\n")
-    for c in clutter.values():
-        cw('    use DeclarePhysics(mesh = "%s", skin = "%s", reason = %d);   // %s, %d map%s\n' % (
-            c["raw"], c["skin"], D.CLUTTER_REASON, c["fam"], c["nmaps"], "" if c["nmaps"] == 1 else "s"))
-    cw("}\n")
+    def lines(own):
+        for c in clutter.values():
+            if (c["own"] is not None) != own: continue
+            cw('    use DeclarePhysics(mesh = "%s", skin = "%s", reason = %d);   // %s, %d map%s\n' % (
+                c["raw"], c["skin"], reasonOf(c), c["fam"], c["nmaps"], "" if c["nmaps"] == 1 else "s"))
+        cw("}\n")
+    lines(False)
+    cw("\n// Used by the default settings file only, so not in The Following: its own list declares these for any skin, touches included, and an exact\n"
+       "// skin like ours would replace that. Here no touch (player 2, AI 128) sets them loose; a hand's squeeze still does.\n"
+       "sub dlvr_clutter_no_following()\n{\n")
+    lines(True)
 
     o = io.StringIO(); w = o.write
     w("// GENERATED by tools/propphys/gen_propphys.py - do not edit. The physical prop inventory: materials (the weapons list's rows\n"
@@ -542,11 +566,13 @@ def main():
                                           r["seen"]["n"] if r["seen"] else 0, len(r["maps"])))
     w("};\n\n// the game's static -> physics swaps (data/scripts/dynamicobjects/dynamic_objects_settings*.scr, DynamicObjectsManager): a placed\n"
       "// static copy of mesh + skin (\"\" = any skin) becomes `cls` when one of the reasons happens to it (bit i: %s); scope 0 = every\n"
-      "// level, 1 = the slums / wasteland extra list, 2 = OURS (tools/propphys/clutter/dlvr_clutter.scr, in the package). Sorted by mesh.\n" % ", ".join("%d %s" % (i, n) for i, n in enumerate(DYN_REASON_BITS) if n))
+      "// level, 1 = only the levels of kPpDynExtraLevels, 2 = OURS (tools/propphys/clutter/dlvr_clutter.scr, in the package). Sorted by mesh.\n" % ", ".join("%d %s" % (i, n) for i, n in enumerate(DYN_REASON_BITS) if n))
     w("const ::dlvr::propphys::DynObjRow kPpDynObjs[] = {\n")
     for mesh, skin, cls, reason, scope in dynAll:
         w("    { %s, %s, %s, %du, %d },   // %s\n" % (cstr(mesh), cstr(skin), cstr(cls), reason, scope, reason_names(reason)))
-    w("};\n")
+    w("};\n\n// the levels (ILevel::GetLevelName) that load the lists of scope 1; in any other level such a row is not on the map's list and its swap is refused.\n"
+      "// Installed: wasteland = The Following\n")
+    w("const char* const kPpDynExtraLevels[] = { %s };\n" % ", ".join(cstr(l) for l in extra_levels(scripts)))
     outputs = [(a.out, o.getvalue()), (os.path.join(HERE, "clutter", "dlvr_clutter.scr"), cl.getvalue())]
 
     cov = dict(seen=coverage(seenPool), preset=coverage(presetPool), cand=coverage(candPool))

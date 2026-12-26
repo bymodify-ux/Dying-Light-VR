@@ -19,7 +19,8 @@ struct Cfg {
     float hz = 3.0f;              // the drive's natural frequency (the trail closes in ~1 / hz s)
     float zeta = 1.0f;            // damping ratio (1 = critical: no overshoot)
     float maxN = 700.0f;          // the player's pull at most (N): 90 kg weighs 883 N - one arm drags it, does not lift it
-    float grabShare = 0.5f;       // the grabbed body's share of the force
+    float grabShare = 0.3f;       // the grabbed body's share of the spring (0.5 until PX3)
+    float grabDamp = 0.7f;        // ... of the damping: this x its share of the whole mass (PX3, below)
     float bodyMaxAccel = 60.0f;   // m/s^2: no single body is pushed harder than this x its mass
     float breakM = 0.9f;          // the grab point this far from the hand: the hold breaks (the body is too heavy / stuck)
 };
@@ -36,6 +37,17 @@ struct Out {
     bool capped;              // the strength cap bit
     bool broken;              // errM past breakM
 };
+
+// PX3 (round 19): WHY A DRAGGED BODY SHOOK. The damping is worked out for the whole 90 kg, and half of it went onto the ONE grabbed limb: 8 kg took in one
+// physics step (20 ms) four times the push that would have stopped it, shot past, and took as much the other way in the next - for as long as it was held
+// (75-110 m/s2 at the limb in the test's small model). Now each body gets no more damping than its own mass can take in a step; the rest of the ragdoll takes
+// the difference, so the pull on the whole is what it was.
+// And the hold came on with the whole gap between palm and skin at once: the gap closes over kComeInS now.
+constexpr float kComeInS = 0.2f;
+inline float ComeIn(float sinceGrab) { return sinceGrab <= 0.0f ? 1.0f : std::exp(-sinceGrab / kComeInS); }
+// A force is added up until the next physics step (50 Hz): an update gives its share of one. x 1.2 = what 60 updates a second gave, where Jay tuned the pull.
+constexpr float kStepS = 0.02f, kAsTuned = 1.2f;
+inline float ShareOf(float dt) { return kAsTuned * std::fmax(0.0f, std::fmin(dt, 0.05f)) / kStepS; }
 
 inline float Len(const float a[3]) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
 
@@ -56,22 +68,24 @@ inline Out Drive(const Body* b, int n, int grabbed, const float grabPt[3], const
     o.broken = o.errM > c.breakM;
     if (!(M > 0.0f) || o.broken || !std::isfinite(o.errM)) { return o; }
     const float w = 6.2831853f * c.hz;
-    float F[3];
-    for (int k = 0; k < 3; ++k) { F[k] = M * (w * w * e[k] + 2.0f * c.zeta * w * dv[k]); }
+    float F[3], D[3];   // all of it; the damping's part of it
+    for (int k = 0; k < 3; ++k) { D[k] = M * 2.0f * c.zeta * w * dv[k]; F[k] = M * w * w * e[k] + D[k]; }
     o.wantN = Len(F);
     if (o.wantN > c.maxN && o.wantN > 0.0f) {
         for (float& x : F) { x *= c.maxN / o.wantN; }
+        for (float& x : D) { x *= c.maxN / o.wantN; }
         o.capped = true;
     }
     const bool hasGrab = grabbed >= 0 && grabbed < n && b[grabbed].m > 0.0f;
     const float share = hasGrab ? c.grabShare : 0.0f;
-    const float restM = M - (hasGrab ? b[grabbed].m : 0.0f);
+    const float restM = M - (hasGrab ? b[grabbed].m : 0.0f), damp = hasGrab ? std::fmin(share, c.grabDamp * b[grabbed].m / M) : 0.0f;
     for (int i = 0; i < n; ++i) {
         if (!(b[i].m > 0.0f)) { continue; }
-        float s;
-        if (hasGrab && i == grabbed) { s = share + (restM > 0.0f ? 0.0f : 1.0f - share); }
-        else { s = restM > 0.0f ? (1.0f - share) * b[i].m / restM : 0.0f; }
-        float fi[3] = { F[0] * s, F[1] * s, F[2] * s };
+        float s, sd;   // its share of the spring, of the damping
+        if (hasGrab && i == grabbed) { s = restM > 0.0f ? share : 1.0f; sd = restM > 0.0f ? damp : 1.0f; }
+        else { s = restM > 0.0f ? (1.0f - share) * b[i].m / restM : 0.0f; sd = restM > 0.0f ? (1.0f - damp) * b[i].m / restM : 0.0f; }
+        float fi[3];
+        for (int k = 0; k < 3; ++k) { fi[k] = (F[k] - D[k]) * s + D[k] * sd; }
         const float cap = b[i].m * c.bodyMaxAccel, fl = Len(fi);
         if (fl > cap && fl > 0.0f) { for (float& x : fi) { x *= cap / fl; } }
         for (int k = 0; k < 3; ++k) { o.f[i][k] = fi[k]; o.total[k] += fi[k]; }

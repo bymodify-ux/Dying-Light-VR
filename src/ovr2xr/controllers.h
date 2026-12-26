@@ -271,6 +271,15 @@ bool GetControllerBumper(Hand hand, bool& outPressed);
 // A firm press on the Valve Index's RIGHT trackpad (the left one is the menu button). false = no such controller in the right hand.
 bool GetControllerRightTrackpad(bool& outPressed);
 
+// SWAP STICKS & BUTTONS (2026-12-20, trace docs/traces/20261220_2010_swap_sticks_buttons.md; padswap_logic.h): for left-handed players.
+// While PadSwapped() the three getters above (stick, stick click, face button) answer for the OTHER controller, so "left stick" means the
+// MOVE stick and "right stick" the TURN stick for every caller. Grips, triggers, the menu button and finger tracking are not part of it.
+// PadSwapPoll: the pad poll only, once per poll; offHere = a menu that keeps the normal layout is up. The mapping changes only while every
+// stick, click and face button is let go. COST: a few cached reads per poll; one volatile load per getter call.
+extern bool SwapSticksButtons;   // swap_sticks_buttons
+void PadSwapPoll(bool offHere);
+bool PadSwapped();               // the mapping in force now
+
 // Bumped by one every time the right trigger crosses the fire threshold - a
 // burst-boundary marker, not a captured direction (an earlier version also
 // pre-captured a pose here; removed, see CLAUDE.md's aim-redirection

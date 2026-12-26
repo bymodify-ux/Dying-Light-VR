@@ -1,5 +1,6 @@
 // headwear.cpp - N3 / K4 (headwear.h).
 #include "headwear.h"
+#include "costp.h"   // PERF-P
 
 #include <windows.h>
 #include <cmath>
@@ -487,6 +488,7 @@ void BlindProbeTick(uintptr_t player, ULONGLONG now)
 
 void HeadWearTick(uintptr_t player)
 {
+    COSTP("headwear");
     const ULONGLONG now = GetTickCount64();
     if (player) { BlindProbeTick(player, now); }
     if (!player) {

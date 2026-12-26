@@ -252,4 +252,5 @@ void HolsterCancelLeftGrip();
 
 // The weapon zone (0..3 slots, 4 satchel, -1 none) of a hand holding an armed weapon, last published while its grip was held, and when.
 bool WeaponZoneNow(int hand, int* zone, unsigned long long* ms);
+bool WeaponFreeSlotNear(int hand, int* slot, float* m);   // WEAPONS HO1: the nearest free slot of a hand holding a weapon; false = none measured
 }  // namespace dlvr

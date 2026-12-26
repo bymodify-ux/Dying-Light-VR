@@ -267,17 +267,78 @@ inline bool StandsFree(const Pose& real, const Shape& w, CastFn cast, void* ctx,
 
 // The weapon's own motion over a window of tracked poses: the speed of any of its points. Quiet for 150 ms after a draw, a hand-over, a gap or
 // a tracking jump (test 43 read 30-90 m/s there), and never faster than an arm swings it.
+// HIT1 (test 13): the pose is in the world and 0.25 m in one update is only 11 m/s at 22 ms, so a hard swing, or a run and a swing, was taken for a jump
+// and the blow had no speed. Past 0.25 m it is now split by the tracking frame: what the hand did in the room, and what the player's own movement did.
 constexpr double kQuietMs = 150.0, kWinMinMs = 25.0, kWinMaxMs = 70.0;
 constexpr float  kTopMps = 25.0f, kJumpPoseM = 0.25f;
+constexpr float  kCarryMps = 12.0f;     // the player's own movement (a sprint is 10); faster is a teleport, a snap turn, a cutscene
+constexpr float  kSnapM = 0.15f;        // the drawn hand went this much elsewhere than the controller did: no swing
+// The tracking -> world map of an arm solve: world = anchor + Ry(yaw) (p - head)
+struct Frame { bool on; float anchor[3], c, s, head[3]; };
+enum class Lost : int { None = 0, Start, Gap, Back, Unsplit, Snap, Carried, Jump, Window };
 struct Motion {
     struct At { double ms; Pose p; } h[16];
     int n;
     double quiet;
+    float stepM, stepMs, ownM, carryM;   // the last step; own = in the room, carry = with the player (-1 = not looked at)
+    Lost why;                    // why it started anew last, and the step that did it
+    double lostAt;
+    float lossM, lossMs, ownAtLoss, carryAtLoss;
+    float grip[3];
+    bool  haveGrip;
+    Frame f;
 };
-inline void MotionNote(Motion& m, double ms, const Pose& p)
+inline const char* LostText(Lost w)
 {
-    if (m.n && (ms - m.h[0].ms > 100.0 || ms < m.h[0].ms || Dist(p.p, m.h[0].p.p) > kJumpPoseM)) { m.n = 0; }
-    if (!m.n) { m.quiet = ms + kQuietMs; }
+    switch (w) {
+    case Lost::Start:   return "just drawn, or the hand was another system's";
+    case Lost::Gap:     return "a gap in the poses";
+    case Lost::Back:    return "the pose's time went back";
+    case Lost::Unsplit: return "a long step, the player's own movement not readable";
+    case Lost::Snap:    return "the drawn hand snapped, the controller did not";
+    case Lost::Carried: return "the player was moved too fast (teleport, turn, cutscene)";
+    case Lost::Jump:    return "the tracking jumped";
+    case Lost::Window:  return "no two poses the right time apart";
+    default:            return "?";
+    }
+}
+// where a world point of the old frame is now if it only went along with the player
+inline void Carry(const Frame& a, const Frame& b, const float w[3], float o[3])
+{
+    const float d[3] = { w[0] - a.anchor[0], w[1] - a.anchor[1], w[2] - a.anchor[2] };
+    const float t[3] = { d[0] * a.c - d[2] * a.s + a.head[0] - b.head[0], d[1] + a.head[1] - b.head[1], d[0] * a.s + d[2] * a.c + a.head[2] - b.head[2] };
+    o[0] = b.anchor[0] + t[0] * b.c + t[2] * b.s; o[1] = b.anchor[1] + t[1]; o[2] = b.anchor[2] - t[0] * b.s + t[2] * b.c;
+}
+// Is this step a swing (None), or no motion of the weapon at all?
+inline Lost StepLost(Motion& m, double ms, const Pose& p, const float* grip, const Frame* f)
+{
+    const double dt = ms - m.h[0].ms;
+    float step[3];
+    Sub(p.p, m.h[0].p.p, step);
+    m.stepM = Len(step); m.stepMs = static_cast<float>(dt); m.ownM = m.carryM = -1.0f;
+    if (dt < 0.0) { return Lost::Back; }
+    if (dt > 100.0) { return Lost::Gap; }
+    if (!(m.stepM > kJumpPoseM)) { return std::isfinite(m.stepM) ? Lost::None : Lost::Jump; }
+    if (!grip || !m.haveGrip || !f || !f->on || !m.f.on) { return Lost::Unsplit; }
+    float with[3], own[3], by[3], g[3];
+    Carry(m.f, *f, m.grip, with);
+    Sub(grip, with, own); Sub(with, m.grip, by); Sub(grip, m.grip, g);
+    m.ownM = Len(own); m.carryM = Len(by);
+    const float s = static_cast<float>(dt / 1000.0);
+    if (!std::isfinite(m.ownM) || !std::isfinite(m.carryM)) { return Lost::Unsplit; }
+    if (Dist(g, step) > kSnapM) { return Lost::Snap; }
+    if (m.carryM > std::fmax(kJumpPoseM, kCarryMps * s)) { return Lost::Carried; }
+    if (m.ownM > std::fmax(kJumpPoseM, kTopMps * s)) { return Lost::Jump; }
+    return Lost::None;
+}
+inline void MotionNote(Motion& m, double ms, const Pose& p, const float* grip = nullptr, const Frame* f = nullptr)
+{
+    Lost l = Lost::Start;
+    if (m.n) { l = StepLost(m, ms, p, grip, f); } else { m.stepM = m.stepMs = 0.0f; m.ownM = m.carryM = -1.0f; }
+    if (l != Lost::None) { m.n = 0; m.why = l; m.lostAt = ms; m.quiet = ms + kQuietMs; m.lossM = m.stepM; m.lossMs = m.stepMs; m.ownAtLoss = m.ownM; m.carryAtLoss = m.carryM; }
+    m.haveGrip = grip != nullptr;
+    for (int k = 0; k < 3; ++k) { m.grip[k] = grip ? grip[k] : 0.0f; }
+    m.f = f ? *f : Frame{};
     if (m.n && ms - m.h[0].ms < 0.5) { m.h[0].p = p; return; }   // two looks at one tracked pose
     for (int i = m.n < 16 ? m.n : 15; i > 0; --i) { m.h[i] = m.h[i - 1]; }
     m.h[0] = Motion::At{ ms, p };
@@ -297,6 +358,14 @@ inline bool PointVel(const Motion& m, const float l[3], float v[3])
     const float sp = Len(v);
     if (sp > kTopMps) { for (int k = 0; k < 3; ++k) { v[k] *= kTopMps / sp; } }
     return true;
+}
+// why PointVel has no answer now
+inline Lost MotionWhy(const Motion& m)
+{
+    float v[3];
+    const float o[3] = {};
+    if (PointVel(m, o, v)) { return Lost::None; }
+    return m.n && m.h[0].ms >= m.quiet ? Lost::Window : m.why;
 }
 
 }  // namespace wworld

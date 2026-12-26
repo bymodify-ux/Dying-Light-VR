@@ -29,6 +29,7 @@
 #include <cstring>
 #include <type_traits>
 
+#include "physbody.h"   // PhysObjectsNear
 #include "bodygrab.h"          // PhysProbe / ObjectAlive / ObjectsNear
 #include "lidhand.h"           // LidObjWorld
 #include "physrebar_logic.h"
@@ -478,7 +479,7 @@ void RebarCarryTick(uintptr_t player)
                 rebar::Mul(I, S, R);
                 const float c[3] = { S[3], S[7], S[11] };
                 uintptr_t near_[64];
-                const int nn = BodyGrabObjectsNear(c, 0.3f, near_, 64);
+                const int nn = PhysObjectsNear(c, 0.3f, near_, 64);
                 bool found = false;
                 for (int q = 0; q < nn && !found; ++q) { found = near_[q] == reinterpret_cast<uintptr_t>(r.b[k].obj); }
                 if (SayRig()) {

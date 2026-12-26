@@ -18,12 +18,15 @@
 #include "fistswap.h"    // FistSwapHandEmpty
 #include "handcarry.h"
 #include "headpose.h"
+#include "handpass.h"    // HandPassKeepsPress - WEAPONS HP3
 #include "holster.h"     // VestHandLocal, HolsterHipTapMs
 #include "lidhand.h"     // LidInvList, LidHandCarrying
 #include "neareyes.h"
 #include "promptquad.h"
 #include "rtticam.h"     // RttiClassNameOf
 #include "throwable.h"
+#include "uvlamp_logic.h"
+#include "uvwrap_logic.h"   // WEAPONS UL1: the lamp in the baton grip
 #include "weaponholster_logic.h"   // test 33: the pistol slots that share vest spots
 #include "../common/log.h"
 
@@ -52,11 +55,13 @@ float VestRowGap = 0.15f;
 float VestFrontZ = -0.12f;
 float VestSlotOff[7][3] = {};
 bool  UvLampEnable = true;
-bool  UvLampProbe = true;
-bool  UvLampMoveTry = true;
+bool  UvLampProbe = false;    // UL1c: off - it answered its question (no light object to move; the beam follows the look pitch)
+bool  UvLampMoveTry = false;
 bool  UvLampFlip = false;
+bool  UvLampWrap = true;    // uv_lamp_wrap (WEAPONS UL1, on since round 19): the lamp in the game's baton grip, the fingers round the barrel
 bool  UvLampInHand = true;   // uv_lamp_in_hand (Jay test 8: "an option to use the headlamp UV light, or a handheld UV light")
 float UvLampReach = 0.11f;
+float UvLampTilt = uvlamp::kTiltDeg;
 float UvLampOff[3] = {};
 
 void VestSlotGridCentre(int i, float out[3])
@@ -516,6 +521,7 @@ volatile LONG g_zoneV[2] = { -1, -1 }, g_nearV[2] = { -1, -1 }, g_editDragV[2] =
 volatile LONG g_tightZoneV[2] = { -1, -1 };      // the old tight reach (the throwable put-back)
 volatile LONG g_lastZoneV[2] = { -1, -1 };       // the last zone the hand was in, and when it left (the press grace)
 volatile LONG64 g_lastZoneMs[2] = { 0, 0 };
+volatile LONG g_selUnfitV = 0;                   // WEAPONS HL1: the selected quick item is one no vest slot takes (the grappling hook)
 volatile LONG g_pressOwnedV[2] = { 0, 0 };       // VestPadOwns' verdict this press - holster.cpp keeps the left hip pouch off it
 volatile LONG64 g_zoneMs[2] = { 0, 0 };
 volatile float g_nearDistV[2] = { -1.0f, -1.0f };
@@ -810,18 +816,22 @@ void ShowHandOn(HandVis& v, int h, void* body, const char* mesh, bool posed, boo
             }
             for (int r = 0; r < 3; ++r) { for (int c = 0; c < 3; ++c) { local[r * 4 + c] = R[r * 3 + c]; } }
         }
-        if (flipZ) {   // the UV lamp's lens at the mesh's -Z: 180 about the holder's Y
-            for (int r = 0; r < 3; ++r) { local[r * 4] = -local[r * 4]; local[r * 4 + 2] = -local[r * 4 + 2]; }
-        }
-        if (lensOut) {
-            // test 8 (Jay: "the UV light did not come out of the head of the flashlight ... it was facing out of the side, similar to how
-            // our left hand guns would be held in the past"): a held blade runs along the holder's +Y (tip_table.inc: every tip at +Y), the
-            // lamp's lens is the mesh's Z - so the mesh's Z is turned onto the holder's +Y (-90 about X): the lens points out of the fist.
-            for (int r = 0; r < 3; ++r) {
-                const float y = local[r * 4 + 1], z = local[r * 4 + 2];
-                local[r * 4 + 1] = -z;   // mesh Y -> what was -Z
-                local[r * 4 + 2] = y;    // mesh Z -> what was +Y
+        // WEAPONS UL1 (uv_lamp_wrap): the lamp in the game's baton grip row's item frame, its lens on the baton's handle line (uvwrap_logic.h) -
+        // the row's own frame replaces the left turn, the fist tilt and the flip below. The fingers take the same row (lidhand LidHandPoseRow).
+        float wrapRow[12];
+        const bool wrap = lensOut && UvLampWrap && LidHandRowHold(uvwrap::kGripRow, h, wrapRow);
+        if (wrap) {
+            uvwrap::LampOnHolder(wrapRow, flipZ, local);
+            static int s_wrapSaid = 0;
+            if (!v.shown && ++s_wrapSaid <= 20) {
+                LOG("[UVLAMP] WRAP HOLD %s hand: the lamp hangs in the %s grip at (%.3f %.3f %.3f) m from the holder, lens (%.2f %.2f %.2f) - "
+                    "the fingers round the barrel", h ? "LEFT" : "RIGHT", uvwrap::kGripRow, local[3], local[7], local[11], local[2], local[6], local[10]);
             }
+        }
+        // UL4: the lamp in the fist, the lens between the thumb's side and the fingers (uvlamp_logic.h; UL3 pointed it out of the back of the hand)
+        if (lensOut && !wrap) { uvlamp::InFist(local, h == 1, UvLampTilt); }
+        if (flipZ && !wrap) {   // the UV lamp's lens at the mesh's -Z: 180 about the holder's Y
+            for (int r = 0; r < 3; ++r) { local[r * 4] = -local[r * 4]; local[r * 4 + 2] = -local[r * 4 + 2]; }
         }
         void* copy = static_cast<char*>(v.vis.object) - 40;
         // Test 10 (Jay: grenades and dynamite "sitting too far back in the hand"; clips 124119_16, 124138_17, 124152_18: the LEFT copy one
@@ -1238,6 +1248,7 @@ volatile LONG g_uvDragV[2] = { -1, -1 };     // the holster editor drags the lam
 volatile LONG g_uvMuteL2V = 0;               // L2 held off from a let-go until the button is released
 volatile LONG g_uvL2V = 0;                   // what the game got for L2 last (VestPadL2Final)
 volatile LONG g_uvMuteR2V = 0;               // the same for R2 after a RIGHT-hand lamp
+volatile LONG64 g_uvBackV = 0;                // game: when the lamp was let go, while it is still the quick item (0 = the hook is back)
 volatile LONG g_uvLitOkV = 0;                // game: the UV lamp is the selected quick item while held - the trigger may light it
 
 void UvLampOffNow(float o[3]) { for (int k = 0; k < 3; ++k) { o[k] = kUvLampDefault[k] + UvLampOff[k]; } }
@@ -1306,6 +1317,7 @@ void UvLetGo(void* body, ULONGLONG now, const char* why)
     InterlockedExchange(&g_uvHeldV, -1);
     InterlockedExchange(&g_uvLitOkV, 0);
     InterlockedExchange(&g_uvMuteL2V, 1);
+    InterlockedExchange64(&g_uvBackV, static_cast<LONG64>(now));
     LOG("[UVLAMP] LET GO by the %s hand (%s) after %llu ms: the lamp flies back to the collarbone, L2 held off until released, the quick "
         "item goes back", h ? "LEFT" : "RIGHT", why, static_cast<unsigned long long>(now - g_uv.heldAt));
 }
@@ -1552,8 +1564,79 @@ void UvProbeTick(uintptr_t player, void* body, ULONGLONG now)
     }
 }
 
+// ---- UL3: the beam itself ----
+// Read from the game (gamedll, Steam rvas): +D1EDB0(lamp, pos, dir, back, from, way) is the one place that says where the player's light is and where it
+// shines; +D1E21F calls it each update and gives pos / dir to the light, the shaft and the flare (+10B4F70: SetWorldDir, SetWorldPosition); back / way are
+// the cone that burns (+D1CCD3). The game's answer is the look and the head. While the lamp is in a hand ours is the drawn lamp's lens: up, down, left and
+// right. Until test 14 only the look's pitch was bent to the hand; left and right stayed the head's.
+using BeamFn = uintptr_t(__fastcall*)(void* lamp, float* pos, float* dir, float* back, float* from, float* way);
+constexpr uintptr_t kBeamRva = 0xD1EDB0;
+const unsigned char kBeamBytes[15] = { 0x48, 0x8B, 0xC4, 0x55, 0x53, 0x56, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xC8, 0x48 };
+BeamFn g_beamTrue = nullptr;
+volatile LONG g_beamLive = 0;
+SRWLOCK g_beamLock = SRWLOCK_INIT;
+uvlamp::Beam g_beam = {};            // under the lock
+ULONGLONG g_beamAt = 0;              // ... when; 0 = none
+
+void BeamSet(const uvlamp::Beam* b, ULONGLONG now)
+{
+    AcquireSRWLockExclusive(&g_beamLock);
+    if (b) { g_beam = *b; }
+    g_beamAt = b ? now : 0;
+    ReleaseSRWLockExclusive(&g_beamLock);
+}
+
+uintptr_t __fastcall BeamHook(void* lamp, float* pos, float* dir, float* back, float* from, float* way)
+{
+    const uintptr_t r = g_beamTrue(lamp, pos, dir, back, from, way);
+    uvlamp::Beam b;
+    AcquireSRWLockShared(&g_beamLock);
+    b = g_beam;
+    const ULONGLONG at = g_beamAt;
+    ReleaseSRWLockShared(&g_beamLock);
+    if (!at || GetTickCount64() - at > uvlamp::kPoseMs || !pos || !dir || !back || !from || !way || !uvlamp::Near(pos, b.pos)) { return r; }
+    static ULONGLONG s_said = 0;
+    static unsigned s_lines = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (now - s_said >= 1000 && s_lines < 120) {
+        s_said = now;
+        ++s_lines;
+        const auto yaw = [](const float* d) { return atan2f(d[0], d[2]) * 57.29578f; };
+        const auto up = [](const float* d) { return asinf(d[1] < -1.0f ? -1.0f : d[1] > 1.0f ? 1.0f : d[1]) * 57.29578f; };
+        float turn = yaw(b.dir) - yaw(dir);
+        turn += turn > 180.0f ? -360.0f : turn < -180.0f ? 360.0f : 0.0f;
+        // [PROBE: UVLAMP] gate=uv_lamp_beam_hand  site=HEADSET  log-only=no (it writes the beam)
+        LOG("[UVLAMP] BEAM OUT OF THE LAMP: the lens %+.0f deg up, the game's own beam %+.0f deg up; turned %.0f deg aside from it; %.2f m from the game's light", up(b.dir), up(dir), turn,
+            Dist3(pos, b.pos));
+    }
+    memcpy(pos, b.pos, 12); memcpy(dir, b.dir, 12); memcpy(back, b.back, 12); memcpy(from, b.from, 12); memcpy(way, b.way, 12);
+    return r;
+}
+
+void BeamInstall()
+{
+    static bool s_tried = false;
+    if (s_tried) { return; }
+    s_tried = true;
+    const uintptr_t gd = reinterpret_cast<uintptr_t>(GetModuleHandleA("gamedll_x64_rwdi.dll"));
+    int tries = 0;
+    const bool ok = gd && InstallSingleGameDetour(gd + kBeamRva, kBeamBytes, 14, reinterpret_cast<void*>(&BeamHook), reinterpret_cast<void**>(&g_beamTrue), "lamp beam (UL3)", &tries);
+    InterlockedExchange(&g_beamLive, ok ? 1 : 0);
+    LOG("[UVLAMP] the beam hook (+D1EDB0) %s", ok ? "LIVE: the light comes out of the lamp in your hand" : "REFUSED: only the beam's tilt follows the hand, as before");
+}
+
 void UvLampTick(uintptr_t player, void* body, bool frameOk, ULONGLONG now)
 {
+    BeamInstall();
+    if (g_uv.held < 0) { BeamSet(nullptr, now); }
+    // UL1c: every install saved the old default (on) into its file, and a saved value beats the compiled one. Off once per session here; switched on
+    // after that it runs. (The proper place is the settings' own migration - MAIN's file.)
+    static bool s_probeOff = false;
+    if (!s_probeOff) {
+        s_probeOff = true;
+        if (UvLampProbe || UvLampMoveTry) { LOG("[UVLAMP] PROBE OFF: the saved settings had the light probe on (the old default) - off for this session"); }
+        UvLampProbe = UvLampMoveTry = false;
+    }
     if (UvLampProbe) { UvProbeTick(player, body, now); }
     if (!UvLampEnable || !frameOk) {
         if (g_uv.held >= 0) { UvLetGo(body, now, "uv_lamp_enable off"); }
@@ -1614,6 +1697,10 @@ void UvLampTick(uintptr_t player, void* body, bool frameOk, ULONGLONG now)
         for (int h = 0; h < 2; ++h) { InterlockedExchange(&g_uvDragV[h], -1); }
         g_uv.wasEdit = false;
     }
+    if (g_uv.held < 0 && InterlockedCompareExchange64(&g_uvBackV, 0, 0)) {
+        const uintptr_t cur = SelectedEquip(player);
+        if (!cur || ItemIdOf(cur) != kUvLampId) { InterlockedExchange64(&g_uvBackV, 0); }   // the hook (or what the player chose) is back
+    }
     float rel[12];
     UvLampRelNow(rel);
     // take / hold / let go
@@ -1635,7 +1722,8 @@ void UvLampTick(uintptr_t player, void* body, bool frameOk, ULONGLONG now)
             g_uv.flyT0 = 0;
             InterlockedExchange(&g_uvHeldV, h);
             InterlockedExchange(&g_uvMuteL2V, 0);
-            ShowHandOn(g_uv.hand[h], h, body, kUvLampMesh, false, UvLampFlip);
+            InterlockedExchange64(&g_uvBackV, 0);
+            if (UvLampInHand) { ShowHandOn(g_uv.hand[h], h, body, kUvLampMesh, false, UvLampFlip, true); }
             Pulse(h, 0.4f, 25);
             LOG("[UVLAMP] TAKEN by the %s hand (%.3f m from the slot): the UV lamp (entry %p) is the quick item - %s (it was ID %d); the "
                 "grapple's button lights it", h ? "LEFT" : "RIGHT", static_cast<double>(g_uvDistV[h]), reinterpret_cast<void*>(entry),
@@ -1671,6 +1759,21 @@ void UvLampTick(uintptr_t player, void* body, bool frameOk, ULONGLONG now)
                 g_uvAimDeg = asinf(fy < -1.0f ? -1.0f : fy > 1.0f ? 1.0f : fy) * 57.29578f;
                 InterlockedExchange64(&g_uvAimMs, static_cast<LONG64>(now));
             }
+            static ULONGLONG s_heldAt = 0;
+            static unsigned s_heldLines = 0;
+            float D[12], gp[3], gc[9];
+            if (g_uv.held >= 0 && now - s_heldAt >= 1000 && s_heldLines < 200 && RigDrawnHolderRead(h, D) && RigGripWorldRead(h, gp, gc, nullptr)) {
+                s_heldAt = now;
+                ++s_heldLines;
+                const float lens[3] = { zx, zy, zz }, fingers[3] = { D[0], D[4], D[8] };
+                float point[3];   // the controller's pointing line: 42.8 degrees below its handle's (this runtime's aim pose, [FIREORIGIN])
+                for (int r = 0; r < 3; ++r) { point[r] = -0.6794f * gc[r * 3 + 1] - 0.7337f * gc[r * 3 + 2]; }
+                // [PROBE: UVLAMP] gate=uv_lamp_in_hand  site=HEADSET  log-only=yes
+                LOG("[UVLAMP] IN THE FIST %s hand: the lens %.0f deg off the fingers, %.0f deg off where the controller points (tilt %.0f)", h ? "LEFT" : "RIGHT",
+                    uvlamp::AngleDeg(lens, fingers), uvlamp::AngleDeg(lens, point), UvLampWrap ? 25.0f : UvLampTilt);
+            }
+            uvlamp::Beam b;
+            if (UvLampBeamHand && g_uv.held >= 0 && InterlockedCompareExchange(&g_uvLitOkV, 0, 0) && uvlamp::FromLamp(m, UvLampFlip, &b)) { BeamSet(&b, now); } else { BeamSet(nullptr, now); }
         }
     }
     // the collarbone copy: hidden while held; flies back from the hand after a let-go
@@ -1791,16 +1894,26 @@ bool VestPadOwns(int hand, bool blocked)
         const bool want = InterlockedCompareExchange(&g_uvWantV[h], 0, 0) != 0;
         if (tDown[h] && !tWas && !want) {
             const float ud = g_uvDistV[h];
-            if (UvLampEnable && InterlockedCompareExchange(&g_uvOwnedV, 0, 0) && ud >= 0.0f && ud <= UvLampReach) {
-                const bool empty = InterlockedCompareExchange(&g_handEmptyV[h], 0, 0) != 0;
-                const bool busy = InterlockedCompareExchange(&g_busyV[h], 0, 0) != 0;
-                const bool free = InterlockedCompareExchange(&g_uvHeldV, 0, 0) < 0 && !InterlockedCompareExchange(&g_uvWantV[1 - h], 0, 0);
-                const bool take = !blocked && empty && !busy && free;
-                if (take) { InterlockedExchange(&g_uvWantV[h], 1); }
-                LOG("[UVLAMP] TRIGGER %s hand %.3f m from the lamp (reach %.2f): %s", h ? "LEFT" : "RIGHT", static_cast<double>(ud),
-                    static_cast<double>(UvLampReach), take ? "TAKEN" : blocked ? "not taken - blocked (an in-game menu)"
-                    : !empty ? "not taken - the hand holds a weapon / an item" : busy ? "not taken - the hand is busy with a vest item"
-                    : "not taken - the other hand holds the lamp");
+            if (UvLampEnable && InterlockedCompareExchange(&g_uvOwnedV, 0, 0) && ud >= 0.0f && ud <= uvlamp::kNearMissM) {
+                uvlamp::Pull u;
+                u.left = h == 1;
+                u.lampM = ud;
+                u.reachM = UvLampReach;
+                u.temple = h == 1 && HolsterHeadOwnsL2();
+                u.gripDown = down[h];
+                u.slotM = g_nearDistV[h];
+                u.inSlot = VestZoneOf(h) >= 0;
+                u.blocked = blocked;
+                u.empty = InterlockedCompareExchange(&g_handEmptyV[h], 0, 0) != 0;
+                u.busy = InterlockedCompareExchange(&g_busyV[h], 0, 0) != 0;
+                u.lampFree = InterlockedCompareExchange(&g_uvHeldV, 0, 0) < 0 && !InterlockedCompareExchange(&g_uvWantV[1 - h], 0, 0);
+                const uvlamp::Take take = uvlamp::Decide(u);
+                if (take == uvlamp::Take::Yes) { InterlockedExchange(&g_uvWantV[h], 1); }
+                static int s_miss[2] = {};
+                if (take == uvlamp::Take::Yes || s_miss[h]++ < 40) {
+                    LOG("[UVLAMP] TRIGGER %s hand %.3f m from the lamp (reach %.2f%s): %s", h ? "LEFT" : "RIGHT", static_cast<double>(ud),
+                        static_cast<double>(UvLampReach), h ? " + 0.03 to spare" : "", uvlamp::Why(take));
+                }
             }
         } else if (want && !tDown[h]) {
             InterlockedExchange(&g_uvWantV[h], 0);
@@ -1824,9 +1937,13 @@ bool VestPadOwns(int hand, bool blocked)
             if (z >= 0 && (static_cast<int>(InterlockedCompareExchange(&g_nearV[h], 0, 0)) != z || nd < 0.0f || nd > SlotReach(z) * 1.5f || SlotIsKit(z))) { z = -1; }
             grace = z >= 0;
         }
-        if (!blocked && !busy && z >= 0 && empty) {
-            float t = 0.0f;
-            GetControllerTrigger(h ? kLeftHand : kRightHand, t);
+        // WEAPONS HP3: an empty hand on the other hand's weapon keeps its press unless it is clearly nearer to the slot
+        const bool weapons = !blocked && !busy && z >= 0 && empty && HandPassKeepsPress(h, g_nearDistV[h], kSlotNames[z]);
+        float t = 0.0f;
+        GetControllerTrigger(h ? kLeftHand : kRightHand, t);
+        // WEAPONS HL1: a free slot could only refuse the selected quick item: the press goes on to the next owner (trigger + grip = a medkit, as before)
+        const bool unfit = z >= 0 && t < 0.5f && InterlockedCompareExchange(&g_slotIdV[z], 0, 0) < 0 && InterlockedCompareExchange(&g_selUnfitV, 0, 0) != 0;
+        if (!blocked && !busy && z >= 0 && empty && !weapons && !unfit) {
             InterlockedExchange(&g_evt[h].zone, z);
             InterlockedExchange(&g_evt[h].trig, t >= 0.5f ? 1 : 0);
             InterlockedIncrement(&g_evt[h].seq);
@@ -1835,9 +1952,11 @@ bool VestPadOwns(int hand, bool blocked)
         // [VEST] PRESS: every press near a slot says what it did - test 14 had no line for a refused press.
         const float nd = g_nearDistV[h];
         static volatile LONG s_lines = 0;
-        if ((owned[h] || (nd >= 0.0f && nd <= 0.30f)) && InterlockedIncrement(&s_lines) <= 400) {
+        if ((owned[h] || (nd >= 0.0f && nd <= 0.30f)) && InterlockedIncrement(&s_lines) <= 6000) {
             LOG("[VEST] PRESS %s hand: %s | zone %d%s, nearest slot %d at %.3f m (reach %.2f) | hand empty %d, busy %d, blocked %d",
                 h ? "LEFT" : "RIGHT", owned[h] ? "TAKEN" : blocked ? "not taken - blocked (an in-game menu)" : busy ? "not taken - this hand is busy with a vest item"
+                : unfit && empty ? "passed on - the slot is free and the selected quick item does not go on the vest"
+                : weapons ? "left to the weapon in the other hand"
                 : !empty ? "not taken - the hand is not empty (holds an item / a loose item)" : "not taken - no slot within reach",
                 z, grace ? " (just left it - grace)" : "", static_cast<int>(InterlockedCompareExchange(&g_nearV[h], 0, 0)),
                 static_cast<double>(nd), static_cast<double>(z >= 0 ? SlotReach(z) : SlotReach(0)), empty ? 1 : 0, busy ? 1 : 0, blocked ? 1 : 0);
@@ -1853,21 +1972,31 @@ void VestPadL2Final(unsigned char* p, bool gameMenu)
 {
     if (!p) { return; }
     // U2: the trigger that took the lamp lights it - L2 255 while it stays pulled, once the game has the UV lamp selected (before that
-    // L2 is 0: the hook, still the quick item, must not fire). The RIGHT hand's trigger is not R2 meanwhile (no punch).
-    const bool wantR = InterlockedCompareExchange(&g_uvWantV[0], 0, 0) != 0, wantL = InterlockedCompareExchange(&g_uvWantV[1], 0, 0) != 0;
-    if ((wantR || wantL) && !gameMenu) {
-        p[0x08] = InterlockedCompareExchange(&g_uvLitOkV, 0, 0) ? 255 : 0;
-        if (wantR) { p[0x09] = 0; InterlockedExchange(&g_uvMuteR2V, 1); }
-        InterlockedExchange(&g_uvMuteL2V, 1);   // after the let-go: L2 held off until the button reads released
-        InterlockedExchange(&g_uvL2V, p[0x08]);
-        return;
+    // L2 is 0: the hook, still the quick item, must not fire). The RIGHT hand's trigger is not R2 meanwhile (no punch). uvlamp_logic.h.
+    uvlamp::PadIn in;
+    in.wantR = InterlockedCompareExchange(&g_uvWantV[0], 0, 0) != 0;
+    in.wantL = InterlockedCompareExchange(&g_uvWantV[1], 0, 0) != 0;
+    in.lit = InterlockedCompareExchange(&g_uvLitOkV, 0, 0) != 0;
+    in.menu = gameMenu;
+    in.now = GetTickCount64();
+    in.letGoAt = static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_uvBackV, 0, 0));
+    in.l2 = p[0x08];
+    in.r2 = p[0x09];
+    uvlamp::Pad st;
+    st.muteL2 = InterlockedCompareExchange(&g_uvMuteL2V, 0, 0) != 0;
+    st.muteR2 = InterlockedCompareExchange(&g_uvMuteR2V, 0, 0) != 0;
+    const uvlamp::Pad was = st;
+    const uvlamp::PadOut o = uvlamp::PadStep(st, in);
+    if (st.muteL2 != was.muteL2 || in.wantR || in.wantL) { InterlockedExchange(&g_uvMuteL2V, st.muteL2 ? 1 : 0); }
+    if (st.muteR2 != was.muteR2) { InterlockedExchange(&g_uvMuteR2V, st.muteR2 ? 1 : 0); }
+    p[0x08] = static_cast<unsigned char>(o.l2);
+    p[0x09] = static_cast<unsigned char>(o.r2);
+    static bool s_waits = false;
+    static int s_n = 0;
+    if (o.waits != s_waits && s_n++ < 40) {
+        LOG("[UVLAMP] %s", o.waits ? "the bumper waits: the lamp is still the quick item" : "the bumper is the grapple's again (or let go)");
     }
-    if (InterlockedCompareExchange(&g_uvMuteL2V, 0, 0)) {
-        if (gameMenu || p[0x08] < 30) { InterlockedExchange(&g_uvMuteL2V, 0); } else { p[0x08] = 0; }
-    }
-    if (InterlockedCompareExchange(&g_uvMuteR2V, 0, 0)) {   // the right trigger let go of the lamp: no punch on its way out
-        if (gameMenu || p[0x09] < 30) { InterlockedExchange(&g_uvMuteR2V, 0); } else { p[0x09] = 0; }
-    }
+    s_waits = o.waits;
     InterlockedExchange(&g_uvL2V, gameMenu ? 0 : p[0x08]);
 }
 
@@ -1884,6 +2013,7 @@ int UvLampHeldBy() { return static_cast<int>(InterlockedCompareExchange(&g_uvHel
 bool UvLampBeamHand = true;
 bool UvLampAimPitch(float* deg)
 {
+    if (InterlockedCompareExchange(&g_beamLive, 0, 0)) { return false; }   // UL3: the beam is the lamp's own; the look stays the head's
     if (!UvLampBeamHand || !UvLampInHand || !UvLampEnable || !deg || UvLampHeldBy() < 0) { return false; }
     const LONG64 at = InterlockedCompareExchange64(&g_uvAimMs, 0, 0);
     if (at == 0 || GetTickCount64() - static_cast<ULONGLONG>(at) > 250) { return false; }   // the drawn lamp's lens, this moment
@@ -1967,6 +2097,8 @@ void VestGameTick(uintptr_t player, void* vis)
         g_uv = UvLamp{};
         g_probe.phase = 0;
         InterlockedExchange(&g_uvHeldV, -1);
+        InterlockedExchange(&g_uvLitOkV, 0);   // UL1d: a load with the lamp in the hand left it "may light" for the next take
+        InterlockedExchange64(&g_uvBackV, 0);
         for (int h = 0; h < 2; ++h) { InterlockedExchange(&g_uvWantV[h], 0); }
         for (int h = 0; h < 2; ++h) {
             g_ctl[h] = HandCtl{};
@@ -2017,6 +2149,12 @@ void VestGameTick(uintptr_t player, void* vis)
     {
         static uintptr_t s_lastSel = 1;
         const uintptr_t sel = SelectedEquip(player);
+        static ULONGLONG s_fitAt = 0;
+        if (sel != s_lastSel || GetTickCount64() - s_fitAt >= 500) {   // Assign's own rule; its model can be learned later
+            s_fitAt = GetTickCount64();
+            char cls[96];
+            InterlockedExchange(&g_selUnfitV, sel && Classify(sel, ItemTypeOf(sel), LearnedMesh(ItemIdOf(sel)), cls, sizeof(cls)) == kNone ? 1 : 0);
+        }
         if (sel != s_lastSel) {
             s_lastSel = sel;
             if (sel && ItemTypeOf(sel) == kHookType) { g_hookEntry = sel; g_hookPlayer = player; }

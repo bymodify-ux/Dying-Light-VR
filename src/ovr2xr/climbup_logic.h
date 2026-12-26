@@ -97,9 +97,10 @@ inline Fit BodyFit(Vec3 lip, Vec3 into, CastFn&& cast)
 }
 
 // The hand-over to the game's climb: asked when the game's own ledge record is the held edge, kNativeTries times; no record within
-// kNativeWaitMs, or every try declined = our crouched lift (crouch room) or keep hanging.
+// kNativeWaitMs, or every try declined = our crouched lift (crouch room) or keep hanging. With no lift to fall back on it is asked for
+// kNativeOnlyMs: test 16, a window: given up after 0.5 s, and the record was there 0.3 s after the next pull.
 constexpr int kNativeTries = 2;
-constexpr uint64_t kNativeWaitMs = 500, kNativeAgainMs = 250;
+constexpr uint64_t kNativeWaitMs = 500, kNativeAgainMs = 250, kNativeOnlyMs = 2500;
 struct Native {
     bool on = false, crouchRoom = false;
     uint64_t order = 0, sinceMs = 0, nextMs = 0;
@@ -119,7 +120,7 @@ inline Ask NativeTick(Native& n, bool target, uint64_t nowMs)
     if (n.tries >= kNativeTries) return Ask::GiveUp;
     if (nowMs < n.nextMs) return Ask::Wait;
     if (target) { ++n.tries; return Ask::Request; }
-    return nowMs - n.sinceMs >= kNativeWaitMs ? Ask::GiveUp : Ask::Wait;
+    return nowMs - n.sinceMs >= (n.crouchRoom ? kNativeWaitMs : kNativeOnlyMs) ? Ask::GiveUp : Ask::Wait;
 }
 inline void NativeDeclined(Native& n, uint64_t nowMs) { n.sinceMs = nowMs; n.nextMs = nowMs + kNativeAgainMs; }
 

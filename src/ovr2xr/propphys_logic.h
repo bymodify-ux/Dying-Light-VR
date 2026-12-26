@@ -166,7 +166,9 @@ inline bool LootContainer(const Table& t, const char* cls)
 }
 // P2: the game's swap row for a static mesh + skin (any case, with or without ".msh"); -1 = none for this skin. *otherSkin = a row for
 // the same mesh under another skin (-1 none) - a bucket listed for skin "Dynamic" stays static where it was placed with "Default".
-inline int DynObjFind(const Table& t, const char* rawMesh, const char* skin, int* otherSkin = nullptr)
+// extras: the map loads its own list (kPpDynExtraLevels). There a matching scope 1 row beats one of ours: our line for that mesh is not loaded there
+// (brick_a: ours takes no touch, The Following's own does).
+inline int DynObjFind(const Table& t, const char* rawMesh, const char* skin, int* otherSkin = nullptr, bool extras = false)
 {
     if (otherSkin) { *otherSkin = -1; }
     char n[96], sk[48];
@@ -176,13 +178,16 @@ inline int DynObjFind(const Table& t, const char* rawMesh, const char* skin, int
     sk[k] = 0;
     int lo = 0, hi = t.nDyn;
     while (lo < hi) { const int mid = (lo + hi) / 2; if (std::strcmp(t.dyn[mid].mesh, n) < 0) { lo = mid + 1; } else { hi = mid; } }
-    int any = -1;
+    int any = -1, own = -1, exact = -1;
     for (int i = lo; i < t.nDyn && std::strcmp(t.dyn[i].mesh, n) == 0; ++i) {
-        if (std::strcmp(t.dyn[i].skin, sk) == 0) { return i; }
-        if (!t.dyn[i].skin[0]) { any = i; }
-        else if (otherSkin && *otherSkin < 0) { *otherSkin = i; }
+        const bool same = std::strcmp(t.dyn[i].skin, sk) == 0, anySkin = !t.dyn[i].skin[0];
+        if (same && exact < 0) { exact = i; }
+        if (anySkin) { any = i; }
+        if (extras && t.dyn[i].scope == 1 && (same || anySkin) && (own < 0 || same)) { own = i; }
+        if (!same && !anySkin && otherSkin && *otherSkin < 0 && exact < 0) { *otherSkin = i; }
     }
-    return any;
+    if (exact >= 0 && !(own >= 0 && t.dyn[exact].scope == 2)) { return exact; }
+    return own >= 0 ? own : any;
 }
 
 // the game tunes this class's mass itself (ExplodingObject: it carries, throws and launches them): keep the engine's mass

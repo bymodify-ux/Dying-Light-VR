@@ -2,6 +2,7 @@
 #include "../ovr2xr/bladeline_logic.h"
 #include "../ovr2xr/bladeline_table.inc"
 #include "../ovr2xr/weaponbody_logic.h"
+#include <chrono>
 #include <cstdio>
 #include <initializer_list>
 
@@ -338,6 +339,71 @@ int main()
         const float a0[3] = { 0, 1.7f, -0.5f }, b0[3] = { 0, 1.7f, -0.4f }, a1[3] = { 0, 1.7f, -0.85f }, b1[3] = { 0, 1.7f, -0.75f };
         float at[3] = {};
         CHECK(SweepTouch(a0, b0, a1, b1, 0.08f, &head, 1, at) == 0 && std::fabs(at[2] + 0.87f) < 0.02f && std::fabs(at[1] - 1.7f) < 0.01f);   // on its skin
+    }
+    // HIT3: how near a stroke came to somebody it did not touch
+    {
+        Cap c{};
+        c.r = 0.01f; c.a[1] = 0.1f; c.b[1] = 0.6f;                     // a blade up from the hand
+        const Shape sh[2] = { Ball(3, 0, 0.5f, -1.0f, 0.12f), Ball(2, 0, 0.5f, -1.5f, 0.12f) };
+        // the blade goes along x past them at z = -1 + 0.12 + 0.01 + gap: the gap is found whatever the frame rate, also between two updates
+        for (float gap : { 0.0f, 0.02f, 0.05f, 0.15f, 0.30f }) {
+            for (float step : { 0.05f, 0.2f, 0.4f }) {
+                Stroke s{};
+                unsigned long long t = 5000;
+                const float dt = 0.02f;
+                Pose p{};
+                p.q[3] = 1.0f; p.p[2] = -0.87f + gap;
+                Ended e = Ended::No;
+                int bone = -1;
+                for (float x = -1.0f; e == Ended::No && t < 9000; x += step, t += 20) {
+                    const float sp = x < 1.0f ? std::fmax(4.5f, step / dt) : 0.0f, v[3] = { sp, 0, 0 };
+                    Pose q = p;
+                    q.p[0] = x;
+                    p.p[0] = x - step;
+                    const bool began = !s.on;
+                    e = StrokeStep(s, true, v, false, 100000, dt, t);
+                    if (s.on) { int w = -1; const float g = NearGap(p, q, &c, 1, sh, 2, began ? kNearMostM : s.gap, &w); if (w >= 0) { s.gap = g; bone = w; } if (began) { int u = -1; s.gap0 = NearGap(p, p, &c, 1, sh, 2, kNearMostM, &u); } }
+                }
+                CHECK(e == Ended::Near && bone == 0 && std::fabs(s.gap - gap) < 0.005f);
+            }
+        }
+        // what is no near miss
+        auto run = [&](float first, float least, bool touch, unsigned long long since, bool known, int n) {
+            Stroke s{};
+            unsigned long long t = 5000;
+            for (int i = 0; i < 40; ++i, t += 20) {
+                const bool go = i < n;
+                const float v[3] = { go ? 8.0f : 0.5f, 0, 0 };
+                const Ended e = StrokeStep(s, known || i < 3, v, touch && i == 2, since, 0.02f, t);
+                if (e != Ended::No) { return e; }
+                if (i == 0) { s.gap0 = s.gap = first; } else if (i == 3) { s.gap = std::fmin(s.gap, least); }
+            }
+            return Ended::No;
+        };
+        CHECK(run(0.35f, 0.04f, false, 100000, true, 8) == Ended::Near);
+        CHECK(run(0.35f, 0.04f, true, 100000, true, 8) == Ended::Touched);
+        CHECK(run(0.35f, 0.04f, false, 40, true, 8) == Ended::Dropped);       // the way back out of a hit
+        CHECK(run(0.05f, 0.05f, false, 100000, true, 8) == Ended::Dropped);   // a wind-up from beside him
+        CHECK(run(0.35f, 0.35f, false, 100000, true, 8) == Ended::Nobody);
+        CHECK(run(0.35f, 0.04f, false, 100000, false, 8) == Ended::Dropped);  // its speed got lost
+        CHECK(run(0.35f, 0.04f, false, 100000, true, 1) == Ended::Dropped);   // a twitch
+        // a turn of the hand ends it
+        Stroke s{};
+        const float f[3] = { 8, 0, 0 }, back[3] = { -8, 0, 0 };
+        unsigned long long t = 5000;
+        for (int i = 0; i < 5; ++i, t += 20) { CHECK(StrokeStep(s, true, f, false, 100000, 0.02f, t) == Ended::No); s.gap0 = 0.35f; s.gap = 0.1f; }
+        CHECK(StrokeStep(s, true, back, false, 100000, 0.02f, t) == Ended::Near && !s.on);
+        // what it costs at worst: 8 capsules, 60 shapes, all within reach, a fast stroke
+        static Cap cs[8];
+        static Shape hs[60];
+        for (int i = 0; i < 8; ++i) { cs[i] = c; cs[i].a[0] = cs[i].b[0] = 0.01f * i; }
+        for (int i = 0; i < 60; ++i) { hs[i] = Ball(i % 14, 0.02f * i - 0.6f, 0.5f, -1.0f, 0.1f); }
+        Pose p0{}, p1{};
+        p0.q[3] = p1.q[3] = 1.0f; p0.p[0] = -0.2f; p1.p[0] = 0.2f; p0.p[2] = p1.p[2] = -0.7f;
+        const auto t0 = std::chrono::steady_clock::now();
+        float sum = 0.0f;
+        for (int i = 0; i < 2000; ++i) { int w = -1; p1.p[1] = 1.0e-5f * i; sum += NearGap(p0, p1, cs, 8, hs, 60, kNearMostM, &w); }
+        std::printf("HIT3: %.1f us an update at worst (%.2f)\n", std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 2000.0, sum / 2000.0f);
     }
     std::printf("%s: %d checks, %d failed\n", g_fail ? "FAILED" : "ok", g_n, g_fail);
     return g_fail ? 1 : 0;

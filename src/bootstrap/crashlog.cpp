@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
 // CRASHLOG - where a crash happened (test 28: the first hard crash in a long while left no trace - the game's own crash_*.log ends
-// mid-play, every dlvr log just stops). Log-only; changes no behaviour.
+// mid-play, every dlvr log just stops). Log-only, except one thing: a pure virtual call made by OUR code is raised as an exception
+// for our own guard to catch (OnPurecall, test 16 crash).
 //
 //  1. A vectored handler (called LAST among vectored handlers, before any frame's __try) notes every hardware fault - access violation,
 //     illegal instruction, divide by zero, stack overflow, heap corruption - as ONE line in dlvr_crash.log: the code, the faulting
@@ -284,11 +285,46 @@ void __cdecl OnInvalidParam(const wchar_t*, const wchar_t*, const wchar_t*, unsi
     CLOG("INVALID PARAMETER passed to a C runtime function (the runtime ends the game after this) | thread %lu | stack: %s",
          GetCurrentThreadId(), stack);
 }
+// The first caller of _purecall outside the C runtime: true when it is OUR code (LibOVRRT64_1.dll, a dlx_* plugin).
+bool PurecallFromOurs(char* who, size_t n)
+{
+    void* fr[8] = {};
+    const USHORT k = RtlCaptureStackBackTrace(2, 8, fr, nullptr);   // skip PurecallFromOurs and OnPurecall
+    who[0] = 0;
+    for (USHORT i = 0; i < k; ++i) {
+        HMODULE m = nullptr;
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                static_cast<LPCSTR>(fr[i]), &m) || !m) {
+            return false;
+        }
+        char path[MAX_PATH] = {};
+        GetModuleFileNameA(m, path, MAX_PATH);
+        const char* base = strrchr(path, '\\');
+        base = base ? base + 1 : path;
+        if (_strnicmp(base, "vcruntime", 9) == 0 || _strnicmp(base, "ucrtbase", 8) == 0) { continue; }
+        _snprintf_s(who, n, _TRUNCATE, "%s", base);
+        return _stricmp(base, "LibOVRRT64_1.dll") == 0 || _strnicmp(base, "dlx_", 4) == 0;
+    }
+    return false;
+}
+
+// test 16 crash (2026-12-23, 16:48:28): bodygrab's RagdollOf called a zombie's PhysicsBind while the game was destroying it - the
+// vtable slot was _purecall, and the runtime ABORTS: no __try can catch that (test 28c died the same way). Now, when the call came from
+// OUR code, a non-continuable SEH exception is raised instead: the nearest __try / __except of ours catches it like an access
+// violation (every engine call of ours sits in one) and that read fails by name. The game's own pure calls abort as before.
+constexpr DWORD kPurecallCode = 0xE0505643;   // 'PVC'
+volatile LONG g_pvcRaised = 0;
 void __cdecl OnPurecall()
 {
     char stack[2048];
     StackHere(stack, sizeof(stack));
-    CLOG("PURE VIRTUAL CALL (a call through a destroyed object) | thread %lu | stack: %s", GetCurrentThreadId(), stack);
+    char who[MAX_PATH];
+    const bool ours = PurecallFromOurs(who, sizeof(who));
+    const LONG nth = ours ? InterlockedIncrement(&g_pvcRaised) : 0;
+    CLOG("PURE VIRTUAL CALL (a call through a destroyed object) | thread %lu | from %s -> %s (#%ld) | stack: %s", GetCurrentThreadId(),
+         who[0] ? who : "?", ours ? "OUR code: raised as an exception for its guard to catch" : "not ours: the runtime ends the game",
+         static_cast<long>(nth), stack);
+    if (ours) { RaiseException(kPurecallCode, EXCEPTION_NONCONTINUABLE, 0, nullptr); }
 }
 
 }  // namespace

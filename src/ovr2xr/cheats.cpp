@@ -9,6 +9,7 @@
 // controller / lock / level gone or changed) = no write to it, one log line. Every state change logs one [CHEAT] line.
 // Sources: ENGINE_ARCHITECTURE "### CHEATS" rounds 1-3 + the trace's STATIC FACTS (our gamedll 97046bba, engine e9fbfc2c).
 #include "cheats.h"
+#include "xpwatch.h"  // XP1: XpWatchTick, log only
 #include "reload.h"   // A2: ReloadAmmoReserve
 
 #include <windows.h>
@@ -1101,6 +1102,7 @@ void CheatCashPress()
 // COST: the session read is skipped while every row is off and nothing is held (the common case: ten bool tests + three compares).
 void CheatsTick()
 {
+    XpWatchTick();   // not a cheat: it only needs this per-update game-thread call
     const bool any = CheatGodMode || CheatUnlimitedAmmo || CheatBottomlessMag || CheatInfiniteDurability || CheatUnlimitedFuel || CheatUnlimitedLockpicks ||
                      CheatInvisible || CheatGrappleRange || CheatGrappleNoCooldown || CheatLowGravity || CheatKickMult != 0;
     const bool held = g_god.on || g_ammo.st.on || g_fuel.st.on || g_durSt.on || g_range.st.on || g_cool.st.on || g_lpSt.on ||

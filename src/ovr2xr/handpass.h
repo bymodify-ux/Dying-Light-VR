@@ -27,6 +27,13 @@ bool HandPassTriggerDead(int hand);   // any thread: and it is a gun - it does n
 // Pad thread: this hand's weapon just went to the other hand while it held on: its closed grip counts as a press. Until HandPassPressUsed.
 bool HandPassPressAgain(int hand);
 void HandPassPressUsed(int hand);
+// HP3, for vest.cpp and holster.cpp (pad thread). A press of this empty hand slotM from a chest / belt / vest slot: is it the other hand's weapon's?
+bool HandPassKeepsPress(int hand, float slotM, const char* slot);
+// WP2 (round 17, gripclaim_logic.h): a press of this hand at a body place `who` (gripclaim::Who: the satchel, the ammo pouch, ...), placeM from it
+// (< 0 = not in reach: nothing contested). True = the place gives way, the weapon in the other hand has the press. Decided at the press's first
+// poll (edge) and kept for the whole press; an open grip (down = false) clears it. Pad thread. One [GRIP] line per contested press.
+bool GripPlaceGivesWay(int hand, int who, const char* place, float placeM, bool edge, bool down);
+bool HandPassOtherHolds(int hand);   // any thread: the other hand has closed on this hand's weapon and has it at the let-go: no slot's magnet pulls it in
 void HandPassNoteDrop(int hand, void* dropped, int type);   // fistswap's toss: the DroppedItem it became
 // boneblend's LEFT-TWOHAND block: how far from the bore the right hand steadies a left gun; whether it does (bore = world, from the left hand).
 float HandPassSteadyRadius();

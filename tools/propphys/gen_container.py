@@ -166,7 +166,7 @@ def main():
     game = sys.argv[sys.argv.index("--game") + 1] if "--game" in sys.argv else "D:/Steam/steamapps/common/Dying Light"
     scripts = P.read_paks(game)[0]
     roots, vols = P.parse_chunk_roots(scripts), volume_types(scripts)
-    clutter = sorted({P.norm_mesh(m) for m, _, _, _ in P.approved_clutter()})
+    clutter = sorted({P.norm_mesh(m) for m, *_ in P.approved_clutter()})
     parts = MG.read_parts(game, set(clutter) | {CART} | {m for m, _ in DROP})
     rows, simple = [], []
     for m in [x for x in clutter if x != CART] + [CART]:   # once, also now that it is one of ours

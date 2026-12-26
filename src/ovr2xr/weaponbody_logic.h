@@ -10,6 +10,24 @@
 
 namespace wbody {
 
+// PERF-W: a list of shapes by name (body, bone, number on it). First, then next[]: every entry that can have that name, in the list's own order -
+// so the first match is the one a walk of the whole list finds, two of the same name included.
+template <int N> struct ShapeIndex {
+    static constexpr int kHeads = 128;
+    short head[kHeads], tail[kHeads], next[N];
+    ShapeIndex() { Clear(); }
+    void Clear() { for (int i = 0; i < kHeads; ++i) { head[i] = tail[i] = -1; } }
+    static unsigned At(int id, int bone, int k) { return (static_cast<unsigned>(id) * 0x9E3779B1u + static_cast<unsigned>(bone) * 0x85EBCA6Bu + static_cast<unsigned>(k) * 0xC2B2AE35u) >> 25; }
+    int First(int id, int bone, int k) const { return head[At(id, bone, k)]; }
+    void Put(int i, int id, int bone, int k)   // i = 0, 1, 2 ... since Clear
+    {
+        const unsigned h = At(id, bone, k);
+        next[i] = -1;
+        if (head[h] < 0) { head[h] = static_cast<short>(i); } else { next[tail[h]] = static_cast<short>(i); }
+        tail[h] = static_cast<short>(i);
+    }
+};
+
 constexpr float kStepM = 0.03f;          // the longest way any point of the weapon goes between two looks (thinnest limb + blade: 11 cm)
 constexpr float kLetStepM = 0.01f;       // with a blade in the flesh: it may stand near a limb's middle, a longer step would carry it over
 constexpr int   kMaxSteps = 40;          // a hitch: longer steps, never more of them
@@ -538,6 +556,77 @@ inline Out Step(State& s, const Pose& real, const Cap* cap, int nc, const Shape*
     s.drawn = x;
     s.real = real;
     return o;
+}
+
+// ---- HIT3 (measured only): how near a stroke came to somebody it did not touch ----
+constexpr float kStrokeOnMps = 4.0f, kStrokeOffMps = 2.0f, kStrokeWayM = 0.25f;   // of the weapon's farthest point
+constexpr float kNearLookM = 0.04f, kNearMostM = 0.35f, kCameNearerM = 0.02f;
+constexpr int   kNearLooks = 10;
+constexpr unsigned long long kStrokeMaxMs = 800, kAfterMs = 250;   // a stroke begun this soon after a touch is the way back out of it
+struct Stroke {
+    bool  on, skip, touched, wall;
+    unsigned long long at, nearAt;
+    float dir[3], peak, way;
+    float gap0, gap;               // at its first look; the least (kNearMostM = nobody that near)
+    int   id, bone;
+};
+enum class Ended : int { No = 0, Dropped, Touched, Nobody, Near };
+// One update: v = the far point's speed (known), touch = the weapon is at a body now, since = ms since it last was (before this stroke).
+inline Ended StrokeStep(Stroke& s, bool known, const float v[3], bool touch, unsigned long long since, float dt, unsigned long long now)
+{
+    const float sp = known ? Len(v) : 0.0f;
+    if (!s.on) {
+        if (!known || sp < kStrokeOnMps) { return Ended::No; }
+        s = Stroke{};
+        s.on = true;
+        s.at = s.nearAt = now;
+        s.skip = touch || since < kAfterMs;
+        s.gap0 = s.gap = kNearMostM;
+        s.id = s.bone = -1;
+    }
+    const bool turned = known && s.peak > 0.0f && Dot(v, s.dir) < 0.0f;
+    if (known && !turned && sp >= kStrokeOffMps && now - s.at < kStrokeMaxMs) {
+        if (sp > s.peak) { s.peak = sp; for (int k = 0; k < 3; ++k) { s.dir[k] = v[k]; } }
+        s.way += sp * dt;
+        s.touched = s.touched || touch;
+        return Ended::No;
+    }
+    s.on = false;
+    if (!known || s.skip || s.way < kStrokeWayM) { return Ended::Dropped; }
+    if (s.touched || touch) { return Ended::Touched; }
+    if (s.gap >= kNearMostM) { return Ended::Nobody; }
+    return s.gap < s.gap0 - kCameNearerM ? Ended::Near : Ended::Dropped;   // it only went away from him: a wind-up
+}
+// The least gap between the weapon on its way from p0 to p1 and these shapes (moving along); only less than `best` counts. *which = the shape.
+inline float NearGap(const Pose& p0, const Pose& p1, const Cap* cap, int nc, const Shape* sh, int ns, float best, int* which)
+{
+    float way = 0.0f, reach = 0.0f;
+    for (int i = 0; i < nc; ++i) {
+        float a0[3], b0[3], a1[3], b1[3], d[3];
+        CapWorld(p0, cap[i], a0, b0); CapWorld(p1, cap[i], a1, b1);
+        Sub(a1, a0, d); way = std::fmax(way, Len(d));
+        Sub(b1, b0, d); way = std::fmax(way, Len(d));
+        reach = std::fmax(reach, std::fmax(Len(cap[i].a), Len(cap[i].b)) + cap[i].r);
+    }
+    const int n = static_cast<int>(std::fmin(static_cast<float>(kNearLooks), std::fmax(1.0f, std::ceil(way / kNearLookM))));
+    for (int l = 1; l <= n; ++l) {
+        const float t = static_cast<float>(l) / n;
+        Pose x;
+        Nlerp(p0.q, p1.q, t, x.q);
+        for (int k = 0; k < 3; ++k) { x.p[k] = p0.p[k] + (p1.p[k] - p0.p[k]) * t; }
+        for (int j = 0; j < ns; ++j) {
+            float sa[3], sb[3], c1[3], c2[3];
+            for (int k = 0; k < 3; ++k) { sa[k] = sh[j].a0[k] + (sh[j].a[k] - sh[j].a0[k]) * t; sb[k] = sh[j].b0[k] + (sh[j].b[k] - sh[j].b0[k]) * t; }
+            if (SegSeg(x.p, x.p, sa, sb, c1, c2) - sh[j].r - reach >= best) { continue; }
+            for (int i = 0; i < nc; ++i) {
+                float a[3], b[3];
+                CapWorld(x, cap[i], a, b);
+                const float g = std::fmax(0.0f, SegSeg(a, b, sa, sb, c1, c2) - cap[i].r - sh[j].r);
+                if (g < best) { best = g; *which = j; }
+            }
+        }
+    }
+    return best;
 }
 
 }  // namespace wbody

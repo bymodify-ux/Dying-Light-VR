@@ -234,6 +234,11 @@ static void the_game_is_asked_then_given_up()
     CHECK(climbup::NativeTick(n, true, 2700) == climbup::Ask::GiveUp);
     climbup::NativeStart(n, 5, kLip, kInto, true, 1000);
     CHECK(climbup::NativeTick(n, false, 1500) == climbup::Ask::GiveUp);   // no ledge record at all: 0.5 s
+    climbup::NativeStart(n, 5, kLip, kInto, false, 1000);                // no room for our lift: the game's climb is the only way up
+    CHECK(climbup::NativeTick(n, false, 1500) == climbup::Ask::Wait);
+    CHECK(climbup::NativeTick(n, true, 2450) == climbup::Ask::Request);   // a late record still climbs
+    climbup::NativeStart(n, 5, kLip, kInto, false, 1000);
+    CHECK(climbup::NativeTick(n, false, 3500) == climbup::Ask::GiveUp);
 }
 static void a_stalled_lift_goes_back()
 {

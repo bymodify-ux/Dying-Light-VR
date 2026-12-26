@@ -4,6 +4,7 @@
 #pragma once
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 
 namespace propstab {
 
@@ -99,6 +100,82 @@ inline Out Decide(const In& in)
     o.v = V::In;
     return o;
 }
+
+// ---- W1b: A SHARP WEAPON INTO THE LEVEL'S WOOD (the rule; nothing carries it out yet) ----
+// What the level is made of is the ray's surface id (SCollision + 56, SUSPECTED; the engine's surface_id.def order). Readings until 2026-12-19:
+//   the level: 12 furniture_int_d; 18 int_low_wall_school_a (two, test 7).
+//   props' own surface lists, the same numbers (30 meshes, session of 2026-12-19): 12 = every wooden one (chair, boxes, planks, crate) and most
+//   cardboard; 13 plastic and rubber; 15 glass; 17 steel; 18 on a STOOL, a CRATE and a CARTON - so 18 is no proof of stone.
+// Only 12 is ever taken for wood, and no row is proven until a session's [PROPSTAB] MATERIAL lines agree: until then the rule says what it WOULD do.
+struct LevelRow { int surf; Mat mat; bool proven; };
+inline const LevelRow* LevelRowOf(int surf)
+{
+    static const LevelRow k[] = { { 12, Mat::Wood, false } };
+    for (const LevelRow& r : k) { if (r.surf == surf) { return &r; } }
+    return nullptr;
+}
+inline bool Has(const char* s, const char* word)   // case-blind
+{
+    if (!s) { return false; }
+    const size_t n = std::strlen(word);
+    for (; *s; ++s) {
+        size_t i = 0;
+        while (i < n && s[i] && (s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i]) == word[i]) { ++i; }
+        if (i == n) { return true; }
+    }
+    return false;
+}
+// What a mesh's NAME says it is made of: 1 wood, 0 something else, -1 nothing. Only to check the ids against, never to decide.
+inline int NameSaysWood(const char* mesh)
+{
+    for (const char* w : { "concrete", "brick", "stone", "rock", "metal", "steel", "pipe", "glass", "asphalt", "carton", "cardboard", "plastic", "tile" }) { if (Has(mesh, w)) { return 0; } }
+    for (const char* w : { "wood", "plank", "timber", "pallet", "crate", "plywood" }) { if (Has(mesh, w)) { return 1; } }
+    return -1;
+}
+// A level mesh that moves by itself (a door, a gate): a weapon left in it would hang in the air when it opens.
+inline bool LevelMoves(const char* mesh)
+{
+    for (const char* w : { "door", "gate", "shutter", "elevator", "drawer", "window" }) { if (Has(mesh, w)) { return true; } }
+    return false;
+}
+struct LevelOut { Out o; bool would = false, does = false; const char* why = ""; };
+// in = as for a prop, its mat is filled here. on = the (future) switch. would: it goes in by the rule; does: ... and the material is proven and the switch on.
+inline LevelOut DecideLevel(In in, int surf, const char* mesh, bool on)
+{
+    LevelOut r;
+    const LevelRow* row = LevelRowOf(surf);
+    in.mat = row ? row->mat : Mat::Solid;
+    if (row && (Has(mesh, "carton") || Has(mesh, "cardboard"))) { in.mat = Mat::Soft; }   // the game gives cardboard the wood's id
+    r.o = Decide(in);
+    if (!row) { r.why = "not wood"; return r; }
+    if (r.o.v != V::In) { r.why = r.o.v == V::Stop ? "too weak" : r.o.v == V::Glance ? "it slides off" : "not at it"; return r; }
+    if (!mesh || !*mesh) { r.why = "wood, but of no known mesh: it could be something that moves"; return r; }
+    if (LevelMoves(mesh)) { r.why = "wood that moves (a door): left out"; return r; }
+    r.would = true;
+    r.does = on && row->proven;
+    r.why = r.does ? "in" : row->proven ? "the switch is off" : "its material id is not proven yet";
+    return r;
+}
+// The probe's memory: each mesh with each id is told once.
+struct Readings {
+    static constexpr int kMax = 300;
+    unsigned key[kMax] = {};
+    int n = 0;
+    static unsigned Key(const char* mesh, int surf)
+    {
+        unsigned h = 2166136261u;
+        for (const char* p = mesh ? mesh : ""; *p; ++p) { h = (h ^ static_cast<unsigned char>(*p)) * 16777619u; }
+        return (h ^ static_cast<unsigned>(surf + 1)) * 16777619u;
+    }
+    bool New(const char* mesh, int surf)   // false: told before, or the list is full
+    {
+        const unsigned k = Key(mesh, surf);
+        for (int i = 0; i < n; ++i) { if (key[i] == k) { return false; } }
+        if (n >= kMax) { return false; }
+        key[n++] = k;
+        return true;
+    }
+};
 
 // How far a point p inside (or on) the box goes along d before it leaves it (both in the box's frame; d unit).
 inline float Through(const float mn[3], const float mx[3], const float p[3], const float d[3])

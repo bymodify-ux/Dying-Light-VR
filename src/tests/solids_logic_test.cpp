@@ -31,7 +31,7 @@ int main()
     // ---- one answer by name, whatever the case and the ending; every row of PROPS' table is found, and no row is split ----
     {
         Solid s[kSolidsMax];
-        CHECK(Of("bucket_a", s) == 11 && Of("BUCKET_A.msh", s) == 11 && Of("tire_a.msh", s) == 12 && Of("tire_b", s) == 36);
+        CHECK(Of("bucket_a", s) == 11 && Of("BUCKET_A.msh", s) == 11 && Of("tire_a.msh", s) == 10 && Of("tire_b", s) == 36);
         CHECK(Of("bucket", s) == 0 && Of("", s) == 0 && Of(nullptr, s) == 0 && Of("barrel_a", s) == 0 && !popen::HasFit("barrel_a") && popen::HasFit("cafe_table_a"));
         int rows = 0, meshes = 0;
         for (const popen::Row& r : popen::Rows()) { if (!r.c) { rows += r.n; ++meshes; CHECK(r.n <= popen::kMaxBoxes && popen::FindRow(r.mesh, true) == &r); } }

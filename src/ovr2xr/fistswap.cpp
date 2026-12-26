@@ -54,6 +54,9 @@
 #include "propkick.h"      // KickAimFrom
 #include "camhook.h"       // BoneProbeOfferVis
 #include "weaponholster_logic.h"
+#include "invkeep.h"   // PackFits (BP1)
+#include "deathkeep_logic.h"   // WEAPONS WD1: a death keeps the held weapon; a stale slot does not take another's
+#include "../common/buildrva.h"   // the three game calls' EGL rvas on the Epic build (trace 20261221_1053)
 #include "../common/log.h"
 
 #include <windows.h>
@@ -84,6 +87,9 @@ float TossSpeedScale = 1.0f;
 // the current behaviour of dropping on the ground"): gun_return_holster - a GUN let go anywhere but a holster goes back to the holster
 // it was drawn from (else the first free one, else the satchel) instead of falling.
 bool  GunReturnHolster = false;
+// WEAPONS WD2 (round 18, Jay): death_lose_hand_weapon, default off - at a death the weapon(s) in the hand(s) leave the inventory (the game's
+// own throw-away, DropHand: CanDropItem + PullOutWeapon; the weapon falls where you died). The holsters and the inventory are kept. Off: nothing.
+bool  DeathLoseHandWeapon = false;
 int   g_lastDrawSlot[2] = { -1, -1 };
 // Test vest-25 (Jay: "Left hand still has issues throwing"; the Cyberpunk VR port aims a melee throw "mostly where you looked just
 // before the throw, at 10-45 m/s"): a melee weapon let go at ThrowGazeMinMps or faster within ThrowGazeConeDeg of where the eyes
@@ -127,7 +133,8 @@ constexpr int       kFistsType      = 10;         // item+88 vfunc +448 (INV-563
 constexpr ULONGLONG kRequestMaxAgeMs = 1500;
 constexpr float     kEmptyBlowMps    = 2.0f;   // an empty hand strikes a loose item only this fast (physics fork test 2)
 constexpr long      kMaxLines = 300;              // INV-9 cap; one line per human action
-// +BB2090's first 14 bytes in Jay's installed gamedll (read 2026-12-02): a patched or different entry refuses the call.
+// +BB2090's first 14 bytes in Jay's installed gamedll (read 2026-12-02): a patched or different entry refuses the call. The three entries
+// are equal on the Epic gamedll at their EGL rvas (+BB1530 / +BB6E90 / +B9DFB0, read 2026-12-21; trace 20261221_1053).
 constexpr unsigned char kSetSelectedEntry[14] = { 0x48, 0x89, 0x5C, 0x24, 0x20, 0x56, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20 };
 // THE DROP (trace 20261202_1640): the game's _ACTION_DROP_ITEM (id 62) handler, OUR +B980C0 case 62 (ida/stw10_out.txt:482-493), with
 // player = its a1 - 2288: value != 0 && !byte[player+9896]; ctrl = [player+3088] (WeaponMeleeController): !byte[ctrl+788] (Mac
@@ -289,7 +296,7 @@ const char* WhyName(int why)
 {
     switch (why) {
     case 0: return "available";
-    case 1: return "NOT the exact verified Steam build (climbing's SHA / export guard refused) - the badge is not shown";
+    case 1: return "NOT an exact verified Steam or Epic build (climbing's SHA / export guard refused) - the badge is not shown";
     case 2: return "a co-op peer is connected - single player only, the badge is not shown";
     case 3: return "the player's walk controller is not readable";
     case 4: return "not on foot (vehicle / ladder / zipline / swim) - the badge is not shown";
@@ -319,7 +326,7 @@ void Swap(uintptr_t player)
     }
     const HMODULE gd = GetModuleHandleA("gamedll_x64_rwdi.dll");
     if (!gd) { Line("REFUSED: gamedll_x64_rwdi.dll is not loaded"); return; }
-    const uintptr_t fn = reinterpret_cast<uintptr_t>(gd) + kSetSelectedRva;
+    const uintptr_t fn = reinterpret_cast<uintptr_t>(gd) + buildrva::Gd(kSetSelectedRva);
     bool entryOk = false;
     __try { entryOk = std::memcmp(reinterpret_cast<const void*>(fn), kSetSelectedEntry, sizeof(kSetSelectedEntry)) == 0; }
     __except (EXCEPTION_EXECUTE_HANDLER) { entryOk = false; }
@@ -619,6 +626,9 @@ void AkimboGates(uintptr_t player, const char* why)
 // ---- GRIP-TO-HOLD / ONE-HAND DROP / PUT AWAY / PICKUP EQUIP (two-hand plan, Jay 2026-12-11) ----
 struct HoldState { bool armed = false; uintptr_t item = 0; };
 HoldState g_hold[2];
+// WEAPONS WD1 (round 18): dying from the first death reaction (boneblend RigReactionType 10..19) to the respawn's new player object, 5 s without one, or 30 s (WD3).
+deathkeep::Latch g_death;
+bool g_deathKeptSaid[2] = {};   // one 'kept' line per hand per death
 
 float GripSqueeze(int hand, bool* known)
 {
@@ -1535,6 +1545,17 @@ void WeaponHolsterAction(uintptr_t player, uintptr_t vis, int index, int hand)
     slot.keepType = ItemType(held);
     ForgetHome(slot.keepId);
     slot.homeId = -1;
+    // WEAPONS WD1: another slot that only remembers this kind of weapon (it left the inventory, or 20 tries found nothing) forgets it, else it
+    // takes this weapon at the next respawn (test 16 16:34 / 16:37: the pickaxe stored on the right thigh came back on the left shoulder).
+    for (int j = 0; j < weaponholster::kSlots; ++j) {
+        WeaponSlot& other = g_weaponSlots[j];
+        if (deathkeep::StaleSameKind(j, index, slot.keepId, other.keepId, other.ref.handle != 0)) {
+            LOG("[WEAPON-HOLSTER] %s forgets the weapon it remembered (ID %d, not in the inventory): the same kind is now on the %s",
+                kWeaponSlotNames[j], other.keepId, kWeaponSlotNames[index]);
+            other.keepId = -1;
+            other.keepPending = false;
+        }
+    }
     strncpy_s(slot.keepMesh, mesh, _TRUNCATE);
     slot.keepPending = false;
     LOG("[WEAPON-HOLSTER] %s (%s hand) STORED: item %p (ID %d) mesh %s", kWeaponSlotNames[index], side, reinterpret_cast<void*>(held),
@@ -1571,7 +1592,8 @@ void Drop(uintptr_t player)
     }
     const HMODULE gd = GetModuleHandleA("gamedll_x64_rwdi.dll");
     if (!gd) { Line("DROP REFUSED: gamedll_x64_rwdi.dll is not loaded"); return; }
-    const uintptr_t can = reinterpret_cast<uintptr_t>(gd) + kCanDropRva, pull = reinterpret_cast<uintptr_t>(gd) + kPullOutRva;
+    const uintptr_t can = reinterpret_cast<uintptr_t>(gd) + buildrva::Gd(kCanDropRva);
+    const uintptr_t pull = reinterpret_cast<uintptr_t>(gd) + buildrva::Gd(kPullOutRva);
     if (!EntryOk(can, kCanDropEntry, sizeof(kCanDropEntry)) || !EntryOk(pull, kPullOutEntry, sizeof(kPullOutEntry))) {
         Line("DROP REFUSED: gamedll+%llX (CanDropItem) / +%llX (PullOutWeapon) do not start with their bytes (patched or another build) "
              "- nothing changed", static_cast<unsigned long long>(kCanDropRva), static_cast<unsigned long long>(kPullOutRva));
@@ -1789,6 +1811,12 @@ void FistSwapGameTick(void* vis)
         return;
     }
     BoneProbeOfferVis(vis);
+    // PF2 (test 15): after a respawn the HUD hook publishes the new player some calls later than this tick asks for it - until then the queries ran on the old, freed one
+    if (BodyGrabPlayer() != reinterpret_cast<void*>(local)) {
+        static unsigned s_lines = 0;
+        if (s_lines++ < 60) { LOG("[PLAYER] the game tick has a new player object: %p -> %p", BodyGrabPlayer(), reinterpret_cast<void*>(local)); }
+        BodyGrabPublishPlayer(reinterpret_cast<void*>(local));
+    }
     const int a = Availability(local);
     HeldKeepTick(local, vis, a == 0, static_cast<ULONGLONG>(g_userSwitchMs), HandsStayEmpty);   // first: the slots say what the hands hold
     SampleHands();                 // test vest-21: the drawn hands' positions for a let-go's velocity (TossHand)
@@ -1942,6 +1970,13 @@ void FistSwapGameTick(void* vis)
             slot.keepTryMs = now + 1000;
             if (++slot.keepTries > 20) {
                 slot.keepPending = false;
+                // WEAPONS HO1: how much of the inventory was read says whether it was there at all (test 16: it was - another slot was restored from it)
+                static uintptr_t lastE[512];
+                static int lastId[512], lastN[512];
+                const int all = LidInvList(lastE, lastId, lastN, 512);
+                int same = 0;
+                for (int k = 0; k < all; ++k) { if (lastId[k] == slot.keepId) { ++same; } }
+                LOG("[WEAPON-HOLSTER] KEPT %s: the inventory reads %d entries, %d of ID %d", kWeaponSlotNames[i], all, same, slot.keepId);
                 // after a load the slot is free but remembers it (a mission without the player's gear, another save): tried again at the next load
                 LOG("[WEAPON-HOLSTER] %s: the kept weapon (ID %d, type %d) is not in the inventory or is in a hand - slot free%s", kWeaponSlotNames[i],
                     slot.keepId, slot.keepType, slot.keepLost ? " (it left the inventory: forgotten)" : ", tried again at the next load");
@@ -2042,6 +2077,39 @@ void FistSwapGameTick(void* vis)
                 dp = DrawProbe{};
             }
         }
+        const bool deathStart = g_death.Update(RigReactionType(), local, now);
+        if (g_death.ended != deathkeep::End::None) {
+            LOG("[DEATH] over after %llu ms: %s -> a let-go works again", g_death.total,
+                g_death.ended == deathkeep::End::NewPlayer ? "a new player object"
+                : g_death.ended == deathkeep::End::Quiet ? "the same player object, no death reaction for 5 s (a revive, or a respawn on the old address)"
+                                                         : "the hard end, 30 s");
+        }
+        if (deathStart) {
+            g_deathKeptSaid[0] = g_deathKeptSaid[1] = false;
+            const uintptr_t r = SelectedItem(local, 0), l = SelectedItem(local, 1);
+            // WEAPONS WD2: with death_lose_hand_weapon on, each hand's weapon (both hands: akimbo too) leaves the inventory now
+            uintptr_t fists = 0;
+            Rd(local + kFistsOff, fists);
+            const char* fate[2] = { "kept", "kept" };
+            for (int h = 0; h < 2; ++h) {
+                const uintptr_t it = h ? l : r;
+                if (!deathkeep::LoseAtDeath(DeathLoseHandWeapon, it != 0, it && FistSwapIsWeapon(it), it && it == fists)) {
+                    if (!it || it == fists) { fate[h] = "empty"; }
+                    continue;
+                }
+                const int id = WeaponItemId(it);
+                if (DropHand(local, h, "lost at the death (death_lose_hand_weapon)")) {
+                    ForgetHome(id);   // its holster does not look for it after the respawn
+                    g_hold[h] = HoldState{};
+                    fate[h] = "REMOVED from the inventory (it fell where you died)";
+                } else {
+                    fate[h] = "kept (the game refused the drop)";
+                }
+            }
+            LOG("[DEATH] the player is dying: right hand %p (type %d) %s, left hand %p (type %d) %s | death_lose_hand_weapon %d | a let-go keeps "
+                "what is left in the hand until the respawn (WEAPONS WD1 / WD2)", reinterpret_cast<void*>(r), r ? ItemType(r) : -1, fate[0],
+                reinterpret_cast<void*>(l), l ? ItemType(l) : -1, fate[1], DeathLoseHandWeapon ? 1 : 0);
+        }
         for (int h = 0; h < 2; ++h) {
             bool known = false;
             const bool down = StabStickGripStays(h, GripDown(h, &known));   // S2: not a let-go in the jolt of a pierce
@@ -2089,13 +2157,27 @@ void FistSwapGameTick(void* vis)
                 int z = -1;
                 unsigned long long zMs = 0;
                 const bool inZone = !overOpen && WeaponZoneNow(h, &z, &zMs) && now - zMs < 300;
-                if (inZone && z < weaponholster::kSlots && z == static_cast<int>(g_quiverSlot)) {
+                if (deathkeep::KeepOnLetGo(g_death.dying)) {
+                    // WEAPONS WD1 (test 16 deaths #5 / #6: the let-go 1.0-1.6 s into the death tossed the rifle / pistol into the world, lost to
+                    // the holster after the respawn): while dying a let-go does nothing - the weapon stays in the hand and goes back on the
+                    // holster it came from at the respawn.
+                    if (!g_deathKeptSaid[h]) {
+                        g_deathKeptSaid[h] = true;
+                        LOG("[DEATH] %s hand let go of item %p while DYING -> kept in the hand (no toss, drop or throw)", h ? "LEFT" : "RIGHT",
+                            reinterpret_cast<void*>(SelectedItem(local, h)));
+                    }
+                } else if (inZone && z < weaponholster::kSlots && z == static_cast<int>(g_quiverSlot)) {
                     LOG("[GRIP-HOLD] %s hand let go AT the %s, which holds the QUIVER -> kept in the hand (grip again to hold it)",
                         h ? "LEFT" : "RIGHT", kWeaponSlotNames[z]);
                     PulseController(h ? kLeftHand : kRightHand, 0.9f, 25);
                 } else if (inZone && z < weaponholster::kSlots && !g_weaponSlots[z].ref.handle) {
                     LOG("[GRIP-HOLD] %s hand let go AT the %s -> holstered there", h ? "LEFT" : "RIGHT", kWeaponSlotNames[z]);
                     WeaponHolsterAction(local, reinterpret_cast<uintptr_t>(vis), z, h);
+                } else if (inZone && z == weaponholster::kSatchel && !PackFits(SelectedItem(local, h))) {
+                    // BP1: a weapon on the body takes no place, so the backpack's own limit is asked here
+                    LOG("[GRIP-HOLD] %s hand let go at the satchel, [PACKROOM] the BACKPACK IS FULL -> kept in the hand (a holster or a drop takes it)",
+                        h ? "LEFT" : "RIGHT");
+                    PulseController(h ? kLeftHand : kRightHand, 0.9f, 25);
                 } else if (inZone && z == weaponholster::kSatchel) {
                     LOG("[GRIP-HOLD] %s hand let go AT the satchel -> put away", h ? "LEFT" : "RIGHT");
                     uintptr_t f = 0;
@@ -2110,6 +2192,12 @@ void FistSwapGameTick(void* vis)
                     // keeps it - no drop, throw or stab. Holster / satchel / quiver above keep priority.
                     LOG("[GRIP-HOLD] %s hand let go - the OTHER hand keeps the item (TwoHandKeepsOnLetGo): no drop", h ? "LEFT" : "RIGHT");
                 } else {
+                    int nearSlot = -1;
+                    float nearM = 0.0f;
+                    static unsigned s_missed = 0;
+                    if (WeaponFreeSlotNear(h, &nearSlot, &nearM) && nearM < 0.8f && s_missed++ < 200) {   // WEAPONS HO1
+                        LOG("[GRIP-HOLD] %s hand let go OUTSIDE every slot: the nearest free one is the %s at %.3f m", h ? "LEFT" : "RIGHT", kWeaponSlotNames[nearSlot], nearM);
+                    }
                     uintptr_t f = 0;
                     Rd(local + kFistsOff, f);
                     // Test vest-23: a trigger-readied melee throw is open - the let-go belongs to it (the toss broke it: test 22's
@@ -2255,6 +2343,21 @@ void FistSwapGameTick(void* vis)
 bool WeaponSlotOccupied(int slot)
 {
     return slot >= 0 && slot < weaponholster::kSlots && (g_weaponSlots[slot].ref.handle != 0 || g_weaponSlots[slot].keepPending);
+}
+
+int FistSwapCarriedWeapons(uintptr_t* out, int max)
+{
+    int n = 0;
+    for (const WeaponSlot& s : g_weaponSlots) {
+        if (n < max && s.ref.handle && s.ref.item) { out[n++] = s.ref.item; }
+    }
+    uintptr_t fists = 0;
+    if (!g_weaponPlayer || !Rd(g_weaponPlayer + kFistsOff, fists)) { return n; }
+    for (int h = 0; h < 2; ++h) {
+        const uintptr_t it = SelectedItem(g_weaponPlayer, h);
+        if (n < max && it && it != fists && FistSwapIsWeapon(it)) { out[n++] = it; }
+    }
+    return n;
 }
 
 int FistSwapHeldType(int hand) { return static_cast<int>(InterlockedCompareExchange(&g_heldTypeV[hand ? 1 : 0], 0, 0)); }

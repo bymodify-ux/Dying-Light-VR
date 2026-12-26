@@ -2,7 +2,7 @@
 // The Dying Light VR props: static clutter the game never swaps for a physics object (its dynamic_objects_settings*.scr names
 // neither the mesh nor this skin) becomes a PhysicsObject when shot, touched by the player, a vehicle, melee, a blast or an AI -
 // and on a hand's squeeze. tools/propphys/make_clutter.py adds `import "dlvr_clutter.scr"` and `use dlvr_clutter();` to the game's
-// settings files (their main()) at packaging - the way they import and use the common list. 189 mesh-skin pairs, 136 meshes.
+// settings files (their main()) at packaging - the way they import and use the common list. 190 mesh-skin pairs, 137 meshes.
 
 import "dynamic_objects_syntax.def"
 
@@ -197,4 +197,11 @@ sub dlvr_clutter()
     use DeclarePhysics(mesh = "dlc_wl_canister_ho.msh", skin = "Default", reason = 183);   // jerry_can_steel_full, 1 map
     use DeclarePhysics(mesh = "fuel_can_ho.msh", skin = "Default", reason = 183);   // jerry_can_steel_full, 5 maps
     use DeclarePhysics(mesh = "shoping_cart_b.msh", skin = "Default", reason = 183);   // shopping_cart, 12 maps
+}
+
+// Used by the default settings file only, so not in The Following: its own list declares these for any skin, touches included, and an exact
+// skin like ours would replace that. Here no touch (player 2, AI 128) sets them loose; a hand's squeeze still does.
+sub dlvr_clutter_no_following()
+{
+    use DeclarePhysics(mesh = "brick_a.msh", skin = "Default", reason = 53);   // block_cmu, 13 maps
 }

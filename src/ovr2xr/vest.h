@@ -41,9 +41,10 @@ extern int   VestMedkitHoldMs;
 extern float VestSlotOff[7][3];   // vest_s1..7_dx/_dy/_dz (5 = the waist pouch, 6 / 7 the belts) - each slot's own offset from the grid (the hand placement writes these)
 // The UV lamp on the collarbone (orders U0 / U1, [UVLAMP]; hidden switches, part of the vest - vest_enable off = no lamp either)
 extern bool  UvLampEnable;        // uv_lamp_enable   - the lamp model at the collarbone; grip it with an empty hand = the UV lamp selected
-extern bool  UvLampProbe;         // uv_lamp_probe    - U0b: log where the game's UV light is while it is on (log only)
+extern bool  UvLampProbe;         // uv_lamp_probe    - U0b: log where the game's UV light is while it is on. DEFAULT OFF
 extern bool  UvLampMoveTry;       // uv_lamp_move_try - U0b: the probe puts the light on the hand for 1 s, once per switch-on (max 6)
 extern bool  UvLampInHand;        // uv_lamp_in_hand  - on: the lamp goes into the hand; off: headlamp style (it stays on the collarbone, the beam follows the head)
+extern bool  UvLampWrap;          // uv_lamp_wrap     - WEAPONS UL1 (default on): the lamp in the game's baton grip, the fingers round the barrel
 extern bool  UvLampFlip;          // uv_lamp_flip     - the torch model turned end for end (its lens at the mesh's -Z)
 extern float UvLampReach;         // uv_lamp_reach_m  - how close the hand must be to take it
 extern float UvLampOff[3];        // uv_lamp_dx/_dy/_dz - the holster editor's move from the left collarbone default
@@ -76,7 +77,8 @@ void VestPadL2Final(unsigned char* p, bool gameMenu);
 bool UvLampNear(int h);   // pad: the hand is at or just beside the collarbone lamp - its trigger is never the grapple there
 int UvLampHeldBy();   // the hand holding the UV lamp, -1 none
 extern bool UvLampBeamHand;          // uv_lamp_beam_hand - the beam's pitch follows the lamp hand while it is held. DEFAULT ON
-bool UvLampAimPitch(float* deg);     // the lamp hand's pointing pitch (deg, up +) while the lamp is held; false = not held
+bool UvLampAimPitch(float* deg);     // the lamp hand's pointing pitch (deg, up +) while the lamp is held; false = not held, or the beam itself is ours (UL3)
+extern float UvLampTilt;             // uv_lamp_tilt_deg - the lens leans from the thumb's side of the fist (0) to the fingers (90)
 // Throwable layer (pad thread): a vest throw is live -> the inventory item it selected, and whether the right hand counts as "at the
 // hip" (until the throw readies: always; after: the hand on the vest = put back).
 bool VestThrowFeed(uintptr_t* entry, bool* inZone);

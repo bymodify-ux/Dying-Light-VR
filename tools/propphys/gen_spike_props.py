@@ -92,7 +92,7 @@ def main():
     swap = {}
     for r in g.swaps():
         if r["reason"] and r["cls"] in PHYS and r["where"] == "every map": swap.setdefault(r["mesh"], set()).add(r["skin"])
-    for m, s, _, _ in G.approved_clutter(): swap.setdefault(G.norm_mesh(m), set()).add(s.lower())
+    for m, s, *_ in G.approved_clutter(): swap.setdefault(G.norm_mesh(m), set()).add(s.lower())
     family = G.load_table_meshes()
     def movable(m): return family.get(m) and D.FAMILIES[family[m]]["cls"] in ("loose", "carry", "heavy")
     near, rebars = [], []

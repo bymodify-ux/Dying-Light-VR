@@ -3,6 +3,7 @@
 // COST: per hand holding a blade: one index query (a grid look-up) per tip and update; near a prop up to two engine rays per tip; lodged,
 // one transform read and one grip read.
 #include "propstab.h"
+#include "costp.h"   // PERF-P
 
 #include <windows.h>
 #include <cmath>
@@ -218,9 +219,16 @@ void Begin(uintptr_t player, int h, const PropHit& p, uintptr_t item, const char
 
 // ---- W1 PROBE (log only): what a sharp tip meets that is no prop - the level's mesh and its surface id (wood or not?) ----
 struct Ran { unsigned sharp = 0, moving = 0, props = 0, level = 0, levelSaid = 0; } g_ran;   // since the last RAN line
-ULONGLONG g_levelAsk[2] = {}, g_levelSaid[2] = {};
-char g_levelLast[2][64] = {};
-void LevelLook(uintptr_t player, int h, const float tip[3], const float ax[3], float into, const char* weapon, ULONGLONG now)
+ULONGLONG g_levelAsk[2] = {};
+propstab::Readings g_readStab, g_readNear;
+// W1b: how the ids stand against what the meshes' names say (each mesh once)
+struct Tally { unsigned wood = 0, agree = 0, against = 0, other = 0, named = 0, told = 0; } g_tally;   // named = the name says wood and the id does not
+void Count(const char* mesh, int surf)
+{
+    const int says = NameSaysWood(mesh);
+    if (LevelRowOf(surf)) { ++g_tally.wood; g_tally.agree += says == 1; g_tally.against += says == 0; } else { ++g_tally.other; g_tally.named += says == 1; }
+}
+void LevelLook(uintptr_t player, int h, const float tip[3], const float ax[3], float into, In in, const char* weapon, ULONGLONG now)
 {
     if (!PropStabLevelProbe || now - g_levelAsk[h] < 100) { return; }   // fourteen short rays: ten times a second at most
     g_levelAsk[h] = now;
@@ -228,16 +236,45 @@ void LevelLook(uintptr_t player, int h, const float tip[3], const float ax[3], f
     if (!PropIndexLevelAt(player, tip, &lh, 0.12f) || !lh.level || lh.gap > 0.12f) { return; }   // the real tip may be some cm past the surface the drawn one is held at
     ++g_ran.level;
     const char* mesh = lh.simple ? lh.mesh : "";
-    if (now - g_levelSaid[h] < 1000 && std::strcmp(g_levelLast[h], mesh) == 0) { return; }   // the same thing: once a second
-    g_levelSaid[h] = now;
-    std::snprintf(g_levelLast[h], sizeof(g_levelLast[h]), "%s", mesh);
+    if (!g_readStab.New(mesh, lh.surf)) { return; }   // each mesh and material once
+    if (g_readNear.New(mesh, lh.surf)) { Count(mesh, lh.surf); }
     ++g_ran.levelSaid;
-    if (g_ran.levelSaid > 120) { return; }
     const float d[3] = { lh.point[0] - tip[0], lh.point[1] - tip[1], lh.point[2] - tip[2] }, dl = Len(d);
     const float facing = dl > 1e-3f ? (d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2]) / dl : 1.0f;
-    LOG("[PROPSTAB] LEVEL: a sharp tip met '%s' material %d (%s) | skin '%s', %s #%d | the %s hand's %s at %.2f m/s along its axis, the surface %.1f cm off, %.0f deg from its axis | log only",
+    // what the rule would do with this stab at the surface: the nearest point's way in stands for its normal
+    for (int k = 0; k < 3; ++k) { in.normal[k] = dl > 1e-3f ? -d[k] / dl : -ax[k]; }
+    in.outM = 0.0f;
+    const LevelOut r = DecideLevel(in, lh.surf, mesh, false);
+    char would[120];
+    if (r.would) { std::snprintf(would, sizeof(would), "the rule WOULD put it in %.0f mm, pull-out %.0f N (%s)", r.o.depthM * 1000.0f, r.o.pullN, r.why); }
+    else { std::snprintf(would, sizeof(would), "the rule would leave it out: %s (%.1f of %.1f J)", r.why, r.o.energyJ, r.o.needJ); }
+    LOG("[PROPSTAB] LEVEL: a sharp tip met '%s' material %d (%s) | skin '%s', %s #%d | the %s hand's %s at %.2f m/s along its axis, the surface %.1f cm off, %.0f deg from its axis | %s | log only",
         mesh, lh.surf, physdmg::SurfaceName(lh.surf), lh.simple ? lh.skin : "", lh.simple ? "simple object" : lh.why, lh.id, Side(h), weapon, into, lh.gap * 100.0f,
-        std::acos(std::fmax(-1.0f, std::fmin(1.0f, facing))) * 57.2958f);
+        std::acos(std::fmax(-1.0f, std::fmin(1.0f, facing))) * 57.2958f, would);
+}
+// W1b: more readings in one session - what level is near a hand, weapon or none. One hand every 0.5 s, only where it has moved on; each mesh and material once.
+void NearLook(uintptr_t player, ULONGLONG now)
+{
+    static ULONGLONG s_at = 0;
+    static int s_h = 0;
+    static float s_was[2][3] = {};
+    if (!PropStabLevelProbe || now - s_at < 500 || g_readNear.n >= propstab::Readings::kMax) { return; }
+    s_at = now;
+    const int h = s_h;
+    s_h = 1 - s_h;
+    float g[3], c[9];
+    if (!RigGripWorldRead(h, g, c, nullptr)) { return; }
+    const float m[3] = { g[0] - s_was[h][0], g[1] - s_was[h][1], g[2] - s_was[h][2] };
+    if (Len(m) < 0.25f) { return; }
+    std::memcpy(s_was[h], g, sizeof(g));
+    PropLevelHit lh;
+    if (!PropIndexLevelAt(player, g, &lh, 0.35f) || !lh.level) { return; }
+    const char* mesh = lh.simple ? lh.mesh : "";
+    if (!g_readNear.New(mesh, lh.surf)) { return; }
+    Count(mesh, lh.surf);
+    const int says = NameSaysWood(mesh);
+    LOG("[PROPSTAB] MATERIAL %d (%s): '%s' | %s | its name says %s | %.0f cm from the %s hand | reading %d, log only", lh.surf, physdmg::SurfaceName(lh.surf), mesh, lh.simple ? lh.skin : lh.why,
+        says == 1 ? "WOOD" : says == 0 ? "something else" : "nothing", lh.gap * 100.0f, Side(h), g_readNear.n);
 }
 void RanTick(ULONGLONG now)
 {
@@ -258,6 +295,11 @@ void RanTick(ULONGLONG now)
         ++s_lines;
         LOG("[PROPSTAB] RAN the last 60 s: %u updates with a sharp weapon in a hand, %u with a tip moving in, %u props met, %u level hits (%u told)", g_ran.sharp, g_ran.moving,
             g_ran.props, g_ran.level, g_ran.levelSaid);
+    }
+    if (g_tally.wood + g_tally.other != g_tally.told) {   // only when it grew
+        g_tally.told = g_tally.wood + g_tally.other;
+        LOG("[PROPSTAB] MATERIALS so far: %u level meshes read with the wood id (the name says wood too: %u, says something else: %u), %u with another id (the name says wood: %u)",
+            g_tally.wood, g_tally.agree, g_tally.against, g_tally.other, g_tally.named);
     }
     g_ran = Ran{};
 }
@@ -315,7 +357,17 @@ void TryTick(uintptr_t player, int h, ULONGLONG now)
         ++g_ran.moving;
         PropHit hits[6];
         const int nh = PropIndexNear(p[i], 0.06f, propidx::kAnyPhys, hits, 6);
-        if (nh <= 0) { LevelLook(player, h, p[i], ax[i], into, nm, now); }   // W1 probe: no prop near this tip - the level?
+        if (nh <= 0) {   // W1 probe: no prop near this tip - the level?
+            In in;
+            const float haft[3] = { p[i][0] + off[0] - H[3], p[i][1] + off[1] - H[7], p[i][2] + off[2] - H[11] };
+            const float hl = Len(haft);
+            in.form = FormOf(tp[i].edge, hl > 0.05f ? (haft[0] * ax[i][0] + haft[1] * ax[i][1] + haft[2] * ax[i][2]) / hl : 1.0f);
+            for (int k = 0; k < 3; ++k) { in.vel[k] = vel[i][k]; in.axis[k] = ax[i][k]; }
+            in.kg = kg;
+            in.widthM = tp[i].widthM;
+            in.maxDepthM = tp[i].maxDepthM;
+            LevelLook(player, h, p[i], ax[i], into, in, nm, now);
+        }
         int tested = 0;
         for (int j = 0; j < nh && tested < 2; ++j) {
             const PropHit& ph = hits[j];
@@ -518,9 +570,11 @@ void HoldTick(uintptr_t player, int h, ULONGLONG now)
 
 void PropStabTick(uintptr_t player)
 {
+    COSTP("prop stab");
     if (!player) { return; }
     const ULONGLONG now = GetTickCount64();
     RanTick(now);
+    NearLook(player, now);
     for (int h = 0; h < 2; ++h) {
         if (g_l[h].on) { HoldTick(player, h, now); } else { TryTick(player, h, now); }
     }

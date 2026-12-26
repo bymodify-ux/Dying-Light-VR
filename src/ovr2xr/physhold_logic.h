@@ -247,6 +247,28 @@ inline void CalmStep(Calm& c, V3 mid, Q turn, float dt)
     c.mid = Add(c.mid, Mul(d, CalmShare(Len(d), kCalmNearM, kCalmFarM, dt)));
     c.turn = NormQ(MulQ(Exp(Mul(r, CalmShare(Len(r), kCalmNearRad, kCalmFarRad, dt))), c.turn));
 }
+// PX3: ONE hand. Its raw pose went straight into the drive: 2 mm of tracking noise at 90 Hz came out as 3.1 mm of shake at the held point (the speed that is
+// asked for along with the place is made of the same noise). Now the hand is followed by a tracker that goes on at the speed it has seen, so a steady move is
+// not late, and leans on the last pose only while the hand is near where the tracker expects it: 1.1 mm, a slow move 3-8 ms later, a quick one not at all (the test).
+constexpr float kFollowS = 0.06f, kFollowNearM = 0.004f, kFollowFarM = 0.012f, kFollowNearRad = 0.02f, kFollowFarRad = 0.06f;
+struct Follow { bool on = false; V3 at, vel; Q turn; V3 spin; };
+inline float FollowShare(float off, float near_, float far_, float dt)
+{
+    const float u = std::fmax(0.0f, std::fmin(1.0f, (off - near_) / (far_ - near_)));
+    return dt / (dt + kFollowS * (1.0f - u * u * (3.0f - 2.0f * u)));
+}
+inline void FollowStep(Follow& f, V3 at, Q turn, float dt)
+{
+    if (!f.on || !(dt > 0.0f) || !Finite(f.at) || !Finite(f.vel) || !Finite(f.spin)) { f = { true, at, {}, turn, {} }; return; }
+    const V3 on = Add(f.at, Mul(f.vel, dt)), e = Sub(at, on);
+    const Q onQ = MulQ(Exp(Mul(f.spin, dt)), f.turn);
+    const V3 r = Log(MulQ(turn, Conj(onQ)));
+    const float a = FollowShare(Len(e), kFollowNearM, kFollowFarM, dt), b = FollowShare(Len(r), kFollowNearRad, kFollowFarRad, dt);
+    f.at = Add(on, Mul(e, a));
+    f.vel = Add(f.vel, Mul(e, a * a / (2.0f - a) / dt));
+    f.turn = NormQ(MulQ(Exp(Mul(r, b)), onQ));
+    f.spin = Add(f.spin, Mul(r, b * b / (2.0f - b) / dt));
+}
 // A light prop that is caught (on a wall, the ground) is not pressed with all two hands have: 840 N against a 5 kg chair is the jitter. 0 = all the strength,
 // 1 = eased. It comes back as soon as the prop is free.
 constexpr float kEaseMaxKg = 12.0f, kCaughtM = 0.025f, kFreeM = 0.015f, kEaseS = 0.15f;

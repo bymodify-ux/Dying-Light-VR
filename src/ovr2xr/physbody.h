@@ -72,4 +72,8 @@ bool BodySkinReady();
 
 void BodyMapTick(uintptr_t player, const float centre[3]);
 
+// PF1: the level query's objects within r of c (out = object pointers, at most max). BodyGrabObjectsNear leaves out the entries that are no object of the
+// +24 layout (ctlobj_logic.h, O1). Every list read of the physics plugin goes through here and is timed as "level list". Game thread.
+int PhysObjectsNear(const float c[3], float r, uintptr_t* out, int max);
+
 }  // namespace dlvr

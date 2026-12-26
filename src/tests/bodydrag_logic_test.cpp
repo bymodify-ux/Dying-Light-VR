@@ -1,14 +1,64 @@
 // bodydrag_logic_test.cpp - checks for bodydrag_logic.h (B4: the whole-ragdoll drag).
 #include "../ovr2xr/bodydrag_logic.h"
 #include <cstdio>
+#include <initializer_list>
 
 using namespace bodydrag;
 static int g_fail = 0, g_n = 0;
 #define CHECK(c) do { ++g_n; if (!(c)) { ++g_fail; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 static bool Near(float a, float b, float e = 1.0e-3f) { return std::fabs(a - b) <= e; }
 
+// PX3: a limb (8.2 kg) on the rest of the body (82 kg, lying on the ground) by a stiff joint; the hand closes `lead` off its skin and walks at `mps`. The solver
+// steps at 50 Hz and adds up what the updates give. Returns the limb's hardest jerk from `from` seconds on.
+struct Drag { float jerk = 0.0f, gap = 9.0f; };
+static Drag DragIt(float hz, float lead, float mps, bool old, float from)
+{
+    float x[2] = {}, v[2] = {}, F[2] = {}, was = 0.0f, acc = 0.0f, prevX = 0.0f;
+    const float m[2] = { 8.2f, 82.0f }, h = 0.02f, dt = 1.0f / hz;
+    Drag o;
+    Cfg c;
+    if (old) { c.grabShare = 0.5f; c.grabDamp = 1.0e6f; }   // the damping by the spring's share, as it was
+    for (int n = 0; n * dt < 3.0f; ++n) {
+        const float t = n * dt, hand = lead + mps * t;
+        if (n) {
+            const Body b[2] = { { m[0], {}, { v[0], 0, 0 } }, { m[1], {}, { v[1], 0, 0 } } };
+            const float pt[3] = { x[0], 0, 0 }, pv[3] = { (x[0] - prevX) / dt, 0, 0 }, to[3] = { hand - (old ? 0.0f : lead * ComeIn(t)), 0, 0 }, hv[3] = { mps, 0, 0 };
+            const Out d = Drive(b, 2, 0, pt, pv, to, hv, c);
+            for (int i = 0; i < 2; ++i) { F[i] += d.f[i][0] * (old ? 1.0f : ShareOf(dt)); }
+        }
+        prevX = x[0];
+        for (acc += dt; acc >= h; acc -= h) {
+            const float J = 9000.0f * (x[1] - x[0]) + 160.0f * (v[1] - v[0]), most = 300.0f * h / m[1], rub = std::fmax(-most, std::fmin(most, v[1]));
+            v[0] += h * (F[0] + J) / m[0];
+            v[1] += h * (F[1] - J) / m[1] - rub;
+            for (int i = 0; i < 2; ++i) { x[i] += h * v[i]; F[i] = 0.0f; }
+            if (t >= from) { o.jerk = std::fmax(o.jerk, std::fabs(v[0] - was) / h); }
+            was = v[0];
+        }
+        o.gap = std::fabs(hand - x[0]);
+    }
+    return o;
+}
+
 int main()
 {
+    for (const float hz : { 60.0f, 72.0f, 90.0f }) {
+        for (const float lead : { 0.08f, 0.20f }) {
+            const Drag was = DragIt(hz, lead, 0.0f, true, 1.5f), is = DragIt(hz, lead, 0.0f, false, 1.5f), walkWas = DragIt(hz, lead, 0.6f, true, 0.0f), walk = DragIt(hz, lead, 0.6f, false, 0.0f);
+            std::printf("  %.0f Hz, %.0f cm: held still %.0f -> %.0f m/s2 | dragged %.0f -> %.0f m/s2, the gap at the end %.0f -> %.0f cm\n", hz, lead * 100, was.jerk, is.jerk, walkWas.jerk, walk.jerk, walkWas.gap * 100, walk.gap * 100);
+            CHECK(is.jerk < 10.0f && is.jerk < 0.2f * was.jerk);
+            CHECK(walk.jerk < 0.8f * walkWas.jerk && walk.gap < 0.15f);
+        }
+    }
+    {   // the damping: the whole pull is the same, the light limb's part no more than its mass can take
+        Body b2[2] = { { 8.2f, {}, {} }, { 82.0f, {}, {} } };
+        const float o3[3] = {}, hv[3] = { 0.1f, 0, 0 };
+        Cfg c2;
+        const Out d = Drive(b2, 2, 0, o3, o3, o3, hv, c2);
+        CHECK(!d.capped && Near(d.mag, 90.2f * 2.0f * 6.2831853f * c2.hz * 0.1f, 0.5f));
+        CHECK(d.f[0][0] / 8.2f * 0.02f <= 0.1f);
+        CHECK(ComeIn(0.0f) == 1.0f && ComeIn(1.0f) < 0.01f && Near(ShareOf(1.0f / 60.0f), 1.0f));
+    }
     // the biter: 14 bodies, 90 kg (test 35's masses)
     const float mk[14] = { 8.2f, 8.2f, 8.2f, 5.5f, 8.2f, 8.2f, 5.5f, 2.7f, 8.2f, 8.2f, 5.5f, 2.7f, 5.5f, 5.5f };
     Body b[14] = {};

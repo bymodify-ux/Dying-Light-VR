@@ -4,6 +4,7 @@
 // Public test 2: no [CART] line in 36 minutes. The look round asked the prop index for 15 m; the index refuses any query over 4096 of its 2 m cells
 // (15 m and the largest prop's half-size is 17 cells a side), and answered nothing. 10 m now. Every refusal is logged once per cart.
 #include "cart.h"
+#include "costp.h"   // PERF-P
 
 #include <windows.h>
 #include <cmath>
@@ -172,6 +173,7 @@ bool CartBarAt(void* obj, const float palm[3], float maxM, float out[3])
 
 void CartTick(uintptr_t player)
 {
+    COSTP("cart");
     static ULONGLONG s_look = 0, s_was = 0;
     const ULONGLONG now = GetTickCount64();
     const float dt = s_was ? std::fmin(0.05f, (now - s_was) / 1000.0f) : 0.0f;

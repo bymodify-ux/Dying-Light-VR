@@ -6,6 +6,7 @@
 // per entry in them. Nothing else per frame.
 #include "propindex.h"
 #include "propindex_logic.h"
+#include "physworld.h"   // PF3: PhysAlive
 #include "propcatalog_logic.h"
 #include "propphys_logic.h"   // the physical prop inventory (generated: tools/propphys/gen_propphys.py)
 #include <windows.h>
@@ -20,6 +21,7 @@
 #include "propguard_logic.h"
 #include "physdmg.h"    // PhysDmgNoteMass / PhysDmgSurfaceProbe - every weapon a prop with a weighed shape
 #include "../common/log.h"
+#include "piecemass_logic.h"   // W2: a frozen broken piece
 #include "propphys_table.inc"
 
 namespace {
@@ -31,6 +33,7 @@ const dlvr::propphys::Table kPp = { kPpMaterials, PP_N(kPpMaterials), kPpParts, 
                                     kPpThrownClasses, PP_N(kPpThrownClasses), kPpDynObjs, PP_N(kPpDynObjs),
                                     kPpLootClasses, PP_N(kPpLootClasses), kPpClassPins, PP_N(kPpClassPins) };
 #undef PP_N
+dlvr::piecemass::Seen g_pieceSeen;   // W2: what the engine weighed running pieces at
 
 // the catalogue's coarse material for an inventory family: its heaviest part that is not its contents
 propcat::Mat CoarseMat(const dlvr::propphys::FamilyRow& f)
@@ -501,7 +504,8 @@ void ApplyReal(Entry& e)
         ComDoneAdd(body, e.obj);   // tried once, either way
         if (c > 0) { ++g_nComSet; }
     }
-    if ((r == 1 || c != 0) && g_realLines < 200) {
+    static propidx::Once<256> s_said;   // once per object: test 16 told 69 objects in 200 lines, each wake again
+    if ((r == 1 || c != 0) && g_realLines < 200 && s_said.First(e.obj, e.id)) {
         ++g_realLines;
         static const char* const kSrc[] = { "?", "inventory row", "inventory tokens", "old catalogue", "?", "?" };
         LOG("[PROPS] REAL WEIGHT '%s' %p (%s, %s, from the %s): engine %.1f kg -> %.1f kg | %s | throw at most %.1f m/s one hand, %.1f two%s",
@@ -615,6 +619,16 @@ void Classify(uintptr_t player, void* o, int id, ULONGLONG now)
     const bool propLike = !LidHandIsDroppedItem(o) && std::strncmp(cls, "AIRelict", 8) != 0;
     if (PropRealMass && propLike) { real = RealFromInventory(mesh, cls, lmn, lmx, &fam, &src); }
     if (PropRealMass && propLike && src == 0 && fam < 0 && mesh[0]) { NoteUnlisted(mesh, cls, kind == propidx::kRunning, lmn, lmx); }
+    // W2: a broken piece. Running, the engine's weight stays and is remembered for its brothers; frozen, a piece's guess instead of a whole object's
+    char pieceOf[64] = "", pieceSaid[128] = "";
+    if (propLike && dlvr::piecemass::ParentOf(mesh, pieceOf, sizeof(pieceOf))) {
+        if (!guessed) { g_pieceSeen.Note(pieceOf, mass, dlvr::propphys::BoxVolume(lmn, lmx)); }
+        else {
+            const dlvr::piecemass::Out pm = dlvr::piecemass::Guess(kPp, g_pieceSeen, pieceOf, lmn, lmx);
+            std::snprintf(pieceSaid, sizeof(pieceSaid), " (PIECE: %s; the box alone said %.1f)", pm.how, mass);
+            mass = pm.kg;
+        }
+    }
     const float engineKg = guessed ? 0.0f : mass;
     if (real.known) { mass = real.kg + RebarCarriedKg(o, id); guessed = false; }
     const int i = g_free_[--g_nFree];
@@ -653,7 +667,7 @@ void Classify(uintptr_t player, void* o, int id, ULONGLONG now)
         char eng[48] = "";
         if (real.known && engineKg > 0.0f) { std::snprintf(eng, sizeof(eng), " (the engine had %.1f)", engineKg); }
         LOG("[PROPINDEX] + %s %p '%s' - %s, %.1f kg%s%s, box %.2f x %.2f x %.2f m%s%s", e.cls, o, e.mesh,
-            kind == propidx::kRunning ? "running" : "frozen", mass, guessed ? " (guessed from the box)" : real.known ? " REAL" : " (the engine's)",
+            kind == propidx::kRunning ? "running" : "frozen", mass, pieceSaid[0] ? pieceSaid : guessed ? " (guessed from the box)" : real.known ? " REAL" : " (the engine's)",
             eng, lmx[0] - lmn[0], lmx[1] - lmn[1], lmx[2] - lmn[2], real.known ? " | " : "", real.known ? real.note : "");
     }
 }
@@ -722,6 +736,7 @@ void QueueNear(const float c[3], float r, ULONGLONG now)
 }
 }  // namespace
 
+namespace { void StackTick(uintptr_t player, ULONGLONG now); }   // BK1, at the static swap below
 void PropIndexTick(uintptr_t player)
 {
     if (!PropIndex || !player || !Ready()) { return; }
@@ -744,6 +759,7 @@ void PropIndexTick(uintptr_t player)
         --g_sweepReqN;
         QueueNear(g_sweepReq, 1.5f, now);
     }
+    StackTick(player, now);
     // 2. classify a budget of the queued (geometry already known is a hash probe and skipped inside)
     int budget = kClassifyBudget;
     while (g_nPending > 0 && budget > 0) {
@@ -759,7 +775,7 @@ void PropIndexTick(uintptr_t player)
         g_refreshAt = (g_refreshAt + 1) % kMaxProps;
         Entry& e = g_e[g_refreshAt];
         if (!e.obj) { continue; }
-        if (!BodyGrabObjectAlive(e.obj, e.id)) { NoteDestroyed(e); Drop(g_refreshAt); ++g_nDeadSkips; ++done; continue; }   // gone: never probed
+        if (!PhysAlive(e.obj, e.id, physguard::kIndexRecord)) { NoteDestroyed(e); Drop(g_refreshAt); ++g_nDeadSkips; ++done; continue; }   // gone: never probed
         if (e.dirty) {
             void* o = e.obj;
             const int id = e.id;
@@ -793,7 +809,7 @@ void PropIndexTick(uintptr_t player)
         const float c[3] = { 0.5f * (e.wmn[0] + e.wmx[0]) - pp[0], 0.5f * (e.wmn[1] + e.wmx[1]) - pp[1], 0.5f * (e.wmn[2] + e.wmx[2]) - pp[2] };
         const bool tooFar = c[0] * c[0] + c[1] * c[1] + c[2] * c[2] > propidx::kKeepRadius * propidx::kKeepRadius;
         if (tooFar || now - e.seenMs > 3000) { Drop(g_aliveAt); }
-        else if (!BodyGrabObjectAlive(e.obj, e.id)) { NoteDestroyed(e); Drop(g_aliveAt); }
+        else if (!PhysAlive(e.obj, e.id, physguard::kIndexRecord)) { NoteDestroyed(e); Drop(g_aliveAt); }
     }
     // 5. the grid
     RebuildGrid();
@@ -1176,6 +1192,7 @@ const char* ReadSimple(uintptr_t player, unsigned long long handle, PropLevelHit
 }
 }  // namespace
 
+namespace { bool ExtraMap(uintptr_t player); }   // the map loads its own swap list (kPpDynExtraLevels)
 bool PropIndexLevelAt(uintptr_t player, const float p[3], PropLevelHit* out, float maxM)
 {
     if (!out) { return false; }
@@ -1215,7 +1232,7 @@ bool PropIndexLevelAt(uintptr_t player, const float p[3], PropLevelHit* out, flo
     }
     if (!out->level) { return false; }
     out->why = ReadSimple(player, out->handle, out);
-    if (out->simple) { out->dyn = dlvr::propphys::DynObjFind(kPp, out->mesh, out->skin, &out->dynOther); }
+    if (out->simple) { out->dyn = dlvr::propphys::DynObjFind(kPp, out->mesh, out->skin, &out->dynOther, ExtraMap(player)); }
     return true;
 }
 
@@ -1354,8 +1371,52 @@ void* Manager(const char** why)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { *why = "reaching the manager faulted"; return nullptr; }
 }
-int g_swappedIds[64];
-int g_nSwapped = 0;
+propidx::SwapMemo g_swaps;        // BK2: what was asked, and what came of it
+uintptr_t g_swapsPlayer = 0;      // ... in this player's level: an id means another object in the next one
+// why the game says no to a declared mesh (scope: propphys_logic.h DynObjRow - 0 every map's list, 1 some maps' own, 2 ours)
+// The name of the level the player is in, or "" (the engine's own two exports, as bedspawn.cpp uses them).
+const char* LevelNameNow(uintptr_t player)
+{
+    using GetLevelFn = void*(__fastcall*)(const void*);
+    using LevelNameFn = const char*(__fastcall*)(void*);
+    static const HMODULE engine = GetModuleHandleA("engine_x64_rwdi.dll");
+    static const GetLevelFn getLevel = engine ? reinterpret_cast<GetLevelFn>(GetProcAddress(engine, "?GetLevel@IGSObject@@QEBAPEAVILevel@@XZ")) : nullptr;
+    static const LevelNameFn levelName = engine ? reinterpret_cast<LevelNameFn>(GetProcAddress(engine, "?GetLevelName@ILevel@@QEAAPEBDXZ")) : nullptr;
+    static char s_name[64];
+    s_name[0] = 0;
+    if (!player || !getLevel || !levelName) { return s_name; }
+    __try {
+        void* lv = getLevel(reinterpret_cast<const void*>(player + 40));   // its IGSObject part (fasttravel.cpp kPlayerGs)
+        const char* n = lv ? levelName(lv) : nullptr;
+        for (int i = 0; n && i < 63 && n[i]; ++i) { s_name[i] = n[i]; s_name[i + 1] = 0; }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { s_name[0] = 0; }
+    return s_name;
+}
+bool ExtraMap(uintptr_t player)
+{
+    const char* level = LevelNameNow(player);
+    for (const char* e : kPpDynExtraLevels) { if (level[0] && _stricmp(e, level) == 0) { return true; } }
+    return false;
+}
+// The bootstrap's verdict on Data3.pak, as camhook.cpp asks it: 1 this build's, -1 another, -2 unreadable, 0 not checked yet.
+int Data3State()
+{
+    using StateFn = int(__cdecl*)();
+    static StateFn s_fn = nullptr;
+    if (!s_fn) { if (const HMODULE b = GetModuleHandleA("xinput1_3.dll")) { s_fn = reinterpret_cast<StateFn>(GetProcAddress(b, "DlvrData3State")); } }
+    return s_fn ? s_fn() : propidx::kNoData3State;
+}
+const char* RefusedWhy(uintptr_t player, int dyn)
+{
+    const int scope = dyn >= 0 && dyn < kPp.nDyn ? kPp.dyn[dyn].scope : -1;
+    const bool extra = ExtraMap(player);   // P16: this map loads its own list, which has the scope 1 rows
+    const char* level = LevelNameNow(player);
+    static char s_text[220];
+    std::snprintf(s_text, sizeof(s_text), "the game refused%s%s (map '%s')", scope == 2 || (scope == 1 && level[0] && !extra) ? " - " : "",
+                  scope == 2 ? propidx::Data3Text(Data3State()) : scope == 1 && level[0] && !extra ? "not on this map's list (only other maps' lists have it)" : "", level[0] ? level : "?");
+    return s_text;
+}
 }  // namespace
 
 bool PropIndexSwapStatic(uintptr_t player, const PropLevelHit& h, const char** why)
@@ -1365,25 +1426,228 @@ bool PropIndexSwapStatic(uintptr_t player, const PropLevelHit& h, const char** w
     *why = "";
     if (!h.level || !h.simple || !h.handle) { *why = "not a simple object"; return false; }
     if (h.dyn < 0) { *why = h.dynOther >= 0 ? "declared only for another skin" : "declared by nobody (not the game, not our clutter list)"; return false; }
-    for (int i = 0; i < g_nSwapped && i < 64; ++i) { if (g_swappedIds[i] == h.id) { *why = "already swapped"; return false; } }
-    if (!player || !SwapReady()) { *why = g_swapWhy; return false; }
-    void* mgr = Manager(why);
-    if (!mgr) { return false; }
+    if (player != g_swapsPlayer) { g_swaps.Clear(); g_swapsPlayer = player; }
+    const ULONGLONG now = GetTickCount64();
+    if (g_swaps.Ask(h.id, now) != propidx::SwapAsk::Try) { return false; }   // swapped, or refused a moment ago: nothing new to say
+    static char s_why[280];
+    const auto refused = [&](const char* w) {
+        const unsigned n = g_swaps.Note(h.id, false, now);
+        if (propidx::RefusalTold(n)) { std::snprintf(s_why, sizeof(s_why), "%s | refused %u time(s), asked again in %u s", w, n, propidx::kSwapAgainMs / 1000); *why = s_why; }
+        else { *why = ""; }
+        return false;
+    };
+    if (!player || !SwapReady()) { return refused(g_swapWhy); }
+    const char* noMgr = "";
+    void* mgr = Manager(&noMgr);
+    if (!mgr) { return refused(noMgr); }
     // reason: the player's contact + the game's force bit (0x40: the declared reasons are not checked - the game's own callers pass 0x7FFF)
     const int reason = static_cast<int>(dlvr::propphys::kDynPlayer | 0x40u);
     void* made = nullptr;
     const unsigned long long handle = h.handle;
     __try { made = g_swapFn(mgr, &handle, reason, nullptr); }
-    __except (EXCEPTION_EXECUTE_HANDLER) { *why = "the game's swap faulted"; return false; }
-    g_swappedIds[g_nSwapped++ % 64] = h.id;
-    if (!made) { *why = kPp.dyn[h.dyn].scope == 2 ? "the game refused - our clutter list is not installed (Data3.pak)?" : "the game refused"; return false; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return refused("the game's swap faulted"); }
+    if (!made) { return refused(RefusedWhy(player, h.dyn)); }
+    g_swaps.Note(h.id, true, now);
     for (int k = 0; k < 3; ++k) { g_sweepReq[k] = h.point[k]; }
     g_sweepReqN = 3;
     g_sweepReqMs = 0;
     return true;
 }
 
+// ==== BK1: what rested on a block that was taken ====
+// The swap turns one static into a prop; what stands on it stays part of the level and hangs in the air. So: the new prop is looked for in the index (it
+// has a box there; the static had none), the statics whose underside is on its top are found by rays, and one that has no support left (propidx::
+// StandsWithout) is swapped too - by the same call, with the same rules - woken, and asked the same question about what stands on it. One block is judged
+// an update, kStackMost come loose for one that was taken. prop_stack_loose OFF: judged and told, nothing is changed.
+namespace {
+struct StackJob { char mesh[64] = {}; float at[3] = {}; ULONGLONG since = 0; bool loosened = false; };
+struct Stack {
+    StackJob q[propidx::kStackMost + 1]; int head = 0, n = 0;
+    int ups[16] = {}; int nUps = 0;                         // settled in this take: loose, refused, not declared, too large
+    int stood[16] = {}; int nStood = 0, jobStood = 0;       // kept their support when they were judged; asked again for the next block under them
+    const void* gone[propidx::kStackMost + 1] = {}; int nGone = 0;   // the taken one and what came loose: no support any more, wherever they are now
+    bool full = false;                                      // the cap: nothing more is judged, what came loose is still woken
+    int loose = 0, refused = 0, undeclared = 0, large = 0, lost = 0;
+    bool on = false;
+    bool slow = false;                                      // MAIN 2026-12-21: a judging ran out of kStackBudgetMs, the rest is left as it stands
+    float worstMs = 0.0f;                                   // the dearest update of this take
+    char mesh[64] = {}; int id = -1;
+} g_stack;
+constexpr float kStackBudgetMs = 6.0f;                      // for one update: the rays were never measured in the game, and this is the game thread
+LONGLONG g_stackT0 = 0;
+float StackMs()
+{
+    static LARGE_INTEGER f = {};
+    if (!f.QuadPart) { QueryPerformanceFrequency(&f); }
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return static_cast<float>(static_cast<double>(t.QuadPart - g_stackT0) * 1000.0 / static_cast<double>(f.QuadPart));
+}
+uintptr_t g_stackPlayer = 0;
+unsigned g_stackLines = 0;
+
+void StackTaken(const PropLevelHit& h, ULONGLONG now, bool loosened)
+{
+    if (!loosened) { g_stack = Stack{}; g_stack.on = true; std::snprintf(g_stack.mesh, sizeof(g_stack.mesh), "%s", h.mesh); g_stack.id = h.id; }
+    if (g_stack.n > propidx::kStackMost) { return; }
+    StackJob& j = g_stack.q[g_stack.n++];
+    j = StackJob{};
+    std::snprintf(j.mesh, sizeof(j.mesh), "%s", h.mesh);
+    for (int k = 0; k < 3; ++k) { j.at[k] = h.point[k]; }
+    j.since = now;
+    j.loosened = loosened;
+}
+bool StackGone(const void* o) { for (int i = 0; i < g_stack.nGone; ++i) { if (g_stack.gone[i] == o) { return true; } } return false; }
+bool Among(const int* ids, int n, int id) { for (int i = 0; i < n; ++i) { if (ids[i] == id) { return true; } } return false; }
+// The first LEVEL thing on a vertical ray, past what came loose (StackGone) and past the static skipId. *other = another object was met first.
+bool StackRay(uintptr_t player, float x, float z, float y0, float y1, int skipId, bool* other, PropLevelHit* out)
+{
+    *other = false;
+    const float step = y1 > y0 ? 0.005f : -0.005f;
+    for (int k = 0; k < 4 && (y1 - y0) * step > 0.0f; ++k) {
+        const float a[3] = { x, y0, z }, b[3] = { x, y1, z };
+        uintptr_t owner = 0;
+        unsigned long long handle = 0;
+        int surf = -1;
+        if (!LevelRay(player, a, b, &owner, &handle, &surf)) { return false; }
+        float lo = 0.0f, hi = 1.0f;      // where: halved, as PropIndexLevelAt does (the ray gives no point here)
+        for (int i = 0; i < 5; ++i) {
+            const float mid = 0.5f * (lo + hi), m[3] = { x, y0 + (y1 - y0) * mid, z };
+            uintptr_t o2 = 0;
+            unsigned long long h2 = 0;
+            int s2 = -1;
+            if (LevelRay(player, a, m, &o2, &h2, &s2)) { hi = mid; owner = o2; handle = h2; surf = s2; } else { lo = mid; }
+        }
+        const float y = y0 + (y1 - y0) * hi;
+        if (owner && !StackGone(reinterpret_cast<const void*>(owner))) { *other = true; return false; }
+        if (!owner) {
+            PropLevelHit h;
+            h.level = true;
+            h.handle = handle;
+            h.surf = surf;
+            h.point[0] = x; h.point[1] = y; h.point[2] = z;
+            h.why = ReadSimple(player, handle, &h);
+            if (!h.simple || h.id != skipId) { *out = h; return true; }
+        }
+        y0 = y + step;
+    }
+    return false;
+}
+// Is `up` (its underside at up.point[1], on the box mn..mx) still held up without what came loose? 1 yes, 0 no, -1 larger than what was looked at, -2 no time left.
+int StackStands(uintptr_t player, const PropLevelHit& up, const float mn[3], const float mx[3])
+{
+    static propidx::FootPt pt[propidx::kStackGrid * propidx::kStackGrid];
+    const float y = up.point[1], mid = 0.5f * (propidx::kStackGrid - 1);
+    for (int wide = 0; wide < 2; ++wide) {
+        const float reach = (wide ? 3.0f : 1.6f) * std::fmax(mx[0] - mn[0], mx[2] - mn[2]);   // from the hit, which lies on the taken block
+        int n = 0;
+        bool edge = false;
+        for (int ix = 0; ix < propidx::kStackGrid && !edge; ++ix) {
+            if (StackMs() > kStackBudgetMs) { return -2; }
+            for (int iz = 0; iz < propidx::kStackGrid && !edge; ++iz) {
+                const float x = up.point[0] + (ix - mid) / mid * reach, z = up.point[2] + (iz - mid) / mid * reach;
+                PropLevelHit h;
+                bool other = false;
+                if (!StackRay(player, x, z, y - 0.03f, y + 0.03f, -1, &other, &h) || !h.simple || h.id != up.id) { continue; }
+                edge = propidx::StackEdge(ix, iz);
+                propidx::FootPt& f = pt[n++];
+                f.x = x;
+                f.z = z;
+                f.held = StackRay(player, x, z, y + 0.02f, y - 0.05f, up.id, &other, &h) || other;
+            }
+        }
+        if (!edge) { return propidx::StandsWithout(pt, n) ? 1 : 0; }
+    }
+    return -1;
+}
+void StackDone(const char* how)
+{
+    const Stack& s = g_stack;
+    int stand = 0;
+    for (int i = 0; i < s.nStood; ++i) { stand += !Among(s.ups, s.nUps, s.stood[i]) && !Among(s.stood, i, s.stood[i]); }   // stood at first, and still
+    const int met = stand + s.loose + s.refused + s.undeclared + s.large;
+    if (g_stackLines < 100) {
+        ++g_stackLines;
+        // [PROBE: PROPS] gate=heavy_props  site=FLAT  log-only=no
+        LOG("[PROPS] STACK '%s' #%d taken: %d static(s) on it and on what came loose - %d keep their support, %d %s, %d refused by the game, %d declared by nobody, "
+            "%d too large to judge | the dearest update %.2f ms%s%s", s.mesh, s.id, met, stand, s.loose, PropStackLoose ? "CAME LOOSE" : "WOULD come loose (prop_stack_loose is off)", s.refused,
+            s.undeclared, s.large, static_cast<double>(s.worstMs), how[0] ? " | " : "", how);
+    }
+    g_stack = Stack{};
+}
+void StackStep(uintptr_t player, ULONGLONG now)
+{
+    if (player != g_stackPlayer) { g_stackPlayer = player; g_stack = Stack{}; }
+    Stack& s = g_stack;
+    if (!s.on) { return; }
+    if (s.head >= s.n) { StackDone(s.slow ? "*** out of time: the rest is left ***" : s.full ? "the cap: the rest is left" : s.lost ? "a loosened one was not found again" : ""); return; }
+    StackJob& j = s.q[s.head];
+    PropHit hits[8], t;
+    const int n = PropIndexNear(j.at, 0.10f, propidx::kAnyPhys, hits, 8);
+    for (int i = 0; i < n && !t.obj; ++i) { if (hits[i].obj && _stricmp(hits[i].mesh, j.mesh) == 0) { t = hits[i]; } }
+    if (!t.obj) {
+        if (now - j.since > 600 + 200ull * s.head) { ++s.head; ++s.lost; if (!j.loosened) { StackDone("*** the new prop was not found within 0.6 s: nothing judged ***"); } }
+        return;
+    }
+    if (!StackGone(t.obj) && s.nGone < propidx::kStackMost + 1) { s.gone[s.nGone++] = t.obj; }
+    const float top = t.wmx[1];
+    for (int i = 0; i < 25 && !s.full; ++i) {
+        const float x = t.wmn[0] + (t.wmx[0] - t.wmn[0]) * (0.1f + 0.2f * (i % 5)), z = t.wmn[2] + (t.wmx[2] - t.wmn[2]) * (0.1f + 0.2f * (i / 5));
+        PropLevelHit up;
+        bool other = false;
+        if (!StackRay(player, x, z, top - 0.03f, top + propidx::kStackTouchM, -1, &other, &up) || !up.simple) { continue; }
+        if (Among(s.ups, s.nUps, up.id) || Among(s.stood + s.jobStood, s.nStood - s.jobStood, up.id)) { continue; }   // settled, or judged for this block
+        if (s.nUps >= 16 || s.nStood >= 16) { s.full = true; break; }
+        up.dyn = dlvr::propphys::DynObjFind(kPp, up.mesh, up.skin, &up.dynOther, ExtraMap(player));
+        const int stands = up.dyn < 0 ? 0 : StackStands(player, up, t.wmn, t.wmx);
+        if (stands == -2) { s.slow = s.full = true; return; }
+        if (up.dyn >= 0 && stands > 0) { s.stood[s.nStood++] = up.id; return; }   // one an update
+        s.ups[s.nUps++] = up.id;
+        const char* why = "";
+        if (up.dyn < 0) { ++s.undeclared; }
+        else if (stands < 0) { ++s.large; }
+        else if (!PropStackLoose) { ++s.loose; }
+        else if (!PropIndexSwapStatic(player, up, &why)) { ++s.refused; }
+        else {
+            StackTaken(up, now, true);
+            s.full = ++s.loose >= propidx::kStackMost;
+        }
+        return;
+    }
+    // what stood on it is judged. A loosened one may lie asleep where it hung: woken last, by the player's doing (the pile guard asks who)
+    if (j.loosened && !(t.kind & propidx::kRunning) && !t.anchored) {
+        const char* why = "";
+        PropGuardWrote(t.obj, propguard::kGrip);
+        BodyGrabWakePhysics(t.obj, &why);
+        PropIndexTouch(t.obj);
+    }
+    s.jobStood = s.nStood;
+    ++s.head;
+}
+void StackTick(uintptr_t player, ULONGLONG now)
+{
+    if (!g_stack.on) { g_stackPlayer = player; return; }
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    g_stackT0 = t.QuadPart;
+    StackStep(player, now);
+    if (g_stack.on) { g_stack.worstMs = std::fmax(g_stack.worstMs, StackMs()); }
+}
+}  // namespace
+void PropIndexStackTaken(const PropLevelHit& h) { StackTaken(h, GetTickCount64(), false); }
+
 int PropIndexDynScope(const PropLevelHit& h) { return h.dyn >= 0 && h.dyn < kPp.nDyn ? kPp.dyn[h.dyn].scope : -1; }
+// P16 (round 17b): the list a declared mesh is on, by the map the player is in, with the map's name (propidx::ListOf). Game thread; one static text.
+const char* PropIndexListText(uintptr_t player, int scope)
+{
+    const bool extra = ExtraMap(player);
+    const char* level = LevelNameNow(player);
+    const propidx::List l = propidx::ListOf(scope, level[0] != 0, extra);
+    static char s_text[160];
+    if (level[0] && l != propidx::List::Ours) { std::snprintf(s_text, sizeof(s_text), "%s, map '%s'", propidx::ListText(l), level); }
+    else { std::snprintf(s_text, sizeof(s_text), "%s", propidx::ListText(l)); }
+    return s_text;
+}
 
 bool PropIndexHandleAt(void* obj, const float worldPt[3], float maxM, float outWorld[3], const char** partName)
 {
@@ -1403,7 +1667,7 @@ bool PropIndexHandleAt(void* obj, const float worldPt[3], float maxM, float outW
     return true;
 }
 
-void PropIndexLevelExplain(const PropLevelHit& h, char* out, int n)
+void PropIndexLevelExplain(uintptr_t player, const PropLevelHit& h, char* out, int n)
 {
     if (!out || n <= 0) { return; }
     out[0] = 0;
@@ -1428,16 +1692,21 @@ void PropIndexLevelExplain(const PropLevelHit& h, char* out, int n)
     };
     const dlvr::propphys::Lookup lk = dlvr::propphys::Find(kPp, h.mesh);
     const char* fam = lk.family >= 0 ? kPp.fam[lk.family].key : "(no family)";
+    const char* level = LevelNameNow(player);
+    const char* map = level[0] ? level : "?";
     if (h.dyn >= 0) {
         const auto& r = kPp.dyn[h.dyn];
         std::snprintf(out, n, "static mesh '%s' skin '%s' (simple object #%d, %s) %.2f m away - %s: becomes %s on %s (a squeeze forces it)", h.mesh, h.skin, h.id,
-                      fam, h.gap, r.scope == 2 ? "OUR clutter list" : "the game's swap list", r.cls, reasons(r.reason));
+                      fam, h.gap, PropIndexListText(player, r.scope), r.cls, reasons(r.reason));   // P16: by the map
+        const propidx::SwapMemo::Row* row = g_swaps.Find(h.id);   // BK2: it was asked, and the answer
+        const size_t at = std::strlen(out);
+        if (row && !row->done && at + 1 < static_cast<size_t>(n)) { std::snprintf(out + at, n - at, " | REFUSED %u time(s): %s", row->refused, RefusedWhy(player, h.dyn)); }
     } else if (h.dynOther >= 0) {
         const auto& r = kPp.dyn[h.dynOther];
         std::snprintf(out, n, "static mesh '%s' skin '%s' (simple object #%d, %s) %.2f m away - declared only for skin '%s' (%s on %s): placed with this "
-                      "skin it can never move", h.mesh, h.skin, h.id, fam, h.gap, r.skin, r.cls, reasons(r.reason));
+                      "skin it can never move, map '%s'", h.mesh, h.skin, h.id, fam, h.gap, r.skin, r.cls, reasons(r.reason), map);
     } else {
-        std::snprintf(out, n, "static mesh '%s' skin '%s' (simple object #%d, %s) %.2f m away - declared by nobody: it can never move", h.mesh, h.skin, h.id, fam, h.gap);
+        std::snprintf(out, n, "static mesh '%s' skin '%s' (simple object #%d, %s) %.2f m away - declared by nobody: it can never move, map '%s'", h.mesh, h.skin, h.id, fam, h.gap, map);
     }
 }
 

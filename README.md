@@ -51,9 +51,9 @@ Notes - props has been the most difficult to implement, along with true body phy
 
 A native 6DoF OpenXR VR mod for Dying Light (Enhanced Edition): true stereo, motion controls, no helper program.
 
-## The Physics Fork V1.2
+## The Physics Fork V1.3
 
-**This is an unofficial fork of [Dying Light VR by bymodify](https://github.com/bymodify-ux/Dying-Light-VR) (version 1.2.1). It is not made or supported by the
+**This is an unofficial fork of [Dying Light VR by bymodify](https://github.com/bymodify-ux/Dying-Light-VR) (version 1.2.7). It is not made or supported by the
 original author: please report problems with it here, not there.** It is an early test version. For the stable mod, use the original.
 
 The fork makes weapons, props and bodies physical: they have weight, they stop on what they hit, and almost everything you can pick up can be thrown, kicked or
@@ -290,6 +290,30 @@ The `github-projects` preset uses the Visual Studio 2026 generator.
    ```
 
 The two mod DLLs, the plugin (`dlx_physics.dll`) and the launcher land in `build/Release`.
+
+## Code signing and privacy (the original author's own text)
+
+The signing below covers the original mod's releases. **The Physics Fork's launcher is not signed.** Its **Check for updates** button contacts this fork's GitHub page.
+
+### Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Only `DyingLightVR_Launcher.exe` is signed through this program. It is built from this repository by GitHub Actions, and every
+release is approved by hand before it is signed. Releases up to and including 1.2.1 are not signed.
+
+- Committer and reviewer: [bymodify-ux](https://github.com/bymodify-ux)
+- Approver: [bymodify-ux](https://github.com/bymodify-ux)
+
+### Privacy
+
+Dying Light VR has no analytics or telemetry of its own, and nothing is sent to the mod's author.
+
+- **Updates:** the launcher contacts GitHub only when you press **Check for updates**. GitHub sees your IP address, as with any download ([GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)).
+- **Co-op:** while you play co-op, the mod sends your head, hand and finger positions to the other players in your session over the game's own online connection, so they can see your movements. Turn this off with **Show my arms to co-op players**.
+- **Logs:** log files stay on your PC. The launcher can collect them into a zip, but it is only shared if you send it to someone.
+
+The game, your VR software and the NVIDIA / AMD components have their own privacy policies.
 
 ## Legal
 

@@ -67,11 +67,22 @@ inline unsigned GraceMs(bool holdsHard) { return holdsHard ? kHeadGraceMs : kGra
 // for the first 0.5 s, once torn from the hand. It still bites and holds for a moment, but no deeper than kHeadSeatM on its own, and a
 // short tug (11 cm of pull) frees it. Wood and thrown weapons keep PullN / GraceMs.
 constexpr float kBodyHeadMul = 1.4f, kBodyHeadMaxN = 130.0f, kHeadSeatM = 0.14f;
+constexpr float kBodyBladeMaxN = 90.0f;  // AX2: a sword 25 cm in held with 187 N, harder than any axe; Jay: swords come out more easily
 inline float BodyPullN(float depthM, bool holdsHard)
 {
     const float b = PullN(depthM, false);
-    return !holdsHard ? b : b * kBodyHeadMul < kBodyHeadMaxN ? b * kBodyHeadMul : kBodyHeadMaxN;
+    return !holdsHard ? (b < kBodyBladeMaxN ? b : kBodyBladeMaxN) : b * kBodyHeadMul < kBodyHeadMaxN ? b * kBodyHeadMul : kBodyHeadMaxN;
 }
+// The force a weapon in a BODY holds with, whatever put it there: a thrown one, or one left in and taken again, came with PullN's (420 N, twice that in
+// bone: 70 cm of pull - out of one arm's reach). pullN <= 0: no record of it.
+inline float HoldN(float pullN, bool holdsHard)
+{
+    const float n = pullN > 0.0f ? pullN : kDefaultPullN, cap = holdsHard ? kBodyHeadMaxN : kBodyBladeMaxN;
+    return n < cap ? n : cap;
+}
+// F1b: what a thrown weapon's record says: the force it will be held with. The limit is the WEAPON's, as at the take (a pick's blade side counts as a pick),
+// the grip is the part's that went in. HoldN of it is what HoldN of the bare PullN gave: the hold does not change.
+inline float ThrownN(float depthM, bool partHard, bool weaponHard) { return HoldN(PullN(depthM, partHard), weaponHard); }
 // What it still sinks after the touch: hitM = how far in it was drawn already.
 inline float HeadMore(float hitM, float moreM, bool holdsHard)
 {

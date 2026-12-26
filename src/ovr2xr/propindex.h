@@ -140,7 +140,7 @@ struct PropLevelHit {
 // P3: 14 rays (the axes and the diagonals) out to maxM (<= 0.5 m); the NEAREST level surface wins.
 bool PropIndexLevelAt(uintptr_t player, const float p[3], PropLevelHit* out, float maxM = 0.30f);
 // one line about it: "static mesh 'bucket_a' skin 'default' (simple object #812) - the game's swap list: ..."
-void PropIndexLevelExplain(const PropLevelHit& h, char* out, int n);
+void PropIndexLevelExplain(uintptr_t player, const PropLevelHit& h, char* out, int n);
 
 // WEIGHED DOWN (test 30, MAIN: "weighed down = climbable"): the props resting on obj (stacks of stacks, propphys::StackedKg over the index's
 // world boxes and masses). Returns the kg on top (0 = nothing / not indexed); *count = how many props; *ownKg = obj's own mass.
@@ -151,10 +151,16 @@ float PropIndexStackedKg(void* obj, int* count, float* ownKg);
 // the first call by its log string and the unwind table; the manager through the code that reaches it, checked by its RTTI name) on the
 // simple object a level hit read. Forced (the game's force bit 0x40 + player contact): a mesh + skin the game's list or OUR clutter list
 // declares becomes its physics class; anything else the game refuses ("doesn't have matching TargetClass") and this returns false.
-// The index sweeps the spot for the new object over the next 0.3 s. Game thread. *why = a short reason when false.
+// The index sweeps the spot for the new object over the next 0.3 s. Game thread. *why = a short reason when false; "" = nothing new to tell (it is
+// swapped already, or was refused less than 3 s ago - BK2: a refusal is asked again, a swap is not).
 bool PropIndexSwapStatic(uintptr_t player, const PropLevelHit& h, const char** why);
+// BK1: a hand's swap worked: what stood on that static and has lost its support comes loose too (prop_stack_loose; off = only told). [PROPS] STACK
+extern bool PropStackLoose;
+void PropIndexStackTaken(const PropLevelHit& h);
 // whose declaration the hit's mesh + skin has: 0 / 1 the game's, 2 OURS (the clutter list), -1 none
 int PropIndexDynScope(const PropLevelHit& h);
+// P16 (round 17b): "OUR clutter list" / "the game's swap list, map 'x'" / "NOT this map's swap list - only other maps' lists have it, map 'x'" for a row's scope. Game thread.
+const char* PropIndexListText(uintptr_t player, int scope);
 // P3 HANDLES: the handle part of obj nearest worldPt within maxM (the family's `handle` parts): its world point and name. False = none.
 bool PropIndexHandleAt(void* obj, const float worldPt[3], float maxM, float outWorld[3], const char** partName);
 

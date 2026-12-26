@@ -275,6 +275,8 @@ int ReadNativeSprint(std::uintptr_t player)
 // COST per poll while on: one head pose read + NeckPivotReportedPos, a few dozen flops, one SRW shared read, ~6 guarded reads for
 // the sprint byte; at an edge only: ~5 guarded reads, one game call (slot 148), and once per manager pointer one RTTI name read.
 // Off: one bool test (and a release if a press is still held). scePad poll thread.
+bool PhysCrouchHeld() { return *const_cast<const volatile bool*>(&g_held); }
+
 void PhysCrouchForceUntil(unsigned long long untilMs)
 {
     InterlockedExchange64(&g_forceUntilMs, static_cast<LONG64>(untilMs));

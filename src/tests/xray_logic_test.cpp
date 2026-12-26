@@ -36,6 +36,13 @@ int main()
         State s;
         CHECK(Decide(s, kFist, 5.0f, 1000).show && Decide(s, kKicked, 9.0f, 1300).show && Decide(s, kBlast, 1.0f, 3000).slow);
     }
+    {   // props: by chance, more with speed; the drop is the likeliest; a no from the dice uses nothing up
+        CHECK(Percent(kProp, 4.9f) == 0 && Percent(kProp, 5.0f) == 25 && Percent(kProp, 30.0f) == 55 && Percent(kThrown, 9.0f) == 100);
+        CHECK(Percent(kDrop, 14.0f) == 90 && Percent(kDrop, 10.0f) == 65 && Percent(kSwung, 8.0f) == 35 && Percent(kDrop, NAN) == 0);
+        State s;
+        CHECK(!Decide(s, kDrop, 14.0f, 1000, kOften, 90).show && Decide(s, kDrop, 14.0f, 1001, kOften, 89).slow);
+        CHECK(!Decide(s, kSwung, 3.0f, 5000, kOften, 0).show && Decide(s, kSwung, 4.0f, 5000, kOften, 14).show);
+    }
     std::printf("%s: %d failure(s)\n", g_fail ? "FAILED" : "PASSED", g_fail);
     return g_fail;
 }

@@ -347,7 +347,7 @@ void DrawTitleBar(App& a)
     dl->AddRectFilled(o, ImVec2(o.x + w, o.y + S(kBarH)), kBarBg);
     ImGui::PushFont(a.fontBold, S(16));
     ImGui::SetCursorPos(ImVec2(S(16), (S(kBarH) - ImGui::GetTextLineHeight()) * 0.5f));
-    ImGui::TextUnformatted("DYING LIGHT VR - THE PHYSICS FORK V1.2 (TEST VERSION)");
+    ImGui::TextUnformatted("DYING LIGHT VR - THE PHYSICS FORK V1.3 (TEST VERSION)");
     ImGui::PopFont();
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     ImGui::SetCursorPos(ImVec2(w - S(kBtnW) * 2, 0));
@@ -475,7 +475,7 @@ void DrawPlay(App& a)
     ImGui::EndChild();
 
     ImGui::Spacing();
-    Colored(v.mode == Mode::Flat ? kWarn : (Installed(v) ? kOk : kDim), ModeLine(v));
+    Colored(v.mode != Mode::Vr ? kWarn : (Installed(v) ? kOk : kDim), ModeLine(v));
     ImGui::Spacing();
     if (BigButton("LAUNCH IN VR", CanLaunchVr(v) && !a.busy, true)) {
         StartJob(a, "Switching to VR", [&a]() {
@@ -490,6 +490,7 @@ void DrawPlay(App& a)
             return r.ok ? a.model.Launch() : r;
         });
     }
+    if (const std::string note = FlatNote(v); !note.empty()) { Colored(kDim, note); }
     ImGui::Spacing();
     ImGui::Separator();
     Heading(a, "The mod");

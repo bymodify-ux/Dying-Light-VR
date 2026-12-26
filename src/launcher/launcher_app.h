@@ -84,6 +84,7 @@ private:
     void DetectHeadset();               // read-only: SteamVR's own settings file, the OpenXR registry value, dlvr/headset.txt
     bool Stage(std::string* why);       // extract + verify the release into a temp folder (Review Focus 5)
     Result RunPlan(const std::vector<LAction>& plan, const char* what, bool recheck);
+    Result LeaveCoop();                 // takes Launch Flat's files out of play again (Mode::FlatCoop -> Mode::Flat); ok in any other mode
     std::string RecordText(const Release& r, Mode m) const;
 
     Snapshot s_;

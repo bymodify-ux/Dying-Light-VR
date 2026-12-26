@@ -10,7 +10,7 @@ Every movable object gets its real weight, where the weight sits, its parts and 
 |---|---:|---:|---:|---:|
 | met in play as physics props (test logs) | 28 | 28 | 100% | 0 |
 | named by one of the game's prop presets | 195 | 174 | 89% | 21 |
-| all prop-like meshes in the game's packs (upper bound) | 2131 | 899 | 42% | 1232 |
+| all prop-like meshes in the game's packs (upper bound) | 2153 | 921 | 43% | 1232 |
 
 The game's data does not mark which placed meshes are movable (every mesh carries the same script marker), so coverage is counted over three pools. **The first is the truth** (the prop index met them as physics objects); it grows with every test log (`--logs`). The third over-counts: it includes static clutter that only looks like a prop.
 
@@ -179,7 +179,7 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 | box_rtv_b | default | box_cardboard | other skin: becomes PhysicsObject for skin `dynamic` (shot|player|vehicle|envtarget|melee|explosion|ai|armored|spawn) -> **OURS: PhysicsObject** (dlvr_clutter.scr) |
 | box_rtv_c | default | box_cardboard | other skin: becomes PhysicsObject for skin `dynamic` (shot|player|vehicle|envtarget|melee|explosion|ai|armored|spawn) -> **OURS: PhysicsObject** (dlvr_clutter.scr) |
 | breadbox_a | default | breadbox | not listed |
-| brick_a | default | brick | swaps: becomes PhysicsObject for skin `any` (shot|player|vehicle|melee|explosion|ai|armored) |
+| brick_a | default | block_cmu | swaps: becomes PhysicsObject for skin `any` (shot|player|vehicle|melee|explosion|ai|armored) -> **OURS: PhysicsObject** (dlvr_clutter.scr) |
 | bucket_a | color_c | bucket_plastic | other skin: becomes ChunkObject for skin `dynamic` (shot|envtarget|melee|explosion) -> **OURS: PhysicsObject** (dlvr_clutter.scr) |
 | bucket_a | default | bucket_plastic | other skin: becomes ChunkObject for skin `dynamic` (shot|envtarget|melee|explosion) -> **OURS: PhysicsObject** (dlvr_clutter.scr) |
 | bucket_b | default | bucket_metal | other skin: becomes ChunkObject for skin `dynamic` (shot|envtarget|melee|explosion) -> **OURS: PhysicsObject** (dlvr_clutter.scr) |
@@ -1059,14 +1059,25 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 
 ### block_cmu - 8x8x16 cored concrete block (cinder block)
 
-- **16.00 kg** as found (none), class `loose`, box, roll -, centre of mass (0.50, 0.50, 0.50) of the box, scales from 0.0149 m3
+- **16.00 kg** as found (none), class `loose`, box, roll -, centre of mass (0.50, 0.50, 0.50) of the box
 - confidence **measured**: 8x8x16 cored concrete block 28-38 lb (Lowe's listing min 38 lb; engineerfix.com 28-36 lb dry); solid 50-55 lb
 - flags: stackable
 - breaks into: concrete chunks
-- note: dropped 2 m: 16 kg x 9.81 x 2 = 314 J at the bottom
+- note: dropped 2 m: 16 kg x 9.81 x 2 = 314 J at the bottom. No size scaling (P13): the game's block is 0.20 x 0.20 x 0.42 m, one real size. The token pallet_brick stood for the blocks of a pallet, but '#' ends no word, so dlc_pallet_brick#02 .. #23 matched a wooden pallet: pinned below
 - tokens: `cinder`, `cinderblock`, `cinder_block`, `concrete_block`, `cmu`, `block_concrete`, `pallet_brick`
 - parts: body (concrete, 100%)
-- meshes (0): 
+- meshes (24): brick_a, dlc_destro_brick, dlc_pallet_brick#02, dlc_pallet_brick#03, dlc_pallet_brick#04, dlc_pallet_brick#05, dlc_pallet_brick#06, dlc_pallet_brick#07, dlc_pallet_brick#08, dlc_pallet_brick#09, dlc_pallet_brick#10, dlc_pallet_brick#11, dlc_pallet_brick#12, dlc_pallet_brick#13, dlc_pallet_brick#14, dlc_pallet_brick#15, dlc_pallet_brick#16, dlc_pallet_brick#17, dlc_pallet_brick#18, dlc_pallet_brick#19, dlc_pallet_brick#20, dlc_pallet_brick#21, dlc_pallet_brick#22, dlc_pallet_brick#23
+
+### block_cmu_12 - 12x8x16 hollow concrete block
+
+- **23.50 kg** as found (none), class `loose`, box, roll -, centre of mass (0.50, 0.50, 0.50) of the box
+- confidence **measured**: 12x8x16 hollow concrete block 52 lb / 23.5 kg (gambrick.com); about 50 lb normal weight, 27 lb lightweight (masonrymagazine.com 2024-01-31)
+- flags: stackable
+- breaks into: concrete chunks
+- note: the block the game lets the player carry, drawn 0.54 x 0.35 x 0.20 m: a third bigger than any real one, so it has the real one's weight, as the oversized drums have; by its drawn concrete (25.7 L) it would be near 55 kg
+- tokens: 
+- parts: body (concrete, 100%)
+- meshes (2): brick_ho, brick_hq
 
 ### brick - clay brick
 
@@ -1076,7 +1087,7 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 - breaks into: brick halves
 - tokens: `brick`, `destro_brick`, `bricks`
 - parts: body (ceramic, 100%)
-- meshes (8): brick_a, brick_ho, brick_hq, dlc_destro_brick, museum_bailey_brick, museum_bailey_brick_b, museum_bailey_brick_c, wooden_bricks_a
+- meshes (4): museum_bailey_brick, museum_bailey_brick_b, museum_bailey_brick_c, wooden_bricks_a
 
 ### jersey_barrier - 10 ft concrete Jersey barrier
 
@@ -1359,7 +1370,7 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 - note: 50 lb, carried by the strings
 - tokens: `hay_cube`, `hay_bale`, `hay`, `dlc_wl_hay_cube`, `dlc_wl_hay_bale`
 - parts: body (straw, 100%, pierceable/handle)
-- meshes (10): dlc_wl_hay_bale, dlc_wl_hay_cube, hay_cube_a, hay_cube_b, hay_cube_pile_a, hay_cube_pile_b, hay_slope_a, hay_slope_b, hay_stack_foil_a, hay_stack_foil_small_a
+- meshes (8): dlc_wl_hay_cube, hay_cube_a, hay_cube_b, hay_cube_pile_b, hay_slope_a, hay_slope_b, hay_stack_foil_a, hay_stack_foil_small_a
 
 ### log_firewood - ~ firewood log
 
@@ -1458,7 +1469,7 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 - breaks into: chair legs and slats
 - tokens: `chair`, `chairs`, `school_chair`, `dining_chair`
 - parts: leg (wood_hard, 35%); seat (wood_hard, 35%, pierceable); back (wood_hard, 30%, handle)
-- meshes (9): furniture_chair_a, furniture_chair_b, furniture_chair_big_a, furniture_chair_small_a, furniture_chair_torture_a, furniture_mk_chair, hotel_chair, school_chair_a, slums_chair_a
+- meshes (8): furniture_chair_a, furniture_chair_b, furniture_chair_big_a, furniture_chair_small_a, furniture_mk_chair, hotel_chair, school_chair_a, slums_chair_a
 
 ### armchair - ~ upholstered armchair
 
@@ -1502,7 +1513,7 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 - flags: pierceable, flammable
 - tokens: `table`, `dining_table`, `kitchen_table`, `wooden_table`
 - parts: top (wood_hard, 60%, pierceable); leg (wood_hard, 40%)
-- meshes (20): furniture_mk_table, furniture_table_a, furniture_table_small_a, hotel_round_table, hotel_table, massive_table, ot_office_table, ot_office_table_b, ot_table_a, ritual_table, ritual_table_bow, ritual_table_bow_cover, slums_table_a, slums_table_b, slums_table_c, studio_table, table_colonial_a, table_colonial_anm, table_colonial_thin, table_octagon
+- meshes (19): furniture_table_a, furniture_table_small_a, hotel_round_table, hotel_table, massive_table, ot_office_table, ot_office_table_b, ot_table_a, ritual_table, ritual_table_bow, ritual_table_bow_cover, slums_table_a, slums_table_b, slums_table_c, studio_table, table_colonial_a, table_colonial_anm, table_colonial_thin, table_octagon
 
 ### table_plastic - ~ plastic patio / folding table
 
@@ -1737,7 +1748,7 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 - flags: handle, conductive, breakable
 - tokens: `lamp`, `lab_lamp`, `desk_lamp`, `table_lamp`
 - parts: base (cast_iron, 60%); post (steel_mild, 20%, handle); shade (steel_sheet, 20%)
-- meshes (38): cave_barrier_lamp_a, electric_switch_box_lamp_a, halogen_lamp_a, halogen_lamp_b, hotel_bed_lamp, hotel_lamp, industrial_lamp, int_lamp_b, lab_lamp, lamp_a, lamp_bar_a, lamp_bar_b, lamp_c, lamp_d, lamp_flare_a, lamp_flare_far_a, lamp_glow_a, lamp_hanger_a, lamp_hanger_b, lamp_hanger_b_vis_lang_stain_a, lamp_led_a, lamp_maintance_a, lamp_maintance_b, lamp_old_a, lamp_oriental_a, lamp_top_a, lamp_top_barn_a, lamp_torch_post_a, lamp_workbench_a, office_hanging_lamp, office_lamp_big, ot_lamp_a, ot_lamp_b, simple_lamp, studio_lamp_a, studio_lamp_b, studio_lamp_c, studio_lamp_flare_a
+- meshes (37): cave_barrier_lamp_a, electric_switch_box_lamp_a, halogen_lamp_a, halogen_lamp_b, hotel_bed_lamp, hotel_lamp, industrial_lamp, int_lamp_b, lab_lamp, lamp_a, lamp_bar_a, lamp_bar_b, lamp_c, lamp_d, lamp_flare_a, lamp_flare_far_a, lamp_glow_a, lamp_hanger_a, lamp_hanger_b, lamp_hanger_b_vis_lang_stain_a, lamp_led_a, lamp_maintance_a, lamp_maintance_b, lamp_old_a, lamp_oriental_a, lamp_top_a, lamp_top_barn_a, lamp_torch_post_a, lamp_workbench_a, office_lamp_big, ot_lamp_a, ot_lamp_b, simple_lamp, studio_lamp_a, studio_lamp_b, studio_lamp_c, studio_lamp_flare_a
 
 ### lamp_beacon - ~ beacon / alarm light
 
@@ -1807,7 +1818,7 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 - flags: flammable
 - tokens: `newspaper`, `papers`, `destroyable_papers`, `destroyable_newspaper`, `magazine`
 - parts: body (paper, 100%)
-- meshes (5): magazine_shelf_a, magazine_stacks_a, newspaper_a, newspaper_b, newspaper_c
+- meshes (4): magazine_stacks_a, newspaper_a, newspaper_b, newspaper_c
 
 ### toy - ~ toy
 
@@ -2086,7 +2097,7 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 - breaks into: planks
 - tokens: `fence_old`, `dlc_fence_old`, `fence_section`, `fence_panel`
 - parts: panel (wood_soft, 100%, pierceable)
-- meshes (6): dlc_fence_old_b_pole, dlc_fence_old_b_pole_b, dlc_fence_old_c, dlc_fence_old_c_cracked, dlc_fence_old_c_half_a, dlc_fence_old_c_pole
+- meshes (5): dlc_fence_old_b_pole, dlc_fence_old_b_pole_b, dlc_fence_old_c, dlc_fence_old_c_cracked, dlc_fence_old_c_pole
 
 ### chipboard - ~ chipboard sheet
 
@@ -2183,7 +2194,7 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 - breaks into: glass shards (hazard)
 - tokens: `glass`, `roof_b_glass`, `slums_glass`, `glass_pane`, `window_glass`, `destroyable_glass`, `glass_panel`
 - parts: panel (glass, 100%, breakable/hazard/sharp)
-- meshes (20): glass_breakable, glass_breakable_black, glass_microscope_slide_a_cutscene, museum_glass_floor, museum_glass_floor_b_glass, museum_glass_wall_a, ot_broken_glass_a, ot_broken_glass_b, ot_broken_glass_c, ot_glass_a, ot_office_glass_panel, ot_office_glass_panel_broken, ot_office_glass_panel_broken_b, ot_office_glass_panel_half, ot_office_glass_panel_half_broken, ot_office_glass_panel_quarter, slums_glass_a, slums_glass_b, stadium_glass, wall_str_06_l0_dd_a_glass
+- meshes (17): glass_breakable, glass_breakable_black, glass_microscope_slide_a_cutscene, museum_glass_floor_b_glass, ot_broken_glass_a, ot_broken_glass_b, ot_broken_glass_c, ot_glass_a, ot_office_glass_panel, ot_office_glass_panel_broken, ot_office_glass_panel_broken_b, ot_office_glass_panel_half, ot_office_glass_panel_half_broken, ot_office_glass_panel_quarter, slums_glass_a, slums_glass_b, wall_str_06_l0_dd_a_glass
 
 ### roof_destructible - ~ breakable roof section
 
@@ -3118,7 +3129,86 @@ A level places most clutter as **simple objects**: static instanced meshes the g
 - breaks into: glass shards (hazard)
 - tokens: `roof_glazing`
 - parts: frame (steel_mild, 40%); panel (glass, 60%, breakable/hazard)
-- meshes (3): hangar_b_roof_b_glass_a, hangar_b_roof_b_glass_b, hangar_b_roof_b_glass_c
+- meshes (5): hangar_b_roof_b_glass_a, hangar_b_roof_b_glass_b, hangar_b_roof_b_glass_c, museum_glass_floor, stadium_glass
+
+### fence_half - ~ half a wooden fence section (2.2 m)
+
+- **12.50 kg** as found (none), class `breakable`, panel, roll -, centre of mass (0.50, 0.50, 0.50) of the box
+- confidence **estimate**
+- flags: pierceable, breakable, flammable
+- breaks into: planks
+- note: half of fence_piece's 25 kg
+- tokens: 
+- parts: panel (wood_soft, 100%, pierceable)
+- meshes (1): dlc_fence_old_c_half_a
+
+### glass_wall - ~ glass wall panel, 2.4 x 2.6 m
+
+- **150.00 kg** as found (none), class `fixed`, panel, roll -, centre of mass (0.50, 0.50, 0.50) of the box
+- confidence **estimate**
+- flags: breakable
+- breaks into: glass shards (hazard)
+- note: 6.1 m2 of 10 mm glass at 25 kg/m2 (engineeringtoolbox.com float glass weight) = 153 kg; the thickness is the guess
+- tokens: 
+- parts: panel (glass, 100%, breakable/hazard/sharp)
+- meshes (1): museum_glass_wall_a
+
+### hay_bale_round - ~ big round hay bale, 2.1 m across, 1.2 m wide
+
+- **500.00 kg** as found (none), class `heavy`, cylinder, roll y, centre of mass (0.50, 0.50, 0.50) of the box
+- confidence **estimate**
+- flags: pierceable, flammable, rolls
+- note: 4.2 m3; a 5 x 4 ft bale weighs 245 kg (Teagasc, Bale size) = 112 kg/m3: 460 kg, denser hay more
+- tokens: 
+- parts: body (straw, 100%, pierceable)
+- meshes (1): dlc_wl_hay_bale
+
+### hay_bale_pile - ~ a pile of hay bales in one mesh
+
+- **138.00 kg** as found (none), class `heavy`, box, roll -, centre of mass (0.50, 0.50, 0.50) of the box
+- confidence **estimate**
+- flags: pierceable, flammable
+- note: six bales of hay_bale_small's 23 kg
+- tokens: 
+- parts: body (straw, 100%, pierceable)
+- meshes (1): hay_cube_pile_a
+
+### lamp_globe - ~ big hanging globe lamp, 1.1 m across
+
+- **8.00 kg** as found (none), class `loose`, sphere, roll -, centre of mass (0.50, 0.50, 0.50) of the box
+- confidence **estimate**
+- flags: breakable
+- tokens: 
+- parts: shade (polymer, 85%, breakable); its mount (steel_sheet, 15%)
+- meshes (1): office_hanging_lamp
+
+### chair_timber - ~ heavy timber chair with spikes
+
+- **20.00 kg** as found (none), class `loose`, box, roll -, centre of mass (0.50, 0.50, 0.50) of the box
+- confidence **estimate**
+- flags: handle, pierceable, flammable
+- tokens: 
+- parts: frame (wood_hard, 100%, handle/pierceable)
+- meshes (1): furniture_chair_torture_a
+
+### table_low - ~ small low wooden table
+
+- **8.00 kg** as found (none), class `loose`, box, roll -, centre of mass (0.50, 0.85, 0.50) of the box
+- confidence **estimate**
+- flags: handle, pierceable, flammable
+- tokens: 
+- parts: top (wood_hard, 85%, handle/pierceable); leg (wood_hard, 15%, handle)
+- meshes (1): furniture_mk_table
+
+### magazine_stacks - ~ a row of magazine stacks
+
+- **30.00 kg** as found (none), class `carry`, box, roll -, centre of mass (0.50, 0.50, 0.50) of the box
+- confidence **estimate**
+- flags: pierceable, flammable
+- note: 13 stacks, 42 L of drawn paper at about 0.7 kg/L
+- tokens: 
+- parts: body (paper, 100%, pierceable)
+- meshes (1): magazine_shelf_a
 
 ### awning_large - ~ large shop awning (4-5 m)
 

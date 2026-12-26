@@ -378,6 +378,10 @@ void PutDownTick(ULONGLONG now)
     }
 }
 
+// P13: two hands never open in the same update: the one that let go of this prop first, a moment ago, still counts for the throw.
+constexpr ULONGLONG kBothMs = 250;
+struct FirstOff { void* obj = nullptr; ULONGLONG ms = 0; } g_firstOff;
+
 void GripEnd(int h, const char* why)
 {
     Grip& g = g_g[h];
@@ -389,11 +393,15 @@ void GripEnd(int h, const char* why)
             // it keeps its own speed, no faster than a person throws this weight - unless the other hand still has it
             float c[3], v[3];
             const float real = PropIndexRealKg(g.obj);   // its real weight may have been written after the grip
-            const float cap = PropThrowSpeedCap(real > 0.0f ? real : g.mass, false);
+            const ULONGLONG offMs = GetTickCount64();
+            const bool both = g_firstOff.obj == g.obj && offMs - g_firstOff.ms <= kBothMs;
+            g_firstOff = FirstOff{};
+            if (g_g[1 - h].obj == g.obj) { g_firstOff = { g.obj, offMs }; }
+            const float cap = PropThrowSpeedCap(real > 0.0f ? real : g.mass, both);
             if (g_g[1 - h].obj != g.obj && cap > 0.0f && BodyGrabObjectAlive(g.obj, g.id) && BodyGrabBodyVel(g.obj, g.body, c, v) && heavy::Len(ToV(v)) > cap) {
                 const float sp = heavy::Len(ToV(v));
                 void* body = BodyGrabBodyPtr(g.obj, g.body);
-                if (body && CallSet(g_setLin, body, heavy::Mul(ToV(v), cap / sp))) { LOG("[PROP-HOLD] its speed at the let-go CAPPED %.1f -> %.1f m/s (%.1f kg)", sp, cap, g.mass); }
+                if (body && CallSet(g_setLin, body, heavy::Mul(ToV(v), cap / sp))) { LOG("[PROP-HOLD] its speed at the let-go CAPPED %.1f -> %.1f m/s (%.1f kg, %s)", sp, cap, g.mass, both ? "two hands" : "one hand"); }
             }
             // G3: let go slowly while it stands on something = it stands. The hand's last tremble is no throw.
             float w[3];
@@ -625,7 +633,7 @@ bool ExactPush(void* o, const V3* at, V3 dir, float J, Shover by)
     const bool ok = BodyGrabPushBody(o, bi, p, f);
     if (ok) { PropGuardWrote(o, by == kByRun ? propguard::kShove : by == kByKick ? propguard::kKick : propguard::kBlow, dir.y * J / M); }
     if (Known* k = Learn(o, M, GetTickCount64())) { if (by != kByBlast) { k->playerMs = GetTickCount64(); } }
-    if (by != kByBlast) { ImpactNoteTouch(o); }
+    if (by != kByBlast) { ImpactNoteTouch(o); } else { ImpactNoteOthers(o); }
     return ok;
 }
 // the palms: what each presses on now
@@ -777,23 +785,27 @@ void MissReport(uintptr_t player, int h, const float gp[3])
     }
     PropLevelHit lh;
     const bool level = PropIndexLevelAt(player, gp, &lh, 0.30f);
-    char why[384];
+    char why[512];
     const char* what;
+    bool onStatic = false;
     if (onObj && (!level || onGap <= lh.gap)) {
         PropIndexExplain(onObj, why, sizeof(why));
         what = "an object";
         ++g_sqObject;
     } else if (level) {
-        PropIndexLevelExplain(lh, why, sizeof(why));
+        PropIndexLevelExplain(player, lh, why, sizeof(why));
         onGap = lh.gap;
         what = lh.simple ? "a static mesh" : "level geometry";
+        onStatic = lh.simple;
         ++g_sqStatic;
     } else {
         ++g_sqNothing;
         what = nullptr;
     }
-    if (g_missLines >= 80) { return; }
-    ++g_missLines;
+    // BK2: a hand on a static mesh has lines of its own - in test 15 the 80 were gone at 08:50:35, nineteen minutes before the refused blocks
+    static unsigned s_staticLines = 0;
+    if (onStatic ? s_staticLines >= 80 : g_missLines >= 80) { return; }
+    ++(onStatic ? s_staticLines : g_missLines);
     char nearTxt[160] = "no prop in the index within 1.8 m";
     if (nearOk) {
         std::snprintf(nearTxt, sizeof(nearTxt), "the nearest prop: %s '%s' (%s) %.2f m", nh[0].cls, nh[0].mesh, (nh[0].kind & propidx::kRunning) ? "running" : "frozen",
@@ -808,8 +820,10 @@ void MissReport(uintptr_t player, int h, const float gp[3])
 }
 void SqueezeSummary(ULONGLONG now)
 {
-    if (now - g_sqSumMs < 30000) { return; }
-    if (g_sqSumMs && g_sqPresses) {
+    if (now - g_sqSumMs < 120000) { return; }   // it was every 30 s, changed or not
+    static unsigned s_told = 0;
+    if (g_sqSumMs && g_sqPresses != s_told) {
+        s_told = g_sqPresses;
         const unsigned missed = g_sqStatic + g_sqObject + g_sqNothing;
         LOG("[HEAVY] SQUEEZES (session) - %u presses with no prop in reach: %u took something else (a weapon, the light hold, a body, the climb), %u on "
             "a static mesh / level, %u on an object, %u on NOTHING (%.0f%% of the misses) | %u statics swapped into props", g_sqPresses, g_sqTook, g_sqStatic,
@@ -915,14 +929,14 @@ void Candidate(uintptr_t player, int h, ULONGLONG now)
             if (PropIndexLevelAt(player, gp, &lh, 0.12f) && lh.simple && lh.dyn >= 0 && lh.gap <= 0.08f) {
                 const char* why = "";
                 const bool ok = PropIndexSwapStatic(player, lh, &why);
-                if ((ok || std::strcmp(why, "already swapped") != 0) && g_swapLines < 80) {
+                if ((ok || why[0]) && g_swapLines < 80) {
                     ++g_swapLines;
                     // [PROBE: PROPS] gate=heavy_props  site=FLAT  log-only=no
-                    LOG("[PROPS] SWAP %s hand - static '%s' skin '%s' (simple object #%d, %s list) %.2f m from the palm: %s%s", h ? "LEFT" : "RIGHT", lh.mesh,
-                        lh.skin, lh.id, PropIndexDynScope(lh) == 2 ? "OUR clutter" : "the game's", lh.gap,
+                    LOG("[PROPS] SWAP %s hand - static '%s' skin '%s' (simple object #%d, %s) %.2f m from the palm: %s%s", h ? "LEFT" : "RIGHT", lh.mesh,
+                        lh.skin, lh.id, PropIndexListText(player, PropIndexDynScope(lh)), lh.gap,   // P16: the list by the map
                         ok ? "NOW A PHYSICS OBJECT - squeeze to take it" : "*** not swapped: ", ok ? "" : why);
                 }
-                if (ok) { ++g_sqSwaps; }
+                if (ok) { ++g_sqSwaps; PropIndexStackTaken(lh); }
             }
         }
         g_missSq[h] = sqDown;
@@ -976,7 +990,7 @@ bool ApplyBlow(void* o, V3 at, V3 dir, float toolKg, float vClose, float impulse
     if (ok) { PropGuardWrote(o, propguard::kBlow); }
     Known* k = Learn(o, M, GetTickCount64());
     if (k && player) { k->playerMs = GetTickCount64(); }
-    if (player) { ImpactNoteTouch(o); }
+    if (player) { ImpactNoteTouch(o); } else { ImpactNoteOthers(o); }   // PX1: a blast, a zombie walking into it
     if (g_strikeLines < 120) {
         ++g_strikeLines;
         // [PROBE: HEAVY] gate=heavy_props  site=FLAT  log-only=no
@@ -1123,7 +1137,7 @@ void KnownTick(ULONGLONG now)
         }
         // the player's while it moves (impact's linger is 5 s; a drum rolling off a ledge takes longer)
         const float sp = heavy::Len(v);
-        if (k.playerMs && now - k.playerMs < 60000 && sp > 1.0f && now - k.noteMs >= 1000) { k.noteMs = now; ImpactNoteTouch(k.obj); }
+        if (k.playerMs && now - k.playerMs < 60000 && sp > 1.0f && now - k.noteMs >= 1000) { k.noteMs = now; ImpactNoteMoving(k.obj); }
         if (sp < 0.2f) { k.rollSaid = false; }
         k.prevV = v;
         k.prevW = w;
@@ -1697,6 +1711,7 @@ bool Blasted(const PropHit& p, const PropBlast& b, V3 away, float d, V3 c)
     const bool big = m2 >= 1.0f;
     const V3 dir = big && heavy::Len(level) > 0.5f ? heavy::Norm({ level.x, 0.1f, level.z }) : heavy::Norm(heavy::Add(face, { 0.0f, 0.3f, 0.0f }));
     const V3 at = { c.x - dir.x * 0.5f * (mx[0] - mn[0]), c.y + 0.25f * (mx[1] - mn[1]), c.z - dir.z * 0.5f * (mx[2] - mn[2]) };
+    ImpactNoteOthers(p.obj);   // PX1: a loose one flies by the engine's own push
     if (!(p.kind & propidx::kRunning)) { return WakeAndBlow(p.obj, at, dir, 0.0f, 0.0f, J, false, "the game's blast", kByBlast, big) == 1; }
     for (AfterBlast& a : g_after) {
         if (a.obj && a.obj != p.obj) { continue; }
@@ -1770,7 +1785,7 @@ void BlastTick(ULONGLONG now)
     PropGuardBlast(bp, 12.0f);
     int woken = 0;
     for (Frozen& f : g_fz) {
-        if (f.obj && !BodyGrabObjectAlive(f.obj, f.id)) { f = Frozen{}; }
+        if (f.obj && !PhysAlive(f.obj, f.id, physguard::kBlastFrozen)) { f = Frozen{}; }   // PF3: named when refused
         if (!f.obj) { continue; }
         const float* mn = f.wmn;
         const float* mx = f.wmx;

@@ -12,12 +12,13 @@
 #include "climbing.h"       // ClimbOwnsArms
 #include "camhook.h"        // CamHookGetRenderedViewMatrix: the eyes
 #include "controllers.h"
-#include "fistswap.h"       // FistSwapDroppedType
+#include "fistswap.h"       // FistSwapDroppedType, WeaponSlotOccupied, WeaponHolsterTuning
 #include "gravglove_logic.h"
 #include "handcarry.h"      // HandCarryObjWorld
 #include "handcoll.h"       // HandCollisionWorldPos
 #include "heavyprop_logic.h" // LatePress
 #include "lidhand.h"
+#include "lidhand_logic.h"  // lidhand::ItemKind - the loot pull's kinds
 #include "physworld.h"      // PhysWorldRayOwner
 #include "pushgrab.h"       // PushGrabIsEnemy, PushGrabSessionSolo
 #include "reload.h"         // ReloadLooseMag* (public test 2 W2: the dropped mag), ReloadHandRight
@@ -33,6 +34,7 @@ namespace dlvr {
 bool GravityGloves = true;
 bool GravityGloveArc = true;
 bool GravityGloveHalo = true;
+bool GravityGloveLoot = true;
 
 namespace {
 
@@ -104,10 +106,41 @@ void* const kMag = &g_magTag;
 bool IsMag(const void* o) { return o == kMag; }
 int MagHand() { return ReloadHandRight() ? 0 : 1; }
 
-struct Thing { void* obj = nullptr; int id = -1; char mesh[64] = {}; };
+// ---- the loot pull's candidates (Jay 2026-12-23): written by the HUD thread (GravGloveLootNearby), copied once a tick by the game thread ----
+struct Loot { void* obj = nullptr; int kind = -1; int id = -1; float p[3] = {}; };   // id: its engine id at the gather (GL2), -1 = not read
+constexpr int kMaxLoot = 48;
+SRWLOCK g_lootLock = SRWLOCK_INIT;
+Loot g_lootPub[kMaxLoot];
+int g_nLootPub = 0;
+ULONGLONG g_lootPubMs = 0;
+volatile LONG64 g_lootDueMs = 0;
+Loot g_loot[kMaxLoot];   // game thread: this tick's copy
+int g_nLoot = 0;
+void LootSnapshot(ULONGLONG ms)
+{
+    g_nLoot = 0;
+    if (!GravityGloveLoot || !TryAcquireSRWLockShared(&g_lootLock)) { return; }
+    if (ms - g_lootPubMs < 400) { g_nLoot = g_nLootPub; for (int i = 0; i < g_nLoot; ++i) { g_loot[i] = g_lootPub[i]; } }
+    ReleaseSRWLockShared(&g_lootLock);
+}
+unsigned g_lootSwapped = 0;   // GL2: loot that was no longer the item of its gather (since the last line)
+const Loot* LootOf(const void* o)
+{
+    for (int i = 0; i < g_nLoot; ++i) { if (g_loot[i].obj == o) { return &g_loot[i]; } }
+    return nullptr;
+}
+
+struct Thing { void* obj = nullptr; int id = -1; int kind = -1; char mesh[64] = {}; };   // kind >= 0: a loot item (lidhand's kind), taken by lidhand
 bool Alive(const Thing& t)
 {
     if (IsMag(t.obj)) { float p[3]; return ReloadLooseMagWorld(p); }
+    if (t.kind >= 0) {   // GL2: still the item it was at the gather - the same kind AND the same engine id, not being destroyed
+        int id = -1;
+        bool dying = false;
+        const bool read = t.id >= 0 && LidHandObjIdentity(t.obj, &id, &dying);
+        if (!glove::SameLoot(t.id, read, id, dying)) { ++g_lootSwapped; return false; }
+        return t.obj && LidHandGloveEligible(t.obj, t.kind);
+    }
     return t.obj && BodyGrabObjectAlive(t.obj, t.id);
 }
 bool SetVel(void* o, const float v[3])
@@ -152,17 +185,24 @@ struct Side {
     ULONGLONG takeAt = 0;             // asked for: does the hand have it?
     void* pend = nullptr;             // found, not shown yet (kDwellMs)
     ULONGLONG pendMs = 0;
+    bool pendLow = false;             // it lies lower than the palm (GV2)
     bool down = false;                // the arm hangs: the gloves rest
     ULONGLONG downMs = 0;             // since when
+    ULONGLONG lockMs = 0, okMs = 0;   // HP6: shown since; the last look that found it
+    ULONGLONG gapMs = 0;              // ... the first look since then that did not, 0 = none
+    char gapWhy[120] = {};
+    bool slotSaid = false;
 } g_s[2];
 
 volatile LONG g_cand[2] = {}, g_claim[2] = {}, g_fly[2] = {}, g_open[2] = {};   // g_open: a claim that is over, its grip still closed
 volatile LONG g_magCand[2] = {};   // public test 2 W2: the candidate is the dropped mag (reload.cpp gives the press up for it)
 volatile LONG64 g_candMs[2] = {};
+volatile LONG g_taken[2] = {};     // GV1: this closed grip found a lock, and another layer owns it
 
 bool Origin(void* o, V3* p)
 {
     if (IsMag(o)) { float q[3]; if (!ReloadLooseMagWorld(q)) { return false; } *p = ToV(q); return true; }
+    if (const Loot* l = LootOf(o)) { *p = ToV(l->p); return true; }   // a loot item: its box middle, from the game's gather
     float M[12];
     if (!HandCarryObjWorld(o, M)) { return false; }
     *p = { M[3], M[7], M[11] };
@@ -177,7 +217,27 @@ bool Clear(uintptr_t player, V3 from, V3 to, const void* o)
 }
 
 struct Foe { V3 chest; float m; };
+// PO4 (round 17): both hands asked the level for the same enemies from the same feet in the same update. One list an update now, shared.
+unsigned g_tickN = 0;                    // GravGloveTick's count
+struct FoeList { unsigned tick = 0; uintptr_t player = 0; V3 feet; int n = 0; Foe f[32]; } g_foes;
+unsigned g_foeAsked = 0, g_foeShared = 0;   // since the last line
+int FoesRead(uintptr_t player, V3 feet, Foe* out, int cap);
 int Foes(uintptr_t player, V3 feet, Foe* out, int cap)
+{
+    ++g_foeAsked;
+    if (g_foes.tick != g_tickN || g_foes.player != player || g_foes.feet.x != feet.x || g_foes.feet.y != feet.y || g_foes.feet.z != feet.z) {
+        g_foes.tick = g_tickN;
+        g_foes.player = player;
+        g_foes.feet = feet;
+        g_foes.n = FoesRead(player, feet, g_foes.f, 32);
+    } else {
+        ++g_foeShared;
+    }
+    const int n = g_foes.n < cap ? g_foes.n : cap;
+    for (int i = 0; i < n; ++i) { out[i] = g_foes.f[i]; }
+    return n;
+}
+int FoesRead(uintptr_t player, V3 feet, Foe* out, int cap)
 {
     void* ais[32];
     const float c[3] = { feet.x, feet.y, feet.z };
@@ -202,7 +262,7 @@ bool Look(uintptr_t player, int h, V3 palm, V3 way, const Foe* foes, int nf, Thi
     float cam[12];
     unsigned age = 0;
     const bool eyes = CamHookGetRenderedViewMatrix(cam, &age) && age < 500;
-    struct Cand { void* o; float s; V3 p; } best[4];
+    glove::Cand best[4];
     int nb = 0;
     for (int i = 0; i < n; ++i) {
         void* o = reinterpret_cast<void*>(objs[i]);
@@ -212,10 +272,17 @@ bool Look(uintptr_t player, int h, V3 palm, V3 way, const Foe* foes, int nf, Thi
         const float stay = o == g_s[h].t.obj ? glove::Score(palm, way, p, true) : -1.0f;
         if (plain < 0.0f && stay < 0.0f) { continue; }
         const float s = plain >= 0.0f ? plain : 1000.0f + stay;   // in by the magnet only: behind everything in the cone
-        if (nb == 4 && best[3].s <= s) { continue; }
-        int at = nb < 4 ? nb++ : 3;
-        for (; at > 0 && best[at - 1].s > s; --at) { best[at] = best[at - 1]; }
-        best[at] = { o, s, p };
+        glove::Put(best, nb, 4, g_s[h].t.obj, { o, s, p });
+    }
+    {   // HP6: what glows is scored by itself. At 6.7 m the ball above ends 25 degrees off the aim, the magnet at 40.
+        const Thing& g = g_s[h].t;
+        bool in = false;
+        for (int i = 0; i < nb; ++i) { in = in || best[i].o == g.obj; }
+        V3 p;
+        if (g.obj && !in && !IsMag(g.obj) && g.kind < 0 && Alive(g) && LidHandIsDroppedItem(g.obj) && g.obj != LidHandCarriedItem(0) && g.obj != LidHandCarriedItem(1) && Origin(g.obj, &p)) {
+            const float s = glove::CandScore(glove::Score(palm, way, p, false), glove::Score(palm, way, p, true));
+            if (s >= 0.0f) { glove::Put(best, nb, 4, g.obj, { g.obj, s, p }); }
+        }
     }
     {   // the dropped mag: a candidate like any thing, for the hand that reloads
         V3 p;
@@ -223,13 +290,18 @@ bool Look(uintptr_t player, int h, V3 palm, V3 way, const Foe* foes, int nf, Thi
         if (h == MagHand() && g_s[1 - h].t.obj != kMag && ReloadLooseMagWorld(q)) {
             p = ToV(q);
             const float plain = glove::Score(palm, way, p, false), stay = g_s[h].t.obj == kMag ? glove::Score(palm, way, p, true) : -1.0f;
-            const float s = plain >= 0.0f ? plain : stay >= 0.0f ? 1000.0f + stay : -1.0f;
-            if (s >= 0.0f && !(nb == 4 && best[3].s <= s)) {
-                int at = nb < 4 ? nb++ : 3;
-                for (; at > 0 && best[at - 1].s > s; --at) { best[at] = best[at - 1]; }
-                best[at] = { kMag, s, p };
-            }
+            const float s = glove::CandScore(plain, stay);
+            if (s >= 0.0f) { glove::Put(best, nb, 4, g_s[h].t.obj, { kMag, s, p }); }
         }
+    }
+    // the loot pull: what the game's gather found (chest items in an open container, placed pickups), scored like any thing
+    for (int i = 0; i < g_nLoot; ++i) {
+        const Loot& l = g_loot[i];
+        if (l.obj == g_s[1 - h].t.obj || l.obj == LidHandCarriedItem(0) || l.obj == LidHandCarriedItem(1)) { continue; }
+        const V3 p = ToV(l.p);
+        const float plain = glove::Score(palm, way, p, false), stay = l.obj == g_s[h].t.obj ? glove::Score(palm, way, p, true) : -1.0f;
+        const float s = glove::CandScore(plain, stay);
+        if (s >= 0.0f) { glove::Put(best, nb, 4, g_s[h].t.obj, { l.obj, s, p }); }
     }
     {   // the magnet and the pile (glove::PileChoice): what glows stays first unless a thing in its pile scores clearly better
         int cur = -1;
@@ -238,7 +310,7 @@ bool Look(uintptr_t player, int h, V3 palm, V3 way, const Foe* foes, int nf, Thi
         float ss[4];
         for (int i = 0; i < nb; ++i) { pp[i] = best[i].p; ss[i] = best[i].s; }
         const int pick = glove::PileChoice(pp, ss, nb, cur);
-        if (pick > 0) { const Cand c = best[pick]; for (int i = pick; i > 0; --i) { best[i] = best[i - 1]; } best[0] = c; }
+        if (pick > 0) { const glove::Cand c = best[pick]; for (int i = pick; i > 0; --i) { best[i] = best[i - 1]; } best[0] = c; }
     }
     // test 8: what glows failed a check below (behind something, an enemy in front) - a thing outside its pile is no switch: it is
     // lost, and a far one is found again with a fresh dwell
@@ -253,10 +325,20 @@ bool Look(uintptr_t player, int h, V3 palm, V3 way, const Foe* foes, int nf, Thi
         for (int k = 0; k < nf && !foe; ++k) { foe = glove::FoeFirst(palm, way, foes[k].chest, d); }
         if (foe) { continue; }
         Thing t;
-        t.obj = best[i].o;
+        t.obj = const_cast<void*>(best[i].o);
+        const Loot* loot = IsMag(t.obj) ? nullptr : LootOf(t.obj);
         if (IsMag(t.obj)) {
             t.id = -2;
             std::snprintf(t.mesh, sizeof(t.mesh), "the dropped mag");
+        } else if (loot) {
+            t.id = loot->id >= 0 ? loot->id : -3;   // GL2: the gather's id, checked by Alive(); -3 = none read (the kind check alone, as before)
+            t.kind = loot->kind;
+            if (!LidHandGloveEligible(t.obj, t.kind)) { continue; }
+            if (!SkinReady() || !ReadStr(g_mesh, t.obj, t.mesh, sizeof(t.mesh)) || !t.mesh[0]) {
+                std::snprintf(t.mesh, sizeof(t.mesh), "a %s item", LidHandKindName(t.kind));
+            }
+            // an item inside an open container: the container's own walls would block the ray - the open lid is the check
+            if (t.kind == static_cast<int>(lidhand::ItemKind::Chest)) { *out = t; return true; }
         } else {
             if (SkinReady()) { ReadStr(g_mesh, t.obj, t.mesh, sizeof(t.mesh)); }
             if (!BodyGrabObjectId(t.obj, &t.id) || !glove::Wanted(FistSwapDroppedType(t.obj), t.mesh)) { continue; }
@@ -268,6 +350,32 @@ bool Look(uintptr_t player, int h, V3 palm, V3 way, const Foe* foes, int nf, Thi
     return false;
 }
 
+// HP6: which check what glows did not pass, with its numbers.
+glove::Fail CurFail(uintptr_t player, int h, V3 palm, V3 way, const Foe* foes, int nf, char* out, size_t n)
+{
+    const Thing& g = g_s[h].t;
+    V3 p;
+    if (!Alive(g) || g.obj == LidHandCarriedItem(0) || g.obj == LidHandCarriedItem(1) || !Origin(g.obj, &p)) { std::snprintf(out, n, "it is gone, or in a hand"); return glove::Fail::Gone; }
+    const float d = glove::Len(glove::Sub(p, palm)), off = glove::OffDeg(palm, way, p), lim = glove::ConeDeg(d) + glove::kStayDeg;
+    glove::Fail f = glove::MagnetFail(palm, way, p);
+    for (int k = 0; k < nf && f == glove::Fail::None; ++k) { if (glove::FoeFirst(palm, way, foes[k].chest, d)) { f = glove::Fail::Foe; } }
+    float cam[12];
+    unsigned age = 0;
+    if (f == glove::Fail::None && !Clear(player, palm, p, g.obj) && !(CamHookGetRenderedViewMatrix(cam, &age) && age < 500 && Clear(player, { cam[3], cam[7], cam[11] }, p, g.obj))) { f = glove::Fail::Behind; }
+    const char* w = f == glove::Fail::Near ? "NEAR: the hand is at it" : f == glove::Fail::Far ? "FAR: out of the magnet's reach" : f == glove::Fail::Angle ? "ANGLE: out of the magnet"
+                  : f == glove::Fail::Foe ? "ENEMY in front of the palm" : f == glove::Fail::Behind ? "BEHIND something" : "passed over by the look";
+    std::snprintf(out, n, "%s (%.0f deg off the aim of %.0f, %.2f m of %.1f)", w, off, lim, d, glove::kMaxM + glove::kStayFarM);
+    return f;
+}
+
+void Lost(int h, const char* why)   // a lock that ends without a hold always says why
+{
+    static LONG s_lostN = 0;
+    if (InterlockedIncrement(&s_lostN) <= 200) {
+        // [PROBE: GLOVE] gate=gravity_gloves  site=HEADSET  log-only=yes
+        LOG("[GLOVE] %s hand LOST '%s' after %llu ms: %s", Name(h), g_s[h].t.mesh, g_s[h].lockMs ? GetTickCount64() - g_s[h].lockMs : 0ull, why);
+    }
+}
 void End(int h, const char* why)
 {
     Side& s = g_s[h];
@@ -276,17 +384,21 @@ void End(int h, const char* why)
     s.t = Thing{};
     s.st = St::Idle;
     s.takeAt = 0;
+    s.lockMs = s.okMs = s.gapMs = 0;
+    s.slotSaid = false;
     InterlockedExchange(&g_cand[h], 0);
     InterlockedExchange(&g_magCand[h], 0);
     InterlockedExchange(&g_fly[h], 0);
     if (InterlockedExchange(&g_claim[h], 0)) { InterlockedExchange(&g_open[h], 1); }
 }
 
+// HP6: a slot that holds something, the hand inside its plain radius (it was: any slot, full or empty, within 0.18 m).
 bool AtHolster(int h)
 {
+    if (VestZoneOf(h) >= 0 && VestFreeZoneOf(h) < 0) { return true; }
     float d[8];
-    if (VestZoneOf(h) >= 0) { return true; }
-    if (WeaponSlotDistances(h, d)) { for (float x : d) { if (x >= 0.0f && x < 0.18f) { return true; } } }
+    if (!WeaponSlotDistances(h, d)) { return false; }
+    for (int i = 0; i < 8; ++i) { if (glove::AtFullSlot(d[i], glove::SlotReachM(i, h, WeaponHolsterTuning[i][9]), WeaponSlotOccupied(i))) { return true; } }
     return false;
 }
 
@@ -310,7 +422,17 @@ void HandTick(uintptr_t player, int h, V3 feet, V3 handVel, double now, ULONGLON
         }
         if (s.takeAt) {
             if (IsMag(s.t.obj) && !Alive(s.t)) { End(h, "the mag is in the hand (the reload caught it)"); return; }
-            if (ms - s.takeAt > 600) { End(h, Alive(s.t) ? "*** the hand did not get it ***" : "in the hand"); }
+            if (s.t.kind >= 0) {   // the loot pull: lidhand's take says how it went
+                const char* why = "";
+                const int r = LidHandGloveResult(h, &why);
+                if (r < 0) {
+                    char b[160];
+                    std::snprintf(b, sizeof(b), "*** lidhand refused the pull: %s ***", why);
+                    End(h, b);
+                    return;
+                }
+            }
+            if (ms - s.takeAt > glove::kTakeOverMs) { End(h, Alive(s.t) ? "*** the hand did not get it ***" : "in the hand"); }
             return;
         }
         V3 p;
@@ -348,6 +470,10 @@ void HandTick(uintptr_t player, int h, V3 feet, V3 handVel, double now, ULONGLON
     }
 
     Foe foes[32];
+    float cam[12];
+    unsigned camAge = 0;
+    const bool camOk = CamHookGetRenderedViewMatrix(cam, &camAge) && camAge < 500;
+    const V3 aim = camOk ? glove::AimWay(way, { cam[3], cam[7], cam[11] }, palm) : way;   // test 8: where the hand reaches
     if (s.st == St::Held) {
         V3 p;
         if (!InterlockedCompareExchange(&g_claim[h], 0, 0)) { End(h, "let go"); return; }
@@ -364,12 +490,36 @@ void HandTick(uintptr_t player, int h, V3 feet, V3 handVel, double now, ULONGLON
             End(h, why);
             return;
         }
-        if (ms - s.scan > 120) {
+        if (m != glove::Move::Yank && ms - s.scan > 120) {   // a yank goes away from the enemy: it is never broken off
             s.scan = ms;
             const int nf = Foes(player, feet, foes, 32);
-            for (int k = 0; k < nf; ++k) { if (foes[k].m < glove::kFoeNearM) { End(h, "an enemy is too near: a fist again"); return; } }
+            for (int k = 0; k < nf; ++k) {
+                if (glove::FoeEndsHold(palm, aim, foes[k].chest, foes[k].m, d)) {
+                    End(h, glove::HandAtFoe(palm, foes[k].chest) ? "the hand is at an enemy: a fist again" : "an enemy is in front of the palm: a fist again");
+                    return;
+                }
+            }
         }
         if (m != glove::Move::Yank || d > glove::kMaxM + 1.5f) { return; }
+        if (s.t.kind >= 0) {   // THE LOOT PULL: lidhand takes it now and flies it from where it lies into this closed hand
+            constexpr double kLootFlightMs = 250.0;   // upstream 1.2.5's flight
+            if (!LidHandGloveTake(h, s.t.obj, s.t.kind, kLootFlightMs)) { End(h, "*** lidhand refused the pull (the hand holds something, or a take is pending) ***"); return; }
+            GlowOff(s.glow);
+            s.st = St::Fly;
+            s.at = now;
+            s.flight = kLootFlightMs / 1000.0;
+            s.startM = d;
+            s.takeAt = ms;
+            InterlockedExchange(&g_fly[h], 1);
+            InterlockedExchange(&g_claim[h], 0);
+            InterlockedExchange(&g_open[h], 1);
+            PulseController(Pad(h), 0.8f, 60);
+            if (Say()) {
+                // [PROBE: GLOVE] gate=gravity_glove_loot  site=HEADSET  log-only=no
+                LOG("[GLOVE] %s hand PULLS LOOT '%s' (%s) from %.2f m: handed to lidhand's take, flying %.0f ms", Name(h), s.t.mesh, LidHandKindName(s.t.kind), d, kLootFlightMs);
+            }
+            return;
+        }
         const bool mag = IsMag(s.t.obj);
         s.stuck = !mag && StabStickHolds(s.t.obj);
         if (s.stuck && !StabStickFree(s.t.obj)) { End(h, "*** it is stuck and does not come out ***"); return; }
@@ -409,24 +559,29 @@ void HandTick(uintptr_t player, int h, V3 feet, V3 handVel, double now, ULONGLON
         if (Say()) { V3 p; const float d = Origin(s.t.obj, &p) ? glove::Len(glove::Sub(p, palm)) : -1.0f; LOG("[GLOVE] %s hand takes hold of '%s' from %.2f m", Name(h), s.t.mesh, d); }
         return;
     }
-    if (InterlockedCompareExchange(&g_claim[h], 0, 0)) { End(h, nullptr); }   // claimed as the glow went out
-    if (free_ != 1) { s.pend = nullptr; if (s.t.obj && (free_ == 0 || ms - s.scan > 400)) { End(h, nullptr); } return; }   // a closing hand keeps it a moment: the pad's press is on its way
-    if (ms - s.scan < 120) { return; }
+    if (InterlockedCompareExchange(&g_claim[h], 0, 0)) {   // claimed as the glow went out
+        if (Say()) { LOG("[GLOVE] %s hand: the grip came too late, the lock had just ended", Name(h)); }
+        End(h, nullptr);
+    }
+    if (free_ != 1) {
+        s.pend = nullptr;
+        if (s.t.obj && (free_ == 0 || ms - s.scan > 400)) { Lost(h, glove::EndWhy(free_, InterlockedCompareExchange(&g_taken[h], 0, 0) != 0)); End(h, nullptr); }
+        return;
+    }   // a closing hand keeps it a moment: the pad's press is on its way
+    if (!glove::ScanDue(ms - s.scan, s.pend != nullptr, s.pendLow, ms - s.pendMs)) { return; }
     s.scan = ms;
     Thing t;
     const int nf = Foes(player, feet, foes, 32);
     RigLegs legs;                                        // in the air and on a wall every grip is for the climb
-    float cam[12];
-    unsigned camAge = 0;
-    const bool camOk = CamHookGetRenderedViewMatrix(cam, &camAge) && camAge < 500;
-    const bool down = camOk && glove::ArmDown({ cam[3], cam[7], cam[11] }, palm);
+    const bool down = camOk && glove::ArmDown({ cam[3], cam[7], cam[11] }, palm, s.down);
     if (down != s.down) {
         s.down = down;
         s.downMs = ms;
         static LONG s_downN = 0;
-        if (InterlockedIncrement(&s_downN) <= 40) {
+        if (camOk && InterlockedIncrement(&s_downN) <= 60) {
             // [PROBE: GLOVE] gate=gravity_gloves  site=HEADSET  log-only=no
-            LOG("[GLOVE] %s arm %s (the hand %.2f m below the eyes)%s", Name(h), down ? "DOWN: the gloves rest" : "up again: the gloves look", cam[7] - palm.y,
+            LOG("[GLOVE] %s arm %s (the hand %.2f m below the eyes, %.2f m out)%s", Name(h), down ? "DOWN: the gloves rest" : "up again: the gloves look", cam[7] - palm.y,
+                glove::Len({ palm.x - cam[3], 0.0f, palm.z - cam[11] }),
                 down && s.t.obj ? " - what glowed is let go" : "");
         }
     }
@@ -434,37 +589,79 @@ void HandTick(uintptr_t player, int h, V3 feet, V3 handVel, double now, ULONGLON
     // a thing already shown stays through a short dip of the arm (kArmDownMs); nothing new is found with the arm down
     const bool restNow = down && (!s.t.obj || ms - s.downMs >= glove::kArmDownMs);
     const float hv = glove::Len(s.hand.Vel());
-    const char* offWhy = hv > (s.t.obj ? glove::kKeepMps : glove::kCalmMps) ? "the hand moves fast" : restNow ? "the arm is down" : AtHolster(h) ? "at a holster"
-                       : !RigLegsRead(&legs) || !legs.onFoot ? "not on foot" : LeapInAir() ? "in the air" : ClimbOwnsArms() ? "climbing" : nullptr;
-    for (int k = 0; k < nf && !offWhy; ++k) { if (foes[k].m < glove::kFoeNearM) { offWhy = "an enemy is near"; } }
-    const V3 aim = camOk ? glove::AimWay(way, { cam[3], cam[7], cam[11] }, palm) : way;   // test 8: where the hand reaches
-    const bool seen = !offWhy && Look(player, h, palm, aim, foes, nf, &t);
-    if (!seen) {
-        s.pend = nullptr;
-        if (s.t.obj) {
-            static LONG s_lostN = 0;
-            if (InterlockedIncrement(&s_lostN) <= 60) {
-                // [PROBE: GLOVE] gate=gravity_gloves  site=HEADSET  log-only=yes
-                LOG("[GLOVE] %s hand LOST '%s': %s", Name(h), s.t.mesh, offWhy ? offWhy : "out of the magnet (or behind something / an enemy in front)");
-            }
-            End(h, nullptr);
-        }
-        return;
+    const bool slot = AtHolster(h);
+    if (slot && s.t.obj && !s.slotSaid) {
+        s.slotSaid = true;
+        static LONG s_slotN = 0;
+        // [PROBE: GLOVE] gate=gravity_gloves  site=HEADSET  log-only=no
+        if (InterlockedIncrement(&s_slotN) <= 60) { LOG("[GLOVE] %s hand at a full slot: the lock on '%s' STAYS, a press inside the slot's radius is the slot's", Name(h), s.t.mesh); }
     }
-    if (t.obj != s.t.obj || t.id != s.t.id) {
-        if (!s.t.obj) {                                  // nothing shown yet: the same thing for kDwellMs first (Jay: "more intentional")
-            if (t.obj != s.pend) { s.pend = t.obj; s.pendMs = ms; return; }
-            if (ms - s.pendMs < glove::kDwellMs) { return; }
-        }
+    const char* offWhy = hv > (s.t.obj ? glove::kKeepMps : glove::kCalmMps) ? "the hand moves fast" : restNow ? "the arm is down" : slot && !s.t.obj ? "at a holster"
+                       : !RigLegsRead(&legs) || !legs.onFoot ? "not on foot" : LeapInAir() ? "in the air" : ClimbOwnsArms() ? "climbing" : nullptr;
+    for (int k = 0; k < nf && !offWhy; ++k) { if (glove::HandAtFoe(palm, foes[k].chest)) { offWhy = "the hand is at an enemy"; } }
+    float foeM = 99.0f;
+    for (int k = 0; k < nf; ++k) { foeM = std::fmin(foeM, foes[k].m); }
+    const bool seen = !offWhy && Look(player, h, palm, aim, foes, nf, &t);
+    const bool same = seen && t.obj == s.t.obj && t.id == s.t.id;
+    float apart = -1.0f;
+    if (s.t.obj && !same) {
         V3 a, b;
-        const float apart = s.t.obj && Origin(s.t.obj, &a) && Origin(t.obj, &b) ? glove::Len(glove::Sub(a, b)) : -1.0f;
+        apart = seen && Origin(s.t.obj, &a) && Origin(t.obj, &b) ? glove::Len(glove::Sub(a, b)) : -1.0f;
+        if (!seen || glove::FarSwitch(apart)) {          // no switch in a pile: what glowed did not pass this look
+            char why[240];
+            glove::Fail f = glove::Fail::Gone;
+            if (offWhy) { std::snprintf(why, sizeof(why), "%s", offWhy); } else { f = CurFail(player, h, palm, aim, foes, nf, why, sizeof(why)); }
+            bool next = false;                           // GV2b: another thing further off waits its own time, from the look that first found it
+            if (seen) {
+                V3 p;
+                const bool low = Origin(t.obj, &p) && glove::Low(palm, p);
+                if (t.obj != s.pend) { s.pend = t.obj; s.pendMs = ms; }
+                s.pendLow = low;
+                next = ms - s.pendMs >= glove::DwellMs(low);
+            } else {
+                s.pend = nullptr;
+            }
+            if (!next && glove::GapKeeps(f, ms - s.okMs)) {   // HP6: one look that misses is no loss yet
+                if (!s.gapMs) { s.gapMs = ms; std::snprintf(s.gapWhy, sizeof(s.gapWhy), "%.110s", why); }
+                return;
+            }
+            const size_t at = std::strlen(why);
+            if (seen && at + 1 < sizeof(why)) { std::snprintf(why + at, sizeof(why) - at, " | '%s' is in the cone, %.2f m from it", t.mesh, apart); }
+            Lost(h, why);
+            End(h, nullptr);
+            apart = -1.0f;
+        }
+    }
+    if (!seen) { s.pend = nullptr; return; }
+    if (same && s.gapMs) {
+        static LONG s_gapN = 0;
+        // [PROBE: GLOVE] gate=gravity_gloves  site=HEADSET  log-only=no
+        if (InterlockedIncrement(&s_gapN) <= 100) { LOG("[GLOVE] %s hand KEPT '%s' over a gap of %llu ms: %s", Name(h), s.t.mesh, ms - s.okMs, s.gapWhy); }
+    }
+    if (same) { s.okMs = ms; s.gapMs = 0; }
+    if (!same) {
+        if (!s.t.obj) {                                  // nothing shown yet: the same thing for kDwellMs first (Jay: "more intentional")
+            V3 p;
+            const bool low = Origin(t.obj, &p) && glove::Low(palm, p);
+            if (t.obj != s.pend) { s.pend = t.obj; s.pendMs = ms; s.pendLow = low; return; }
+            s.pendLow = low;
+            if (ms - s.pendMs < glove::DwellMs(low)) { return; }
+        }
+        V3 q = palm;
+        const bool at_ = Origin(t.obj, &q);
+        const float far_ = at_ ? glove::Len(glove::Sub(q, palm)) : 0.0f, off = at_ ? glove::OffDeg(palm, aim, q) : 0.0f;
         if (Say()) {
             // [PROBE: GLOVE] gate=gravity_gloves  site=HEADSET  log-only=no
             if (apart >= 0.0f) { LOG("[GLOVE] %s hand SWITCHES in a pile: '%s' -> '%s' (%.2f m apart)", Name(h), s.t.mesh, t.mesh, apart); }
-            else { LOG("[GLOVE] %s hand LOCKS ON '%s' after %llu ms of pointing (%s)", Name(h), t.mesh, ms - s.pendMs, GravityGloveHalo ? "a halo" : "its glow"); }
+            else { LOG("[GLOVE] %s hand LOCKS ON '%s' after %llu ms of pointing (%s)%s, %.0f deg off the aim at %.1f m, the cone %.0f%s", Name(h), t.mesh, ms - s.pendMs, GravityGloveHalo ? "a halo" : "its glow",
+                     s.pendLow ? ", lower than the palm" : "", off, far_, glove::ConeDeg(far_, s.pendLow),
+                     foeM < glove::kFoeNearM ? " | with an ENEMY BESIDE the player" : ""); }
         }
         s.pend = nullptr;
         s.t = t;
+        s.lockMs = s.okMs = ms;
+        s.gapMs = 0;
+        s.slotSaid = false;
         GlowOn(s.glow, t);
         PulseController(Pad(h), 0.15f, 20);
     }
@@ -530,11 +727,17 @@ bool GravGloveArcRead(int hand, GloveArc& out)
 }
 
 bool GravGloveHandOn(int hand) { return (hand == 0 || hand == 1) && InterlockedCompareExchange(&g_claim[hand], 0, 0) != 0; }
-bool GravGloveMagPointed(int hand)
+bool GravGlovePointed(int hand)
 {
-    return (hand == 0 || hand == 1) && InterlockedCompareExchange(&g_magCand[hand], 0, 0) && InterlockedCompareExchange(&g_cand[hand], 0, 0) &&
-           GetTickCount64() - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_candMs[hand], 0, 0)) < 400;
+    return GravityGloves && (hand == 0 || hand == 1) &&
+           glove::Fresh(InterlockedCompareExchange(&g_cand[hand], 0, 0) != 0, static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_candMs[hand], 0, 0)), GetTickCount64());
 }
+static bool GripRuns(int hand)
+{
+    return InterlockedCompareExchange(&g_claim[hand], 0, 0) || InterlockedCompareExchange(&g_open[hand], 0, 0) || InterlockedCompareExchange(&g_fly[hand], 0, 0);
+}
+bool GravGloveHasGrip(int hand) { return (hand == 0 || hand == 1) && (GravGlovePointed(hand) || GripRuns(hand)); }
+bool GravGloveMagPointed(int hand) { return GravGlovePointed(hand) && InterlockedCompareExchange(&g_magCand[hand], 0, 0); }
 bool GravGloveHas(const void* obj) { return obj && ((g_s[0].st == St::Fly && g_s[0].t.obj == obj) || (g_s[1].st == St::Fly && g_s[1].t.obj == obj)); }
 
 void GravGloveTick(uintptr_t player)
@@ -553,6 +756,19 @@ void GravGloveTick(uintptr_t player)
     }
     const double now = Clock();
     const V3 feet = ToV(f);
+    if (++g_tickN == 0) { g_tickN = 1; }
+    static ULONGLONG s_foeLine = 0;
+    if (!s_foeLine) { s_foeLine = ms; }
+    if (ms - s_foeLine >= 60000) {
+        s_foeLine = ms;
+        static unsigned s_foeLines = 0;
+        if (g_foeAsked && s_foeLines < 120) { ++s_foeLines; LOG("[GLOVE] ENEMY LIST 60 s: asked %u times, %u of them shared the other hand's list of the same update (no level query)", g_foeAsked, g_foeShared); }
+        g_foeAsked = g_foeShared = 0;
+        static unsigned s_idLines = 0;
+        if (g_lootSwapped && s_idLines < 60) { ++s_idLines; LOG("[GLOVE] LOOT IDENTITY 60 s: %u times a loot item was no longer the one the game's gather gave (another id, or being destroyed): let go", g_lootSwapped); }
+        g_lootSwapped = 0;
+    }
+    LootSnapshot(ms);
     s_me.Add_(feet, now);
     for (int h = 0; h < 2; ++h) { HandTick(player, h, feet, glove::Add(s_me.Vel(), g_s[h].hand.Vel()), now, ms); ArcPublish(h, ms); }
 }
@@ -569,15 +785,64 @@ void GravGlovePoll(bool leftOwned, bool rightOwned, bool& withholdL1, bool& with
         if (!down) {
             InterlockedExchange(&g_claim[h], 0);
             InterlockedExchange(&g_open[h], 0);
-        } else if (press && GravityGloves && InterlockedCompareExchange(&g_cand[h], 0, 0) &&
-                   GetTickCount64() - static_cast<ULONGLONG>(InterlockedCompareExchange64(&g_candMs[h], 0, 0)) < 400) {
+            InterlockedExchange(&g_taken[h], 0);
+        } else if (press && GravGlovePointed(h)) {
             InterlockedExchange(&g_claim[h], 1);
+            InterlockedExchange(&g_taken[h], 0);
+        } else if (s_press[h].open && (h ? leftOwned : rightOwned) && GravGlovePointed(h)) {
+            InterlockedExchange(&g_taken[h], 1);   // told only if it never gets free
         }
         // held from afar, over with the grip still closed, or a catch: the game hears of none of it
-        if (down && (InterlockedCompareExchange(&g_claim[h], 0, 0) || InterlockedCompareExchange(&g_open[h], 0, 0) || InterlockedCompareExchange(&g_fly[h], 0, 0))) {
+        if (down && GripRuns(h)) {
             if (h) { withholdL1 = true; } else { withholdR1 = true; }
         }
     }
+}
+
+// ---- THE LOOT PULL's gather (HUD thread, looting.cpp NearbyHook) ----
+bool GravGloveLootDue()
+{
+    if (!GravityGloves || !GravityGloveLoot || !LidByHand) { return false; }
+    const LONG64 ms = static_cast<LONG64>(GetTickCount64());
+    const LONG64 last = InterlockedCompareExchange64(&g_lootDueMs, 0, 0);
+    if (ms - last < 100) { return false; }
+    return InterlockedCompareExchange64(&g_lootDueMs, ms, last) == last;   // one of the two HUD callers
+}
+
+void GravGloveLootNearby(void* player, void* const* data, unsigned count, const char* noListWhy)
+{
+    static LONG s_noList = 0, s_first = 0;
+    if (!data) {
+        if (InterlockedIncrement(&s_noList) <= 5) {
+            // [PROBE: GLOVE] gate=gravity_glove_loot  site=HEADSET  log-only=yes
+            LOG("[GLOVE] loot pull: no gather this time - %s", noListWhy ? noListWhy : "?");
+        }
+        return;
+    }
+    Loot tmp[kMaxLoot];
+    int n = 0, nChest = 0, nSpawner = 0;
+    for (unsigned i = 0; i < count && n < kMaxLoot; ++i) {
+        float box[6];
+        const int k = LidHandGloveClassify(data[i], player, box);
+        // a DroppedItem keeps the gloves' physics flight (the weapons, the mag's way): only chest items and placed pickups are added
+        if (k != static_cast<int>(lidhand::ItemKind::Chest) && k != static_cast<int>(lidhand::ItemKind::Spawner)) { continue; }
+        tmp[n].obj = data[i];
+        tmp[n].kind = k;
+        bool dying = false;   // GL2: the item's identity at the gather (SEH-guarded reads of the item itself, as Classify's)
+        if (!LidHandObjIdentity(data[i], &tmp[n].id, &dying)) { tmp[n].id = -1; } else if (dying) { continue; }
+        for (int c = 0; c < 3; ++c) { tmp[n].p[c] = 0.5f * (box[c] + box[c + 3]); }
+        (k == static_cast<int>(lidhand::ItemKind::Chest) ? nChest : nSpawner)++;
+        ++n;
+    }
+    if (n && InterlockedIncrement(&s_first) <= 3) {
+        // [PROBE: GLOVE] gate=gravity_glove_loot  site=HEADSET  log-only=no
+        LOG("[GLOVE] loot pull: the game's gather gives %u things, %d of them loot (%d in open containers, %d placed)", count, n, nChest, nSpawner);
+    }
+    if (!TryAcquireSRWLockExclusive(&g_lootLock)) { return; }   // the game thread is copying: this list waits 100 ms
+    for (int i = 0; i < n; ++i) { g_lootPub[i] = tmp[i]; }
+    g_nLootPub = n;
+    g_lootPubMs = GetTickCount64();
+    ReleaseSRWLockExclusive(&g_lootLock);
 }
 
 }  // namespace dlvr

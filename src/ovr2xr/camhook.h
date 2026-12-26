@@ -542,6 +542,7 @@ bool BoneProbeRecapture();
 // re-armed. The caller follows with BoneProbeRecapture() until that starts a capture.
 void BoneProbeDropModel();
 
+
 // The entity that model hangs off - PlayerFppVis. Needed to reach the player''s
 // IControlObject, whose world transform is a stable anchor where an animated
 // bone is not.
@@ -622,7 +623,6 @@ void ApplyStreamPriorityDistance();
 extern bool CamHookWriteCombined;
 extern bool CamHookCombinedPre;   // pre- rather than post-multiply
 extern bool CamHookWriteView;
-extern bool CutscenePitch;   // comfort_cutscene_pitch - cutscenes keep their own camera pitch (INV-620 (c) ADDENDUM 2)
 extern bool CamHookTransposed;
 
 // Re-derive `view` and `combined` from the camera matrix the way the engine

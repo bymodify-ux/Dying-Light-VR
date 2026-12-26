@@ -32,10 +32,17 @@ struct LAction {
 inline const char* kLauncherRecord = "dlvr/launcher_installed.txt";
 inline const char* kStockDir = "dlvr/stock/";
 inline const char* kFlatDir = "dlvr/flat_off/";
+inline const char* kCoopDir = "dlvr/flat_coop/";   // the release's files for flat play with a VR friend, by their game path
+inline const char* kData3Path = "DW/Data3.pak";    // shared by both players: the game compares it when joining (U-56)
+
+// The game keeps ONE video.scr; the launcher keeps the other mode's beside it (Jay 2026-12-24: the player's own video settings for
+// Launch Flat). In VR mode only the flat one exists, in flat mode only the VR one.
+inline const char* kFlatVideo = "dlvr/launcher_video_flat.scr";
+inline const char* kVrVideo = "dlvr/launcher_video_vr.scr";
 
 // Files the mod writes while running (read from the BETA source 2026-11-15, trace docs/traces/20261115_1925_launcher_t5.md).
 inline const char* const kRuntimeWritten[] = {
-    "DW/dlvr_binds.scr", "DW/dlvr_rl_sizes.mth", "dlvr_bootstrap.log", "dlvr_engine.log", "dlvr_ovr2xr.log",
+    "DW/dlvr_binds.scr", "DW/dlvr_rl_sizes.mth", "DW/dlvr_common_skills.xml", "dlvr_bootstrap.log", "dlvr_engine.log", "dlvr_ovr2xr.log",
     "dlvr_armcap.log", "dlvr_swingshadow.log", "dlvr_vehrec.bin", "dlvr_vehroot.bin"};
 // ...and by name prefix (the AFW panel captures, dlssflat.cpp:8053 / 8055).
 inline const char* const kRuntimePrefixes[] = {"dlvr_hud_panel_", "dlvr_menu_panel_"};
@@ -51,7 +58,28 @@ struct InstallInputs {
     bool vcNeeded = false;
     std::string recordText;                       // ReleaseRecordText(...)
     std::vector<setup::ResetRow> resets;
+    std::string videoScrText;                     // the player's video.scr as found ("" = none yet)
 };
+
+// video.scr without its ACTIVE OculusEnabled() line(s): a line that, trimmed, is exactly "OculusEnabled()" - the
+// bootstrap's own test (dllmain.cpp:1711-1721). The "!OculusEnabled()" reference line and every other byte stay.
+inline std::string RemoveOculusEnabled(const std::string& scr)
+{
+    std::string out;
+    size_t p = 0;
+    while (p < scr.size()) {
+        size_t e = scr.find('\n', p);
+        const size_t next = e == std::string::npos ? scr.size() : e + 1;
+        std::string body = scr.substr(p, (e == std::string::npos ? scr.size() : e) - p);
+        if (!body.empty() && body.back() == '\r') { body.pop_back(); }
+        const size_t a = body.find_first_not_of(" \t");
+        const size_t b = body.find_last_not_of(" \t");
+        const bool active = a != std::string::npos && body.substr(a, b - a + 1) == "OculusEnabled()";
+        if (!active) { out += scr.substr(p, next - p); }
+        p = next;
+    }
+    return out;
+}
 
 namespace detail {
 
@@ -71,6 +99,9 @@ inline LAction FromSetup(const setup::Action& a)
 inline bool IsModData3(const std::string& md5)
 {
     return md5 == kFixedData3Md5 || md5 == "6cef73ecb9ef974375bf6304f334e6ac"    // 1.1 (trace 20261207_1105 moved the pin)
+        || md5 == "082ae5090b13de122fafa2e5905dfad7"                             // the original mod's 1.2.7
+        || md5 == "645c51cc6e04cc5103f15a6b1e933028"                             // Physics Fork local tests 16 and 17
+        || md5 == "b546fa2a6010271551adc98929f5085c"                             // 1.2 - 1.2.6 (trace 20261224_1850 moved the pin)
         || md5 == "bb4bf4c2d49ecd761bdf11a0077cd112"                             // tutorial popup + PRSZM test pak, 12-13 (trace 20261213_2030 moved the pin)
         || md5 == "d3b4b111b181e21c9bbed972f3305cfc"                             // PRSZM test pak, 12-09 (trace 20261213_1950 moved the pin)
         || md5 == "a1c9e41f541bce1cc833f6fc983c2a6d"                             // AFW storm-flash pak, 12-07 (trace 20261209_1730 moved the pin)
@@ -93,7 +124,46 @@ inline bool ScanWants(const std::string& r)
            directlyIn("dw_dlc24/");
 }
 
+inline bool Under(const std::string& path, const char* dir)
+{
+    return LowerPath(path).compare(0, std::char_traits<char>::length(dir), dir) == 0;
+}
+
 }  // namespace detail
+
+// Where a file of the release lies in each mode (game-relative).
+inline std::string PathInMode(const std::string& rel, Mode m)
+{
+    if (m == Mode::FlatCoop && detail::Under(rel, kCoopDir)) { return rel.substr(std::char_traits<char>::length(kCoopDir)); }
+    if (m == Mode::FlatCoop && detail::LowerPath(rel) == detail::LowerPath(kData3Path)) { return rel; }
+    const bool away = (m == Mode::Flat || m == Mode::FlatCoop) && !detail::Under(rel, "dlvr/");
+    return away ? std::string(kFlatDir) + rel : rel;
+}
+
+// The files Launch Flat puts in play: our Data3.pak and everything under dlvr/flat_coop/.
+inline bool IsFlatFile(const std::string& rel)
+{
+    return detail::Under(rel, kCoopDir) || detail::LowerPath(rel) == detail::LowerPath(kData3Path);
+}
+
+inline bool HasFlatFiles(const Release& r)
+{
+    bool data3 = false, coop = false;
+    for (const auto& f : r.files) { (detail::Under(f.relPath, kCoopDir) ? coop : data3) |= IsFlatFile(f.relPath); }
+    return data3 && coop;
+}
+
+// Of MatchInstalled's list, the ones Launch Flat needs. A damaged VR file does not stop flat play.
+inline std::vector<std::string> FlatFilesDamaged(const Release& r, const std::vector<std::string>& differing)
+{
+    std::vector<std::string> out;
+    for (const auto& d : differing) {
+        for (const auto& f : r.files) {
+            if (IsFlatFile(d) && detail::LowerPath(f.relPath) == detail::LowerPath(d)) { out.push_back(f.relPath); }
+        }
+    }
+    return out;
+}
 
 // Empty + *refusal set = nothing may be done (the reason is for the user, naming what to do).
 inline std::vector<LAction> PlanLauncherInstall(const InstallInputs& in, std::string* refusal)
@@ -121,6 +191,8 @@ inline std::vector<LAction> PlanLauncherInstall(const InstallInputs& in, std::st
             if (it->second == f.md5) { continue; }
             out.push_back({LAct::SaveStock, f.relPath, std::string(kStockDir) + f.relPath, it->second, "", false});
         }
+        // the setup's plan below replaces video.scr with the VR settings: the player's own is kept for Launch Flat and Uninstall
+        if (!in.videoScrText.empty()) { out.push_back({LAct::WriteText, kFlatVideo, "", "", RemoveOculusEnabled(in.videoScrText), false}); }
     }
     std::vector<setup::Action> base;
     try {
@@ -183,6 +255,7 @@ inline std::vector<LAction> PlanLauncherRemove(const setup::DetectedState& s, co
                 out.push_back({LAct::Move, std::string(kStockDir) + f.relPath, f.relPath, "", "", false});
             }
         }
+        if (s.present.count(kFlatVideo)) { out.push_back({LAct::Move, kFlatVideo, setup::kVideoScrPath, "", "", false}); }
     }
     out.push_back({LAct::Delete, "dlvr/", "", "", "", false});
     return out;

@@ -52,6 +52,7 @@ PoseSample MakeSample(uint32_t seq, double sendMs, float base)
     s.elbow[1][0] = 0.6f; s.elbow[1][1] = -0.8f; s.elbow[1][2] = 0.0f;
     // protocol 5: every bone a distinct unit quaternion (a turn of 0.05 * (j + 1) + 0.01 * base rad about a per-side axis)
     s.boneOk = 3;
+    s.boneHave[0] = s.boneHave[1] = kBoneAllMask;   // protocol 7: an outfit with every bone
     for (int h = 0; h < 2; ++h) {
         const float ax[3] = { h ? 0.267f : 0.0f, 0.535f, h ? 0.802f : 0.845f };
         const float al = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
@@ -79,7 +80,7 @@ float QuatAngleDeg(const float* a, const float* b)
 
 bool BonesClose(const PoseSample& a, const PoseSample& b, float tolDeg)
 {
-    if (a.boneOk != b.boneOk) { return false; }
+    if (a.boneOk != b.boneOk || a.boneHave[0] != b.boneHave[0] || a.boneHave[1] != b.boneHave[1]) { return false; }
     for (int h = 0; h < 2; ++h) {
         for (int j = 0; j < kArmBones; ++j) { if (QuatAngleDeg(a.bone[h][j], b.bone[h][j]) > tolDeg) { return false; } }
     }
@@ -318,7 +319,7 @@ void DataReturnEasesBackIn()
 // After RUN CO1 (trace 20261113_2035): the sender's world root travels in the packet and is interpolated like the pose positions.
 void RootPosTravels()
 {
-    static_assert(kCoopProto == 5, "protocol 5 carries rootPos + rootYaw + elbow + the arm bones (trace 20261117_1905)");
+    static_assert(kCoopProto == 7, "protocol 7 = protocol 6 + which bones the sender's outfit has (trace 20261224_1510)");
     PoseSample a = MakeSample(1, 1000.0, 0.0f), b = MakeSample(2, 1010.0, 10.0f);
     uint8_t buf[kMaxPacket] = {};
     PoseSample r{};
@@ -458,11 +459,11 @@ void BonesTravelAndLerp()
     NEAR(QuatAngleDeg(m.bone[0][4], MakeSample(4, 1003.0, 3.0f).bone[0][4]), 0.0f, 0.01f);   // the left still slerps
     CHECK(jb2.SampleAtSenderTime(1007.0, &m));
     CHECK((m.boneOk & 2) == 0);
-    // a corrupt index byte (the first bone's, right after boneOk) refuses the packet and says why
+    // a corrupt index byte (the first bone's, right after boneOk + boneHave[2]) refuses the packet and says why
     uint8_t buf[kMaxPacket] = {};
     const size_t n = Pack(a, buf, sizeof(buf));
     CHECK(n == detail::kPacketSize);
-    buf[detail::kPacketSize - detail::kBoneBytes + 1] = 7;
+    buf[detail::kPacketSize - detail::kBoneBytes + 1 + 2 * sizeof(uint32_t)] = 7;
     PoseSample r{};
     const char* why = nullptr;
     CHECK(!Unpack(buf, n, &r, &why));
@@ -471,6 +472,81 @@ void BonesTravelAndLerp()
     a.boneOk = 0;
     CHECK(Unpack(buf, Pack(a, buf, sizeof(buf)), &r));
     CHECK(r.boneOk == 0);
+}
+
+// Protocol 7: which bones the sender's outfit has. An outfit without foretwistt / finger01extra keeps its side; a side without a core bone
+// loses it (the receiver would have nothing to build the arm on); across an outfit change a bone only one sample has is never blended.
+void MissingBonesTravel()
+{
+    const uint32_t kLack2 = kBoneAllMask & ~((1u << 6) | (1u << 10));
+    CHECK(std::strcmp(kArmBoneSuffix[6], "foretwistt") == 0 && std::strcmp(kArmBoneSuffix[10], "finger01extra") == 0);
+    CHECK(std::strcmp(kArmBoneSuffix[kAbClav], "clavicle") == 0 && std::strcmp(kArmBoneSuffix[kAbUp], "upperarm") == 0);
+    CHECK(std::strcmp(kArmBoneSuffix[kAbFore], "forearm") == 0 && std::strcmp(kArmBoneSuffix[kAbHand], "hand") == 0);
+    CHECK(BoneCount(kBoneAllMask) == 25 && BoneCount(kLack2) == 23 && BoneCount(kBoneCoreMask) == 4);
+    PoseSample a = MakeSample(1, 1000.0, 0.0f), b = MakeSample(2, 1010.0, 10.0f);
+    a.boneHave[0] = a.boneHave[1] = kLack2;
+    for (int h = 0; h < 2; ++h) { for (int j : { 6, 10 }) { for (float& v : a.bone[h][j]) { v = 0.0f; } } }   // as the sender leaves them
+    uint8_t buf[kMaxPacket] = {};
+    PoseSample r{};
+    CHECK(Unpack(buf, Pack(a, buf, sizeof(buf)), &r));
+    CHECK(r.boneOk == 3 && r.boneHave[0] == kLack2 && r.boneHave[1] == kLack2);
+    NEAR(QuatAngleDeg(r.bone[1][11], a.bone[1][11]), 0.0f, 0.01f);
+    for (int c : { kAbClav, kAbUp, kAbFore, kAbHand }) {   // each core bone in turn, on the right side only
+        PoseSample m = MakeSample(3, 1000.0, 0.0f);
+        m.boneHave[1] = kBoneAllMask & ~(1u << c);
+        CHECK(Unpack(buf, Pack(m, buf, sizeof(buf)), &r));
+        CHECK(r.boneOk == 1);
+    }
+    PoseSample hi = MakeSample(4, 1000.0, 0.0f);
+    hi.boneHave[0] = 0xFFFFFFFFu;                        // bits beyond the list never come out
+    CHECK(Unpack(buf, Pack(hi, buf, sizeof(buf)), &r) && r.boneHave[0] == kBoneAllMask);
+    // an outfit change between two samples: a (23 bones) then b (25)
+    JitterBuffer jb;
+    jb.SetParams(500.0f, 150.0f, 0.0f);
+    jb.Push(a, 1000.0);
+    jb.Push(b, 1010.0);
+    PoseSample m{};
+    CHECK(jb.SampleAtSenderTime(1003.0, &m));
+    CHECK(m.boneOk == 3 && m.boneHave[0] == kLack2);
+    NEAR(QuatAngleDeg(m.bone[0][4], MakeSample(5, 1003.0, 3.0f).bone[0][4]), 0.0f, 0.01f);   // a bone both have still slerps
+    CHECK(jb.SampleAtSenderTime(1007.0, &m));
+    CHECK(m.boneHave[0] == kBoneAllMask);
+    NEAR(QuatAngleDeg(m.bone[0][6], b.bone[0][6]), 0.0f, 1e-4f);                             // b's own, not a blend with nothing
+}
+
+// Protocol 6: the shoulder midpoint and its bit travel; lerped when both samples carry it, else the nearer sample's; a bad value refuses.
+void ShoulderMidTravelsAndLerps()
+{
+    PoseSample a = MakeSample(1, 1000.0, 0.0f), b = MakeSample(2, 1010.0, 0.0f);
+    a.boneOk = b.boneOk = 7;
+    a.shMid[0] = 0.02f; a.shMid[1] = 0.40f; a.shMid[2] = -0.10f;
+    b.shMid[0] = 0.04f; b.shMid[1] = 0.50f; b.shMid[2] = 0.10f;
+    uint8_t buf[kMaxPacket] = {};
+    PoseSample r{};
+    CHECK(Unpack(buf, Pack(a, buf, sizeof(buf)), &r));
+    CHECK(r.boneOk == 7 && std::memcmp(r.shMid, a.shMid, sizeof(r.shMid)) == 0);
+    JitterBuffer jb;
+    jb.SetParams(500.0f, 150.0f, 0.0f);
+    jb.Push(a, 1000.0);
+    jb.Push(b, 1010.0);
+    PoseSample m{};
+    CHECK(jb.SampleAtSenderTime(1005.0, &m));
+    NEAR(m.shMid[0], 0.03f, 1e-6f); NEAR(m.shMid[1], 0.45f, 1e-6f); NEAR(m.shMid[2], 0.0f, 1e-6f);
+    b.boneOk = 3;                                        // one arm not solved: no midpoint in b
+    JitterBuffer jb2;
+    jb2.SetParams(500.0f, 150.0f, 0.0f);
+    jb2.Push(a, 1000.0);
+    jb2.Push(b, 1010.0);
+    CHECK(jb2.SampleAtSenderTime(1003.0, &m));
+    CHECK((m.boneOk & kShMidBit) != 0); NEAR(m.shMid[1], 0.40f, 0.0f);
+    CHECK(jb2.SampleAtSenderTime(1007.0, &m));
+    CHECK((m.boneOk & kShMidBit) == 0);
+    const char* why = nullptr;
+    a.shMid[1] = 2.0e4f;
+    CHECK(!Unpack(buf, Pack(a, buf, sizeof(buf)), &r, &why));
+    CHECK(why != nullptr && std::strcmp(why, "a shoulder position out of range") == 0);
+    a.shMid[1] = std::nanf("");
+    CHECK(!Unpack(buf, Pack(a, buf, sizeof(buf)), &r));
 }
 
 // Item 2: no keep distance; released only when stale, taken, or an unbound body is a clearly nearer match.
@@ -583,6 +659,8 @@ int main()
     RUN(ElbowTravelsAndLerps);
     RUN(QuatPackError);
     RUN(BonesTravelAndLerp);
+    RUN(MissingBonesTravel);
+    RUN(ShoulderMidTravelsAndLerps);
     RUN(KeepBoundPeerRules);
     RUN(NearestPeerPicksClosestFree);
     RUN(ToBodyFrameRoundTrip);

@@ -5,8 +5,68 @@ using namespace popen;
 static int g_fail = 0, g_n = 0;
 #define CHECK(c) do { ++g_n; if (!(c)) { ++g_fail; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 
+// PERF-P: the searches as they were, to hold the one search against
+static bool WasHasFit(const char* m) { const Container* c = Find(m); const Row* r = FindRow(m, true); return (c && Opens(*c)) || (r && r->n <= kMaxBoxes); }
+
+// PX3: Depth as it was before its two short cuts
+static float DepthAll(const Box& a, const Box& b)
+{
+    const V3 e[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    V3 A[3], B[3], ax[15];
+    for (int k = 0; k < 3; ++k) { A[k] = hold::Rot(a.q, e[k]); B[k] = hold::Rot(b.q, e[k]); }
+    int n = 0;
+    for (int i = 0; i < 3; ++i) { ax[n++] = A[i]; ax[n++] = B[i]; }
+    for (int i = 0; i < 3; ++i) { for (int k = 0; k < 3; ++k) { ax[n++] = heavy::Cross(A[i], B[k]); } }
+    const V3 d = heavy::Sub(b.c, a.c);
+    float least = 1e9f;
+    for (V3 x : ax) {
+        const float l = heavy::Len(x);
+        if (l < 1e-3f) { continue; }
+        x = heavy::Mul(x, 1.0f / l);
+        const auto r = [&](const Box& o, const V3* O) { return o.half.x * std::fabs(heavy::Dot(O[0], x)) + o.half.y * std::fabs(heavy::Dot(O[1], x)) + o.half.z * std::fabs(heavy::Dot(O[2], x)); };
+        least = std::min(least, r(a, A) + r(b, B) - std::fabs(heavy::Dot(d, x)));
+    }
+    return least > 0.0f && least < 1e8f ? least : 0.0f;
+}
+static void depth_short_cuts()
+{
+    unsigned s = 12345u;
+    const auto rnd = [&s](float lo, float hi) { s = s * 1664525u + 1013904223u; return lo + (hi - lo) * static_cast<float>(s >> 8) / 16777216.0f; };
+    int met = 0, apart = 0, wrong = 0;
+    for (int i = 0; i < 200000; ++i) {
+        Box b[2];
+        for (Box& x : b) {
+            x.c = { rnd(-0.6f, 0.6f), rnd(-0.6f, 0.6f), rnd(-0.6f, 0.6f) };
+            x.half = { rnd(0.007f, 0.4f), rnd(0.007f, 0.4f), rnd(0.007f, 0.4f) };
+            x.q = i % 3 ? hold::Exp({ rnd(-3, 3), rnd(-3, 3), rnd(-3, 3) }) : hold::Q{};   // a third stand square, as placed piles do
+        }
+        const float want = DepthAll(b[0], b[1]);
+        ++(want > 0.0f ? met : apart);
+        wrong += Depth(b[0], b[1]) != want;
+    }
+    CHECK(wrong == 0 && met > 20000 && apart > 20000);
+}
+
 int main()
 {
+    {   // one search gives what the two gave, for every mesh of the tables (as written, with .msh, in capitals) and for strangers
+        const auto same = [](const char* m) {
+            const Both b = FindBoth(m);
+            Box x[kMaxBoxes];
+            const Container* c = nullptr;
+            const int n = Fit(m, 0.0f, x, &c);
+            return b.c == Find(m) && b.shape == FindRow(m, true) && HasFit(m) == WasHasFit(m) && (WasHasFit(m) || n == 0);
+        };
+        for (const Row& r : Rows()) {
+            char a[96], u[96];
+            std::snprintf(a, sizeof(a), "%s.msh", r.mesh);
+            std::snprintf(u, sizeof(u), "%s", r.mesh);
+            for (char* p = u; *p; ++p) { *p = static_cast<char>(std::toupper(static_cast<unsigned char>(*p))); }
+            CHECK(same(r.mesh) && same(a) && same(u));
+        }
+        for (const char* m : { "", "a", "zzzz", "barrel_a", "bucket", "tire", "tire_a1.msh", "int_low_wall_school_a.msh" }) { CHECK(same(m)); }
+        CHECK(same(nullptr));
+    }
     int opened = 0;
     for (const Container& c : kContainers) {
         if (!Opens(c)) { continue; }
@@ -120,6 +180,117 @@ int main()
             CHECK(BoxesOn(c, 40) <= kMostBoxes);
         }
         CHECK(BoxesOn(c, 40) == kMostBoxes && late == 0 && changes < 60);
+        // ---- B1: who goes first ----
+        CHECK(RankOf(true, true, 0.1f) == Rank::Mine && RankOf(false, false, 0.1f) == Rank::Whole && RankOf(false, true, 0.9f) == Rank::Piece && RankOf(false, true, 0.4f) == Rank::SmallPiece);
+        {   // three crates smashed round the player (the 26 pieces with a shape, the boxes out of shape_props.inc), then a chair, then one piece is taken in the hand
+            int boxes[26], np = 0, sum = 0;
+            for (const Row& r : Rows()) { if (!r.c && !std::strncmp(r.mesh, "crate_destr_a#", 14)) { if (np < 26) { boxes[np] = r.n; } ++np; sum += r.n; } }
+            CHECK(np == 26 && sum == 89);
+            const auto smash = [&](bool order, int* slots, int* on) {
+                Pile q[90];
+                int k = 0;
+                *slots = *on = 0;
+                for (int i = 0; i < 78; ++i) {
+                    const Rank r = i % 2 ? Rank::Piece : Rank::SmallPiece;
+                    const float d = 0.8f + 0.06f * static_cast<float>(i);
+                    const int want = boxes[i % 26];
+                    if (order ? !MayAsk(r, d, want, *on, *slots, false) : (*slots >= kSlots || *on + want > kMostBoxes)) { continue; }
+                    q[k] = Pile{ want, d, true, true, r };
+                    ++k; ++*slots; *on += want;
+                }
+            };
+            int slots = 0, on = 0;
+            smash(false, &slots, &on);
+            CHECK(slots == kSlots && on < kMostBoxes);                   // as it was: the records were gone before the boxes: nothing more, not for the hand either
+            smash(true, &slots, &on);
+            CHECK(slots <= kPieceSlots && on <= kPieceBoxes);
+            CHECK(MayAsk(Rank::Whole, 5.0f, 22, on, slots, false) && on + 22 <= kMostBoxes && slots + 2 <= kSlots);   // the chair
+            CHECK(MayAsk(Rank::Mine, 0.4f, 10, on + 22, slots + 1, false) && on + 32 <= kMostBoxes);                 // the piece in the hand
+        }
+        CHECK(!MayAsk(Rank::SmallPiece, 3.5f, 2, 121, 5, false) && MayAsk(Rank::SmallPiece, 3.5f, 2, 120, 5, false) && MayAsk(Rank::SmallPiece, 2.5f, 2, 150, 5, false) && MayAsk(Rank::Piece, 5.0f, 2, 150, 5, false));
+        CHECK(!MayAsk(Rank::Piece, 1.0f, 2, 10, 36, false) && MayAsk(Rank::Piece, 1.0f, 2, 10, 48, true) && !MayAsk(Rank::Piece, 1.0f, 2, 179, 1, true) && MayAsk(Rank::Piece, 1.0f, 1, 179, 1, true));
+        {   // who makes room: pieces before props, small before big, then the farthest; never what is the player's, never for a lower one
+            Pile o[5] = { { 60, 3.0f, true, true, Rank::SmallPiece }, { 60, 5.0f, true, true, Rank::Piece }, { 60, 8.0f, true, true, Rank::Whole }, { 60, 8.5f, true, true, Rank::Mine }, { 0, 1.0f, false, false, Rank::Whole } };
+            CHECK(Plain(o, 5, 10, 4.0f, Rank::Whole) == 0);              // nearer than who asks, but a small piece
+            o[0].on = false; o[4] = { 60, 1.0f, true, false, Rank::Mine };
+            CHECK(Plain(o, 5, 10, 4.5f, Rank::Whole) == 1);
+            CHECK(Plain(o, 5, 10, 4.5f, Rank::Piece) == -1 && Plain(o, 5, 10, 1.0f, Rank::Piece) == 1);   // pieces among themselves: 2 m
+            o[1].may = false;
+            CHECK(Plain(o, 5, 10, 4.5f, Rank::Piece) == -1 && Plain(o, 5, 10, 4.5f, Rank::Whole) == 2 && Plain(o, 5, 10, 7.0f, Rank::Mine) == 2);
+            o[2].may = false;
+            CHECK(Plain(o, 5, 10, 1.0f, Rank::Mine) == -1);
+            o[3].d = 9.5f;
+            CHECK(Plain(o, 5, 0, 0.0f) == 3);                            // far off: back, whoever had it
+        }
+        {   // a tire woken 345 times no longer eats the pile's lines
+            int said = 0;
+            for (int k = 0; k < 345; ++k) { said += WokeTold(true, k, k == 0, said); }
+            CHECK(said == 1 + 34);
+            for (int k = 0; k < 500; ++k) { said += WokeTold(false, 0, false, said); }
+            CHECK(said == kWokeLines);
+        }
+        // ---- PERF2: what a pass over 64 props near, 48 with their boxes, asks for ----
+        {
+            static int s_counts = 0;
+            const auto count = [](int* slots, int* boxes) { ++s_counts; *slots = 48; *boxes = 192; };
+            Used<void (*)(int*, int*)> none(count);
+            int ranks = 0;
+            for (int i = 0; i < 64; ++i) { ranks += PassRanks(i < 48, true); }
+            CHECK(ranks == 16 && s_counts == 0);              // was 64 ranks and one count of 48 records, with nothing to do at all
+            CHECK(none.Slots() == 48 && none.Boxes() == 192 && none.Slots() == 48 && s_counts == 1);
+            none.Changed(); none.Changed();
+            CHECK(s_counts == 1);
+            CHECK(none.Boxes() == 192 && s_counts == 2);
+            CHECK(PassRanks(true, false) && PassRanks(false, false));
+        }
+        // ---- BX2: a record for the hand ----
+        {
+            Pile w[kSlots];   // a classroom: 48 whole props with fitted shapes, all in use
+            for (int i = 0; i < kSlots; ++i) { w[i] = Pile{ 4, 0.5f + 0.1f * static_cast<float>(i), true, true, Rank::Whole }; }
+            CHECK(BoxesOn(w, kSlots) == 192);                                                      // far from the boxes' limit
+            CHECK(TakeRecord(w, kSlots, Rank::Whole) == -1 && TakeRecord(w, kSlots, Rank::Piece) == -1);   // nobody else pushes one out
+            CHECK(TakeRecord(w, kSlots, Rank::Mine) == 47);                                        // the hand: the farthest that rests
+            w[47].may = false; w[46].rank = Rank::Mine;
+            CHECK(TakeRecord(w, kSlots, Rank::Mine) == 45);                                        // it moves; it is the player's
+            w[10].rank = Rank::Piece; w[30].rank = Rank::Piece; w[40].rank = Rank::SmallPiece;
+            CHECK(TakeRecord(w, kSlots, Rank::Mine) == 40);
+            w[5].on = false; w[33].on = false; w[33].may = false;
+            CHECK(TakeRecord(w, kSlots, Rank::Mine) == 33 && TakeRecord(w, kSlots, Rank::SmallPiece) == 33);   // a plain one first, the farthest, for anyone
+            for (Pile& x : w) { x.on = true; x.d = 2.0f; }
+            CHECK(TakeRecord(w, kSlots, Rank::Mine) == -1 && TakeRecord(w, 0, Rank::Mine) == -1);              // all within the hands' reach: none
+        }
+        {   // no swap back and forth: 60 whole props of 5 boxes want their shapes, 48 records; whoever is plain loses its record only, never its shape
+            struct P { bool rec, on; float d; } q[60];
+            for (int i = 0; i < 60; ++i) { q[i] = { false, false, 2.6f + 0.05f * static_cast<float>(i) }; }
+            int swaps = 0, after = 0;
+            for (int t = 0; t < 300; ++t) {
+                for (int i = 0; i < 60; ++i) {
+                    if (q[i].on) { continue; }
+                    Pile r[kSlots];
+                    int who[kSlots], n = 0, boxes = 0;
+                    for (int k = 0; k < 60; ++k) { if (q[k].rec) { who[n] = k; r[n++] = Pile{ 5, q[k].d, q[k].on, true, Rank::Whole }; boxes += q[k].on ? 5 : 0; } }
+                    if (boxes + 5 > kMostBoxes) { break; }
+                    if (!q[i].rec && n >= kSlots) { const int k = TakeRecord(r, n, Rank::Whole); if (k < 0) { break; } CHECK(!q[who[k]].on); q[who[k]].rec = false; }
+                    q[i].rec = q[i].on = true;
+                    ++swaps; after += t > 60;
+                    break;
+                }
+                if (t == 30) { q[3].on = false; }   // one went plain (far off, say)
+            }
+            CHECK(swaps == 49 && after == 0);
+        }
+        {   // a body whose record was given up is known again by what hangs on it
+            Geom g[5] = { { true, true, false }, { true, true, false }, { false, false, true }, { true, true, false }, {} };
+            CHECK(HangAt(g, 4, 3) == 2 && HangAt(g, 4, 2) == -1 && HangAt(g, 1, 0) == -1 && HangAt(g + 2, 1, 1) == -1);
+            g[2].xf = true;                                  // the game's own cylinder stands in a transform too
+            CHECK(HangAt(g, 4, 3) == 2);
+            g[0].inSpace = true;
+            CHECK(HangAt(g, 4, 3) == -1);                    // two in the space: a body of the game's with several shapes (bucket_medi_a)
+            g[0] = { true, false, false };
+            CHECK(HangAt(g, 4, 3) == -1);                    // not a box: not ours
+            g[0] = { true, true, false }; g[2].inSpace = false;
+            CHECK(HangAt(g, 4, 3) == -1);                    // nothing in the space: no shape of its own
+        }
         // two boxes
         const Box a = { { 0, 0, 0 }, {}, { 0.5f, 0.5f, 0.5f } };
         CHECK(Meet(a, { { 0.9f, 0, 0 }, {}, { 0.5f, 0.1f, 0.1f } }) && !Meet(a, { { 1.0f, 0, 0 }, {}, { 0.5f, 0.1f, 0.1f } }) && Meet(a, a));
@@ -157,8 +328,38 @@ int main()
         CHECK(std::fabs(Lowest({ { 0.0f, 0.25f, 0.0f }, onSide, { 0.25f, 0.45f, 0.25f } }) - 0.0f) < 1e-4f);
         CHECK(!Buried(chair, true, 0.0f) && !Buried(chair, true, 0.1f) && Buried(chair, true, 0.2f) && !Buried(chair, false, 0.5f));
         CHECK(std::fabs(UnderFloor({ { 0.0f, 0.1f, 0.0f }, {}, { 0.25f, 0.45f, 0.25f } }, 0.0f) - 0.35f) < 1e-5f);   // test 6: half of a chair in the floor
-        CHECK(KeptTold(1) && KeptTold(3) && !KeptTold(4) && KeptTold(10) && !KeptTold(11) && KeptTold(20));
+        CHECK(KeptTold(1, true) && !KeptTold(1, false) && !KeptTold(3, false) && KeptTold(10, false) && !KeptTold(11, false) && KeptTold(20, false));
     }
+    {   // PG1: crate_full_b (1.22 x 1.24 x 1.26 m, its origin at its foot) that stands still has not moved: the middle against the middle, not against the origin
+        const float mn[3] = { -0.61f, 0.0f, -0.63f }, mx[3] = { 0.61f, 1.24f, 0.63f };
+        const float stand[12] = { 1, 0, 0, 488.6f, 0, 1, 0, 128.67f, 0, 0, 1, 337.0f };
+        const V3 m = MiddleAt(stand, mn, mx);
+        CHECK(std::fabs(m.x - 488.6f) < 1e-3f && std::fabs(m.y - 129.29f) < 1e-3f && std::fabs(m.z - 337.0f) < 1e-3f);
+        CHECK(std::fabs(m.y - stand[7]) > 0.5f);   // what the old check took for a jump of half a crate
+        const float turned[12] = { 0, 0, 1, 1.0f, 0, 1, 0, 2.0f, -1, 0, 0, 3.0f };   // a quarter turn about up, a box off its origin
+        const float omn[3] = { 1.0f, 0.0f, 0.0f }, omx[3] = { 2.0f, 1.0f, 1.0f };
+        const V3 t = MiddleAt(turned, omn, omx);
+        CHECK(std::fabs(t.x - 1.5f) < 1e-5f && std::fabs(t.y - 2.5f) < 1e-5f && std::fabs(t.z - 1.5f) < 1e-5f);
+        const float a0[3] = { 0, 0, 0 }, a1[3] = { 1, 1, 1 }, b0[3] = { 0.95f, 0, 0 }, b1[3] = { 2, 1, 1 }, c0[3] = { 1.3f, 1.4f, 0 }, c1[3] = { 2, 2, 1 };
+        CHECK(BoxGap(a0, a1, b0, b1) == 0.0f && std::fabs(BoxGap(a0, a1, c0, c1) - 0.5f) < 1e-5f && std::fabs(BoxGap(c0, c1, a0, a1) - 0.5f) < 1e-5f);
+    }
+    {   // H2b: tyre ...F000 of 2026-12-19, its own wakes (ms after 12:38:37.072): 3 put-backs, then it is given up - it was put back 133 times
+        const unsigned long long t0 = 1000000, at[] = { 0, 22, 45, 56, 89, 100, 124, 134, 157, 189, 200, 228, 235, 255 };
+        Fight f;
+        int back = 0, up = -1;
+        for (int i = 0; i < 14; ++i) { if (PutBackAgain(f, t0 + at[i])) { ++back; } else if (up < 0) { up = i; } }
+        CHECK(back == 3 && up == 3);
+        Fight g;   // tyre ...D620: pauses of 672 and 298 ms are the same fight
+        CHECK(PutBackAgain(g, t0 + 22) && PutBackAgain(g, t0 + 45) && PutBackAgain(g, t0 + 717) && !PutBackAgain(g, t0 + 1015));
+        Fight h;   // a zombie brushes the pile every 5 s: put back each time, for ever
+        for (int i = 0; i < 50; ++i) { CHECK(PutBackAgain(h, t0 + 5000ull * i)); }
+        const V3 s = Settle({ 2.4f, 2.9f, -1.8f }, false), k = Settle({ 8.0f, 3.0f, 0.0f }, true), fall = Settle({ 0.0f, -4.0f, 0.0f }, false);
+        CHECK(std::fabs(std::sqrt(s.x * s.x + s.z * s.z) - kCalmMps) < 1e-4f && s.y == kCalmMps);
+        CHECK(k.x == 8.0f && k.y == 3.0f && fall.y == -4.0f);   // a kick goes as it is; a fall stays a fall
+    }
+    // PL2: the player's touch frees a pinned one whatever runs beside it; the switch off frees it too; calm long enough, it is stopped
+    CHECK(PinStep(true, true, 0) == Pin::Free && PinStep(true, true, 99999) == Pin::Free && PinStep(false, false, 0) == Pin::Free);
+    CHECK(PinStep(true, false, 0) == Pin::Hold && PinStep(true, false, kPinCalmMs - 1) == Pin::Hold && PinStep(true, false, kPinCalmMs) == Pin::Freeze && kPinCalmMs > kFightGapMs);
     CHECK(opened >= 15 && Find("bucket_b.msh") && Find("BUCKET_A") && !Find("barrel_a.msh") && !Find(nullptr));
     CHECK(!Opens(*Find("park_trash_bin_b")) && !Opens(*Find("dlc_wl_stadium_crate_bottom")) && !Opens(*Find("shoping_cart_b")));
     {   // a zombie's head (a ball of 0.12 m) goes into a bucket down to the floor

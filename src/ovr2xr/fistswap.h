@@ -49,6 +49,8 @@ uintptr_t FistSwapSlotItem(uintptr_t player, int hand);                         
 bool HeldItemPut(uintptr_t player, int hand, uintptr_t item, bool armed);        // heldkeep.cpp
 // A weapon slot holds a weapon (or one waits to be put back after a load). Game thread.
 bool WeaponSlotOccupied(int slot);
+// BP1: the weapons in the holsters and in the hands (inventory items, the fists left out), at most max. Game thread.
+int FistSwapCarriedWeapons(uintptr_t* out, int max);
 // test 33: this hand's held item type (any thread, published by the game tick), -1 empty / unknown.
 int FistSwapHeldType(int hand);
 // left_grip_fist: the left hand is empty, so its grip is a fist (punch), not L1 (the game's kick). Pad thread, lock-free.
@@ -62,6 +64,7 @@ int FistSwapLeftHeldClass();
 extern bool  TossPhysics;      // toss_physics
 extern float TossSpeedScale;   // toss_speed_scale
 extern bool  GunReturnHolster; // gun_return_holster (Tier 2, test vest-26; default off)
+extern bool  DeathLoseHandWeapon; // death_lose_hand_weapon (WEAPONS WD2, round 18; default off): the hand's weapon is lost at a death
 extern float ThrowGazeBlend, ThrowGazeConeDeg, ThrowGazeMinMps, ThrowGazeSpeedMps;   // throw_gaze_* (test vest-25)
 extern bool  BatHit;          // bat_hit - stage 4: a held weapon striking an airborne (tossed) item launches it
 extern float BatHitRadiusM;   // bat_hit_radius_m

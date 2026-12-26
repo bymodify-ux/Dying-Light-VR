@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include "physbody.h"   // PhysObjectsNear
 #include "bodygrab.h"      // BodyGrabObjectsNear / IsAi / AiDead
 #include "boneblend.h"     // ItemMeshName
 #include "fistswap.h"      // P2: FistSwapItemName - the held item's name
@@ -230,8 +231,9 @@ struct Prof {
     int bladeBoxes = 0;            // boxes the catalogue made plates
     bool built = false;
     float measuredKg = 0.0f;
-    float gameBase = 0.0f;   // the calibrated game damage per hit at x1
-    int   samples = 0;
+    physdmg::Calib cal = {};  // the calibrated game damage per hit at x1 (a whole weapon's; a worn one uses its whole one's)
+    int   whole = -1;        // HIT4: a worn mesh: the place of the same weapon without the suffix
+    bool  asWhole = false;   // its own build gave nothing, or lost the edge: the whole one's profile is used
 };
 constexpr int kProfs = 256;
 Prof g_prof[kProfs];
@@ -248,14 +250,42 @@ Prof* FindProf(const char* mesh)
 Prof* NewProf(const char* mesh)
 {
     if (g_nProf >= kProfs) { return nullptr; }
+    char base[96];
+    int whole = -1;
+    if (physdmg::WornBase(mesh, base, sizeof(base))) {
+        Prof* w = FindProf(base);
+        if (!w) { w = NewProf(base); }   // not built: it holds the calibration (a whole name makes no further one)
+        if (!w || g_nProf >= kProfs) { return nullptr; }
+        whole = static_cast<int>(w - g_prof);
+    }
     Prof& p = g_prof[g_nProf++];
     p = Prof{};
+    p.whole = whole;
     std::snprintf(p.mesh, sizeof(p.mesh), "%s", mesh);
     for (int i = 0; i < g_nPending; ++i) {
         if (std::strcmp(g_pendingMesh[i], mesh) == 0) { p.measuredKg = g_pendingKg[i]; }
     }
     return &p;
 }
+
+bool Usable(const Prof* p) { return p && p->built && p->p.n > 0; }
+bool Sharp(const physdmg::Profile& p) { for (int i = 0; i < p.n; ++i) { if (p.f[i].type == physdmg::kEdge || p.f[i].type == physdmg::kPoint) { return true; } } return false; }
+// HIT4: the profile of this name that can be used: its own, else the same weapon's without the wear suffix. nullptr = neither is built.
+Prof* ProfOf(Prof* p)
+{
+    if (!p) { return nullptr; }
+    Prof* w = p->whole >= 0 ? &g_prof[p->whole] : nullptr;
+    if (Usable(p) && !(p->asWhole && Usable(w))) { return p; }
+    return Usable(w) ? w : p->built ? p : nullptr;
+}
+Prof* ProfOfMesh(const char* norm)
+{
+    if (!norm) { return nullptr; }
+    if (Prof* p = FindProf(norm)) { return ProfOf(p); }
+    char base[96];
+    return physdmg::WornBase(norm, base, sizeof(base)) ? ProfOf(FindProf(base)) : nullptr;
+}
+physdmg::Calib& CalOf(Prof& p) { return p.whole >= 0 ? g_prof[p.whole].cal : p.cal; }
 
 // Build the profile from the model's oh_ elements (in the Holder frame, thickness known), else the table's boxes.
 void Build(Prof& pf, const void* model, const bladeline::BladeRow* row, const bladeline::BladeBox* tbl, const float H[12])
@@ -345,8 +375,11 @@ void Build(Prof& pf, const void* model, const bladeline::BladeRow* row, const bl
     pf.bladeBoxes = pf.hasBody ? physbody::BladeBoxes(pf.body, shaft, bx, nb, blade) : 0;
     physdmg::BuildProfile(shaft, tip, bx, nb, cut, pf.p, pf.hasBody ? blade : nullptr);
     // P0 mass order: the engine (weighed live) > the engine's weights recorded in test 28d / the hand > the box guess
+    const Prof* whole = pf.whole >= 0 ? &g_prof[pf.whole] : nullptr;   // HIT4: what is known of the whole one by name is true for the worn one
+    if (whole && !(pf.measuredKg > 0.0f)) { pf.measuredKg = whole->measuredKg; }
     int known = physdmg::kMassBox;
-    const float knownKg = pf.measuredKg > 0.0f ? 0.0f : physdmg::KnownMass(pf.mesh, &known);
+    float knownKg = pf.measuredKg > 0.0f ? 0.0f : physdmg::KnownMass(pf.mesh, &known);
+    if (whole && !(pf.measuredKg > 0.0f) && !(knownKg > 0.0f)) { knownKg = physdmg::KnownMass(whole->mesh, &known); }
     physdmg::MassFromBoxes(shaft, bx, nb, cut, pf.p, pf.measuredKg > 0.0f ? pf.measuredKg : knownKg);
     pf.p.massSrc = pf.measuredKg > 0.0f ? physdmg::kMassEngine : knownKg > 0.0f ? known : physdmg::kMassBox;
     if (pf.hasBody && pf.body.mass > 0.0f) { physbody::MassToProfile(pf.body, pf.p); }   // P1: the catalogue wins (physbody_logic.h)
@@ -362,9 +395,11 @@ void Build(Prof& pf, const void* model, const bladeline::BladeRow* row, const bl
     } else {
         std::snprintf(edgeSay, sizeof(edgeSay), "no swing trail on the model - blades double-edged");
     }
-    const int ovr = OverrideOf(pf.mesh);
+    int ovr = OverrideOf(pf.mesh);
+    if (ovr == physdmg::kOvrNone && whole) { ovr = OverrideOf(whole->mesh); }
     physdmg::ApplyOverride(pf.p, ovr);
     pf.built = true;
+    pf.asWhole = whole && Usable(whole) && (pf.p.n <= 0 || (Sharp(whole->p) && !Sharp(pf.p)));   // wear takes no edge away: that is a failed read
     static int s_said = 0;
     if (s_said < 120) {
         ++s_said;
@@ -404,6 +439,9 @@ void Build(Prof& pf, const void* model, const bladeline::BladeRow* row, const bl
 constexpr int kHist = 12;   // past holder poses (~130 ms at 90 Hz) - the P0 speed window looks back 35-100 ms
 struct Track {
     const void* model = nullptr;
+    const void* row = nullptr;      // HIT4: the blade row it was looked at with, the mesh name now, and one seen but not settled yet
+    char mesh[96] = {}, next[96] = {};
+    ULONGLONG lookAt = 0;
     Prof* prof = nullptr;
     float H[12] = {};
     float grip[3] = {};
@@ -413,6 +451,8 @@ struct Track {
     LONG64 hQpc[kHist] = {};    // 0 = empty
 };
 Track g_tr[2];
+constexpr ULONGLONG kNameMs = 250;
+unsigned g_swapLines = 0;
 LONG64 g_qpf = 0;
 
 // ---- enemy health (BodyPartsHealthModule: entity = control object + 0x10, modules[] at +0xC10, slot 23; camhook's registrar read) ----
@@ -494,6 +534,7 @@ struct Snap { void* ai; uintptr_t mod; float h[6]; };
 struct HitCtx {
     bool active = false;
     bool punch = false;                       // F1: a bare fist's
+    bool worn = false;                        // HIT4
     int hand = 0;
     Prof* prof = nullptr;
     physdmg::Strike st;
@@ -517,7 +558,7 @@ float LevelBase(int* n)
 {
     float v[kProfs];
     int k = 0;
-    for (int i = 0; i < g_nProf; ++i) { if (g_prof[i].samples > 0 && g_prof[i].gameBase > 0.0f) { v[k++] = g_prof[i].gameBase; } }
+    for (int i = 0; i < g_nProf; ++i) { const float b = physdmg::CalibLevel(g_prof[i].cal); if (b > 0.0f) { v[k++] = b; } }
     if (n) { *n = k; }
     return physdmg::MedianOf(v, k);
 }
@@ -652,22 +693,43 @@ void PhysDmgTrack(int hand, const void* model, const bladeline::BladeRow* row, c
 {
     if (hand < 0 || hand > 1 || !model || !holder || !grip) { return; }
     // W1: a weapon a body holds back stands still where it is drawn; the blow's speed is the hand's
+    const float* const drawn = holder;       // a profile is built from the model as it is drawn
     float real[12];
     if (WeaponBodyRealHolder(hand, holder, real)) { holder = real; }
     Ready();
     Track& t = g_tr[hand];
-    if (model != t.model) {
-        t = Track{};
-        t.model = model;
+    // HIT4: the wear swap keeps the model and changes its mesh. The name is read when the model or its blade row changed, else 4 times a second.
+    const ULONGLONG ms = GetTickCount64();
+    const bool drew = model != t.model;
+    if (drew || row != t.row || ms - t.lookAt >= kNameMs) {
+        if (drew) { t = Track{}; t.model = model; }
+        t.row = row;
+        t.lookAt = ms;
         char raw[96] = {}, nm[96] = {};
-        if (ItemMeshName(reinterpret_cast<uintptr_t>(model), raw, sizeof(raw)) && twohand::NormMesh(raw, nm, sizeof(nm))) {
-            Prof* p = FindProf(nm);
-            if (!p) { p = NewProf(nm); }
-            if (p && !p->built) {
-                Build(*p, model, row, boxes, holder);
-                PhysDmgSurfaceProbe(const_cast<void*>(model), nm);
+        if (ItemMeshName(reinterpret_cast<uintptr_t>(model), raw, sizeof(raw)) && twohand::NormMesh(raw, nm, sizeof(nm)) && std::strcmp(nm, t.mesh) != 0) {
+            if (!drew && std::strcmp(nm, t.next) != 0) {   // the name is there before the new mesh stands: built at the next look. Until then the old profile
+                strncpy_s(t.next, nm, _TRUNCATE);
+                t.lookAt = ms - kNameMs + 25;
+            } else {
+                char was[96];
+                strncpy_s(was, t.mesh, _TRUNCATE);
+                strncpy_s(t.mesh, nm, _TRUNCATE);
+                t.next[0] = 0;
+                Prof* p = FindProf(nm);
+                if (!p) { p = NewProf(nm); }
+                if (p && !p->built) {
+                    Build(*p, model, row, boxes, drawn);
+                    PhysDmgSurfaceProbe(const_cast<void*>(model), nm);
+                }
+                Prof* const use = p ? ProfOf(p) : ProfOfMesh(nm);
+                t.prof = use ? use : p;
+                if (!drew && t.prof && g_swapLines < 100) {
+                    ++g_swapLines;
+                    const physdmg::Calib& c = CalOf(*t.prof);
+                    LOG("[PHYSDMG] %s hand: the mesh changed in the hand '%s' -> '%s': profile of '%s', %s, %.2f kg | game damage measured: whole %.0f (%d hits), worn %.0f (%d hits)",
+                        hand ? "LEFT" : "RIGHT", was, nm, t.prof->mesh, !Usable(t.prof) ? "NOTHING IN IT" : Sharp(t.prof->p) ? "sharp" : "blunt", t.prof->p.mass, c.base, c.samples, c.worn, c.wornSamples);
+                }
             }
-            t.prof = p;
         }
     }
     LARGE_INTEGER q;
@@ -723,7 +785,7 @@ float PhysDmgBeginHit(int hand, uintptr_t item, float baseMul)
         g_hit.rawSpeed = order->st.speed;
         g_hit.levelBase = LevelBase(&g_hit.levelN);
         g_hit.dGame = physdmg::GameDamageOf(g_hit.st.damage, g_hit.levelBase, Cfg());
-        const float base = g_hit.prof ? g_hit.prof->gameBase : 0.0f;
+        const float base = g_hit.prof ? physdmg::CalibBase(g_hit.prof->cal, false) : 0.0f;
         g_hit.calibrating = !(base > 0.0f);
         g_hit.ns = SnapOf(order->ai, g_hit.snap[0]) ? 1 : 0;
         g_hit.totalMul = g_hit.ns ? physdmg::HitMul(g_hit.dGame, base) : 1.0f;
@@ -786,15 +848,18 @@ float PhysDmgBeginHit(int hand, uintptr_t item, float baseMul)
     // P0: the curve - the physical number in game health, at the session's level (the median of every weapon's measured game damage)
     g_hit.levelBase = LevelBase(&g_hit.levelN);
     g_hit.dGame = physdmg::GameDamageOf(g_hit.st.damage, g_hit.levelBase, Cfg());
-    g_hit.calibrating = !(t.prof->gameBase > 0.0f);
-    g_hit.physMul = physdmg::HitMul(g_hit.dGame, t.prof->gameBase);
+    char whole[96];
+    g_hit.worn = physdmg::WornBase(t.mesh, whole, sizeof(whole));
+    const float gameBase = physdmg::CalibBase(CalOf(*t.prof), g_hit.worn);
+    g_hit.calibrating = !(gameBase > 0.0f);
+    g_hit.physMul = physdmg::HitMul(g_hit.dGame, gameBase);
     g_hit.totalMul = baseMul * g_hit.physMul;
     // the enemies within reach of the weapon: their health now
     float c[3];
     const float mid[3] = { shaft[0] * 0.5f * p.tip, shaft[1] * 0.5f * p.tip, shaft[2] * 0.5f * p.tip };
     XfP(t.H, mid, c);
     uintptr_t objs[48];
-    const int n = BodyGrabObjectsNear(c, 2.5f, objs, 48);
+    const int n = PhysObjectsNear(c, 2.5f, objs, 48);
     for (int i = 0; i < n && g_hit.ns < 8; ++i) {
         void* o = reinterpret_cast<void*>(objs[i]);
         if (!o || !BodyGrabIsAi(o) || BodyGrabAiDead(o) != 0) { continue; }
@@ -839,25 +904,26 @@ void PhysDmgEndHit(int hand)
         WeaponBodyHit(hand, s.ai, pf && !std::strcmp(pf->mesh, "weapon_fists"));
         if (g_hit.punch) { WeaponBodyPunched(hand, s.ai, drop, "the game's fist hit"); }
         const bool killed = BodyGrabAiDead(s.ai) == 1;
-        const float before = pf ? pf->gameBase : 0.0f;
-        if (pf) { pf->gameBase = physdmg::Calibrate(pf->gameBase, drop, g_hit.totalMul, killed, pf->samples); }
+        const float before = pf ? physdmg::CalibBase(CalOf(*pf), g_hit.worn) : 0.0f;
+        if (pf) { physdmg::CalibNote(CalOf(*pf), drop, g_hit.totalMul, killed, g_hit.worn); }
         if (g_hitLines < 400) {
             ++g_hitLines;
             const physdmg::Strike& st = g_hit.st;
-            char partSay[160] = "-";
+            char partSay[160] = "-", wornSay[64] = "";
+            if (g_hit.worn && pf) { std::snprintf(wornSay, sizeof(wornSay), " | WORN: whole %.0f, worn %.0f", CalOf(*pf).base, CalOf(*pf).worn); }
             if (g_hit.wh.part >= 0) {
                 std::snprintf(partSay, sizeof(partSay), "'%s' (%s, keen %.2f) -> %s, box said %s", g_hit.wh.partName, g_hit.wh.mat, g_hit.wh.keen,
                               physdmg::FeatName(g_hit.wh.type), physdmg::FeatName(g_hit.boxType));
             }
             LOG("[PHYSDMG] HIT '%s' %s hand: %s (%s) | part %s | mass %.2f kg (%s) | speed raw %.1f -> %.1f m/s over %.0f ms%s (%.1f into it, square-on "
                 "%.2f), %.2f kg behind it -> %.0f J -> physical %.0f -> game %.0f (level %.0f from %d weapons) | game x%.2f%s -> took %.0f from "
-                "the %s%s | this weapon's game damage %.0f -> %.0f per hit (%d samples)",
+                "the %s%s | this weapon's game damage %.0f -> %.0f per hit (%d samples)%s",
                 pf ? pf->mesh : "?", hand ? "LEFT" : "RIGHT", physdmg::FeatName(st.type),
                 st.feat >= 0 && pf ? physdmg::FeatName(pf->p.f[st.feat].type) : "-", partSay, pf ? pf->p.mass : 0.0f,
                 pf ? physdmg::MassSrcName(pf->p.massSrc) : "?", g_hit.rawSpeed, st.speed, g_hit.windowMs, g_hit.capped ? " CAPPED" : "", st.into,
                 st.align, st.mEff, st.energy, st.damage, g_hit.dGame, g_hit.levelBase, g_hit.levelN, g_hit.totalMul,
                 g_hit.calibrating ? " (CALIBRATING: the game's own number)" : "", drop, part >= 0 ? kFieldNames[part] : "?",
-                killed ? ", KILLED" : "", before, pf ? pf->gameBase : 0.0f, pf ? pf->samples : 0);
+                killed ? ", KILLED" : "", before, pf ? physdmg::CalibBase(CalOf(*pf), g_hit.worn) : 0.0f, pf ? g_hit.worn ? CalOf(*pf).wornSamples : CalOf(*pf).samples : 0, wornSay);
         }
     }
 }
@@ -877,15 +943,13 @@ int PhysDmgHeldSharp(int hand)
 }
 int PhysDmgMeshSharp(const char* normMesh)
 {
-    const Prof* pf = normMesh ? FindProf(normMesh) : nullptr;
-    if (!pf || !pf->built) { return -1; }
-    for (int i = 0; i < pf->p.n; ++i) { if (pf->p.f[i].type == physdmg::kEdge || pf->p.f[i].type == physdmg::kPoint) { return 1; } }
-    return 0;
+    const Prof* pf = ProfOfMesh(normMesh);
+    return !pf ? -1 : Sharp(pf->p) ? 1 : 0;
 }
 const physdmg::Profile* PhysDmgProfileOfMesh(const char* normMesh)
 {
-    const Prof* pf = normMesh ? FindProf(normMesh) : nullptr;
-    return pf && pf->built ? &pf->p : nullptr;
+    const Prof* pf = ProfOfMesh(normMesh);
+    return pf ? &pf->p : nullptr;
 }
 
 float PhysDmgMassOfMesh(const char* normMesh)

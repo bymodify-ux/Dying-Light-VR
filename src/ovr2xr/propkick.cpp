@@ -1,5 +1,6 @@
 // propkick.cpp - K1: the kick is physical (propkick.h).
 #include "propkick.h"
+#include "costp.h"   // PERF-P
 
 #include <windows.h>
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstring>
 
 #include "bodycombat_logic.h"  // TrackingToWorld
+#include "physbody.h"   // PhysObjectsNear
 #include "bodygrab.h"
 #include "camhook.h"           // CamHookGetRenderedViewMatrix: where the player looks
 #include "boneblend.h"         // RigLegsRead, RigTrackingFrameRead, RigGripWorldRead
@@ -503,7 +505,7 @@ void KickAll(uintptr_t player, const Blow& k, ULONGLONG now)
     const V3 mid = kick::Mix(k.a.ankle, k.b.ankle, 0.5f);
     const float c[3] = { mid.x, mid.y, mid.z };
     uintptr_t objs[48];
-    const int n = BodyGrabObjectsNear(c, 1.2f + 0.5f * kick::Moved(k.a, k.b), objs, 48);
+    const int n = PhysObjectsNear(c, 1.2f + 0.5f * kick::Moved(k.a, k.b), objs, 48);
     const bool blow = kick::On(k.state);
     for (int i = 0; i < n; ++i) {
         void* o = reinterpret_cast<void*>(objs[i]);
@@ -566,7 +568,7 @@ void WindowTick(uintptr_t player, ULONGLONG now)
         float g[3], c[9];
         if (!RigGripWorldRead(h, g, c, nullptr)) { continue; }
         uintptr_t objs[24];
-        const int n = BodyGrabObjectsNear(g, kick::kAtHandM, objs, 24);
+        const int n = PhysObjectsNear(g, kick::kAtHandM, objs, 24);
         for (int i = 0; i < n; ++i) {
             void* o = reinterpret_cast<void*>(objs[i]);
             Thing x;
@@ -602,7 +604,7 @@ void MagnetTake(uintptr_t player, V3 feet, V3 facing, int state, int side, ULONG
     if (!(Len(f) > 0.5f)) { return; }
     const float c[3] = { feet.x + 0.3f * f.x, feet.y + 0.6f, feet.z + 0.3f * f.z };
     uintptr_t objs[128];
-    const int n = BodyGrabObjectsNear(c, 2.6f, objs, 128);
+    const int n = PhysObjectsNear(c, 2.6f, objs, 128);
     const float left = kick::TimeLeft(now - g_blow);
     kick::Pick best;
     void* take = nullptr;
@@ -784,6 +786,7 @@ bool PropKickedJust(const void* obj) { return PropKick && obj && (Coming(obj) ||
 
 void PropKickTick(uintptr_t player)
 {
+    COSTP("kick");
     RigLegs legs;
     float feet[3];
     if (!PropKick || !player || !RigLegsRead(&legs) || !HandCollisionWorldPos(reinterpret_cast<void*>(player), feet)) { g_foot[0].on = g_foot[1].on = false; g_state = -99; return; }

@@ -15,17 +15,13 @@ namespace loadscreen {
 constexpr float kDistanceM = 1.8f;
 constexpr float kHeightM   = -0.25f;
 constexpr float kScale     = 1.0f;
-// The CUTSCENE screen (test 8, Jay: "still motion sickness inducing ... put that theatre mode farther away"). The loading panel covers the angle
-// the picture had in the game's view at ANY distance (SizeM), so distance alone changes nothing: the cutscene screen's WIDTH is fixed.
+
+// THE CUTSCENE SCREEN (cutscene_screen; docs/superpowers/specs/2026-12-21-cutscene-screen-design.md, Jay 2026-12-21): while a
+// cutscene owns the camera the same void shows it as ONE flat picture (eye 0's, both eyes) on a panel further away, with a fixed
+// width (the loading panel's SizeM keeps the picture's angle at any distance, so distance alone would change nothing).
 constexpr float kCinemaDistanceM = 5.0f;
 constexpr float kCinemaHeightM   = 0.0f;
-constexpr float kCinemaWidthM    = 4.6f;   // 49 degrees wide
-// the panel's size for a picture of this size: the cinema's width, the picture's own proportions
-inline void CinemaSize(float w, float h, float* width, float* height)
-{
-    *width = kCinemaWidthM;
-    *height = w > 0.0f ? kCinemaWidthM * h / w : 0.0f;
-}
+constexpr float kCinemaWidthM    = 4.6f;   // ~49 deg wide at 5 m
 
 enum class Edge { None, Start, End };
 
@@ -37,6 +33,24 @@ struct State {
     bool shown = false;                 // a panel quad was submitted on THIS screen
     bool gaveUp = false;                // no picture reached the panel in time: the game image for the rest of THIS screen
     bool seq = false;                   // amendment 1: a void sequence the engine flag started is running
+    bool cinema = false;                // this void is a cutscene's (cutscene_screen): mono, far, the head held
+};
+
+// Between two shots of one scene the game takes the camera back for a moment: the screen stays up over a gap this short, instead of closing
+// and opening again somewhere else (2026-12-25). Only while the setting is on, and never past the gap.
+constexpr unsigned long long kShotGapMs = 250;
+struct ShotBridge {
+    bool up = false;
+    unsigned long long lastMs = 0;
+    int bridged = 0;   // gaps a next shot closed
+    bool gap = false;
+    bool Step(bool setting, bool cutscene, unsigned long long nowMs)
+    {
+        if (setting && cutscene) { if (up && gap) { ++bridged; } up = true; gap = false; lastMs = nowMs; return true; }
+        gap = up;
+        if (!setting || nowMs - lastMs >= kShotGapMs) { up = gap = false; }
+        return up;
+    }
 };
 
 // Final review I3: a void with no picture this long after ON gives the game image back for the rest of that screen.
@@ -60,6 +74,7 @@ inline Edge Step(State& s, bool loadingNow)
 struct Plan {
     bool skipProjection;   // do not submit the game image this submit
     bool quad[2];          // submit eye e's panel quad
+    bool mono;             // the cinema: quad[0] only, shown to BOTH eyes (eye 0's picture)
 };
 
 // calibVoid = the calibration screen's void is up (it already skips the game image and owns the void).
@@ -68,8 +83,26 @@ inline Plan Decide(const State& s, bool calibVoid)
     Plan p{};
     p.skipProjection = s.loading && !s.fault && !s.gaveUp && !calibVoid;
     for (int e = 0; e < 2; ++e) { p.quad[e] = p.skipProjection && s.latched && s.havePic[e]; }
+    p.mono = s.cinema;
+    if (p.mono) { p.quad[1] = false; }
     return p;
 }
+
+// The cinema panel's size for a picture boxW x boxH: the fixed width, the picture's own proportions. No picture = 0 x 0.
+inline void CinemaSize(int boxW, int boxH, float* width, float* height)
+{
+    if (boxW <= 0) {
+        *width = 0.0f;
+        *height = 0.0f;
+        return;
+    }
+    *width = kCinemaWidthM;
+    *height = kCinemaWidthM * static_cast<float>(boxH) / static_cast<float>(boxW);
+}
+
+// The head is reported held (still, level) only while the cinema is actually on screen: a refusal or the watchdog giving the game
+// image back lifts it at once (a frozen head over a live world is the anti-goal).
+inline bool HoldHead(const State& s) { return s.loading && s.cinema && !s.fault && !s.gaveUp; }
 
 // Final review I1: latch only from a LOCATED head pose - a usable projection alone may carry the game's echo (zeros).
 inline bool LatchAllowed(bool viewsValid, bool posesValid) { return viewsValid && posesValid; }
@@ -95,6 +128,22 @@ inline bool SequenceActive(State& s, bool flag, int moduleScreens, int hud, int 
     }
     if (s.seq && (moduleScreens <= 0 || hud == 1 || menu > 0)) { s.seq = false; }
     return s.seq;
+}
+
+// The void's input with the cutscene screen: the engine's flag runs the loading sequence exactly as before (SequenceActive); a
+// cutscene (cutscene_screen on AND a cutscene owns the camera) holds the void only while it lasts - it never starts or extends the
+// sequence. A loading sequence wins over the cinema (its placement, per-eye pictures, live head). When the kind changes while the
+// void is up, the panel re-latches with fresh pictures. Feed the result to Step.
+inline bool VoidInput(State& s, bool engineFlag, bool cutscene, int moduleScreens, int hud, int menu)
+{
+    const bool seq = SequenceActive(s, engineFlag, moduleScreens, hud, menu);
+    const bool cinema = cutscene && !seq;
+    if (cinema != s.cinema && s.loading) {
+        s.latched = false;
+        s.havePic[0] = s.havePic[1] = false;
+    }
+    s.cinema = cinema;
+    return seq || cutscene;
 }
 
 // The flat-screen HUD box (where the loading picture sits - Jay 2026-10-20) inside one eye's viewport, from that eye's rendered
