@@ -58,6 +58,14 @@ struct Config {
     // of the LAST hold within launchWindowS of a pull / push of at least launchMinSpeedMps throws the body opposite the hand, 1:1
     // (launchGain), never downward, capped at launchMaxSpeedMps (sqrt(2 x 9.8 x 2.0) = a 2 m leap). Starting values, not measured.
     float launchMinSpeedMps = 1.5f, launchGain = 1.0f, launchMaxSpeedMps = 6.3f, launchWindowS = 0.15f;
+    // test vest-25: VR Climbing's velocity history (velocityHistoryTime 0.2, launchDirectionFilter 60, maxLaunchMultiplier 1.15);
+    // launchHistory false = the single fastest sample, as before.
+    bool launchHistory = true; float launchHistoryS = 0.2f, launchHistoryCos = 0.5f, launchHistoryGain = 1.0f;
+    // test vest-25 (Jay: "sometimes it would launch me backwards, instead of straight up onto a ledge when pull fast. It needs to launch
+    // where I am looking, because I will always look to the next location I want to go"): launchAimLook - a push-off goes along the
+    // HEAD's facing (never the free hand's reach, never mirrored off the wall: looking at the wall above meant a launch away from it),
+    // and an up-jump carries launchUpForwardMps along the facing, so a fast pull-up lands ON the ledge. false = the earlier rules.
+    bool launchAimLook = true; float launchUpForwardMps = 1.6f;
     // trace 20261127_2045 (RUN CL15; Jay: "Set it to say 1.25 for the push off opposed to 1:1"): an UP-JUMP is a hand moving within
     // ~45 deg of straight down (-peak.y >= launchUpMinFrac |peak|) - 1:1, never away from the held wall. Anything else is a PUSH-OFF:
     // launchPushGain x the hand speed along the head's facing. Starting values except the gain (Jay).
@@ -189,6 +197,9 @@ struct Hold {
     // tracking jump left behind - subtracted in the Stretch test, as the grab offset is (CL22 13:07:30: a 0.447 m jump released it).
     Vec3 lastWorld{}, jumpOffset{};
     Vec3 peakVel{}; double peakAtS = 0;     // trace 20261127_1905: the fastest world hand velocity of the last launchWindowS
+    // test vest-25 (VR Climbing's launch, reviewed): the last 10 drive velocities; peakVel becomes their speed-weighted average over
+    // launchHistoryS within 60 deg of the fastest (outliers - a wrist flick, a tracking spike - dropped), x launchHistoryGain (VR Climbing caps at 1.15; ours stays 1:1, the launch caps below apply).
+    Vec3 histV[10]{}; double histT[10]{}; int histN = 0, histAt = 0;
     Vec3 wallOut{};  // trace 20261127_2045: horizontal unit of the grab's front normal (out of the wall, toward the player); zero if not known
     Vec3 grabOffset{}; // trace 20261127_2215 W3: hand world - anchor at the grab (the part of it not yet closed is not "stretch")
     bool pole = false; // trace 20261129_2140: held on a pipe / pole / ladder surface (LedgeCandidate::pole)
@@ -617,7 +628,29 @@ inline Out Step(State& s, const Frame& f, const Config& c = Config{})
                 // trace 20261127_2100 W1: the DRIVE velocity - y clamped to <= 0, the motor's lifted-hand rule (:427) - so an arm thrown
                 // up to reach for the next hold (RUN CL16: 7 of 8 "push-offs") never becomes the launch.
                 const Vec3 v = { (delta[i].x*cy0+delta[i].z*sy0)*inv, std::fmin(delta[i].y,0.0f)*inv, (-delta[i].x*sy0+delta[i].z*cy0)*inv };
-                if (Finite(v) && (h.sampledAtS-hold.peakAtS > c.launchWindowS || Length(v) > Length(hold.peakVel))) {
+                if (c.launchHistory && Finite(v)) {
+                    hold.histV[hold.histAt] = v; hold.histT[hold.histAt] = h.sampledAtS;
+                    hold.histAt = (hold.histAt+1)%10; if (hold.histN < 10) ++hold.histN;
+                    int fast = -1; float fastL = 0;
+                    for (int k = 0; k < hold.histN; ++k) {
+                        if (h.sampledAtS-hold.histT[k] > c.launchHistoryS) continue;
+                        const float l = Length(hold.histV[k]);
+                        if (l > fastL) { fastL = l; fast = k; }
+                    }
+                    if (fast >= 0 && fastL > 1e-4f) {
+                        const Vec3 dom = Mul(hold.histV[fast],1.0f/fastL);
+                        Vec3 sum{}; float wsum = 0; double newest = 0;
+                        for (int k = 0; k < hold.histN; ++k) {
+                            if (h.sampledAtS-hold.histT[k] > c.launchHistoryS) continue;
+                            const float l = Length(hold.histV[k]);
+                            if (l < 0.5f || Dot(hold.histV[k],dom) < c.launchHistoryCos*l) continue;   // a still hand adds nothing
+                            sum = Add(sum,Mul(hold.histV[k],l)); wsum += l;
+                            if (hold.histT[k] > newest) newest = hold.histT[k];
+                        }
+                        // stamped with the newest MOVING sample: a pull, then a still hold, then the let-go is not a launch
+                        if (wsum > 0) { hold.peakVel = Mul(sum,c.launchHistoryGain/wsum); hold.peakAtS = newest; }
+                    }
+                } else if (Finite(v) && (h.sampledAtS-hold.peakAtS > c.launchWindowS || Length(v) > Length(hold.peakVel))) {
                     hold.peakVel = v; hold.peakAtS = h.sampledAtS;
                 }
             }
@@ -632,6 +665,7 @@ inline Out Step(State& s, const Frame& f, const Config& c = Config{})
             Vec3 anchor{};
             if (ValidateLedge(h.ledge,h,c,anchor)) {
                 if (intent) s.consumedAcquire[i]=h.acquirePress;
+                hold.histN = 0; hold.histAt = 0;   // test vest-25: a new hold starts a fresh launch history
                 hold.active = true;
                 hold.objectId = h.ledge.front.objectId;
                 hold.anchor = anchor;
@@ -687,6 +721,11 @@ inline Out Step(State& s, const Frame& f, const Config& c = Config{})
                 const Vec3 full = Mul(peak,-c.launchGain);
                 l = { 0, std::fmin(std::fmax(full.y,0.0f),c.launchMaxSpeedMps), 0 };
                 awayRemoved = Length(Vec3{full.x,0,full.z});
+                if (c.launchAimLook && f.headForwardValid && Finite(f.headForward)) {
+                    Vec3 fw = f.headForward; fw.y = 0;
+                    const float fl = Length(fw);
+                    if (std::isfinite(fl) && fl > 0.5f) { l.x = fw.x/fl*c.launchUpForwardMps; l.z = fw.z/fl*c.launchUpForwardMps; }
+                }
                 if (stretchHand[best]) { kind = 0; l = {}; noWhy = 4; }   // trace 20261128_1350 T1: a Stretch launches push-offs only
             } else {
                 // trace 20261127_2230 W2: 2 = along the head (facing away from / along the wall); 3 = straight out from the wall (the head
@@ -701,13 +740,13 @@ inline Out Step(State& s, const Frame& f, const Config& c = Config{})
                 // trace 20261128_1300 R3 (Jay: "You may have been right on the other method of aiming opposed to controller" -> "Yes"):
                 // the free hand's REACH (head -> hand, horizontal) aims, not its pointing; under launchAimReachMinM the head does.
                 const int other = 1 - best;
-                const bool pointOk = !openedHand[other] && !(out.releasedMask & (1u << other)) && f.reachValid[other] &&
+                const bool pointOk = !c.launchAimLook && !openedHand[other] && !(out.releasedMask & (1u << other)) && f.reachValid[other] &&
                     Finite(f.reachForward[other]) && Length(f.reachForward[other]) > 0.5f &&
                     std::isfinite(f.reachLenM[other]) && f.reachLenM[other] >= c.launchAimReachMinM;
                 if (pointOk || headOk) {
                     Vec3 aim = pointOk ? f.reachForward[other] : f.headForward; aim.y = 0;
                     const float d = aim.x*wall.x + aim.z*wall.z;
-                    if (!wallOk || d >= 0) { dir = aim; kind = pointOk ? 5 : 2; }
+                    if (!wallOk || d >= 0 || c.launchAimLook) { dir = aim; kind = pointOk ? 5 : 2; }
                     else {
                         const Vec3 w = Mul(Vec3{wall.x,0,wall.z},1.0f/Length(Vec3{wall.x,0,wall.z}));
                         const float dw = aim.x*w.x + aim.z*w.z;

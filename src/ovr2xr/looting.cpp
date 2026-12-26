@@ -18,6 +18,7 @@
 
 #include "aimhook.h"        // AimMirrorYaw - the gun's yaw-sign convention (the throwables' mapping)
 #include "bodygrab.h"       // body grab: the machine's DRAG / END events start and stop it (plan 2026-10-23-body-grab Task 3)
+#include "heavyprop.h"      // HeavyPropLimb - H2
 #include "bodygrab_logic.h" // YawQuat / QuatMul - the hand's world rotation for the severed-limb rotation hold
 #include "boltwheel.h"      // InputLookupSetTriggerHold / InputLookupTriggerHoldLive - the search hold (trace 20261122_1620)
 #include "boneblend.h"      // InstallSingleGameDetour - the shared verify / suspend / commit path
@@ -29,9 +30,9 @@
 #include "camogesture.h"    // CamoGesturePadPoll - the camouflage wipe, beside body grab's hand publish
 #include "looting_logic.h"
 #include "loot_grip_arbitration.h"
+#include "gravglove.h"      // GravGloveLootDue / GravGloveLootNearby - the loot pull's candidates
 #include "lidhand.h"        // LidHandOnNearby - hand-open lids publish / null pick inside NearbyHook (trace 20261118_1711)
 #include "fusehand.h"       // FuseHandOnNearby - the fuse panels' hand-over / null pick beside it (trace 20261204_1118)
-#include "gravglove.h"      // GravGloveGatherDue / GravGloveOnNearby - the gravity gloves' candidates (trace 20261221_1420)
 #include "switchhand.h"     // SwitchHandOnNearby - the lever / safe-zone switch hand-over / null pick beside it (trace 20261209_1435)
 #include "lidhand_logic.h"  // lidhand::PromptKeepsGameText - the carriable prompt keeps "Take" (trace 20261126_1815)
 #include "overlay.h"        // OverlayVisible - a blocked input for body grab
@@ -1165,13 +1166,13 @@ void __fastcall NearbyHook(void* player, void* out)
             }
         }
     }
-    // THE GRAVITY GLOVES (trace 20261221_1420): their own gather (slot 4, no look cone) <= every 0.1 s across both HUD callers, after the
-    // lid publish (which has consumed the gaze list). gravity_gloves=0 / lid_by_hand=0 -> one bool test inside GravGloveGatherDue.
-    if (GravGloveGatherDue()) {
+    // THE GRAVITY GLOVES' LOOT PULL (Jay 2026-12-23; upstream 1.2.5's gather): the game's own gather (slot 4, no look cone) at most every
+    // 0.1 s across both HUD callers, after the lid publish. gravity_glove_loot / gravity_gloves / lid_by_hand off -> one bool test.
+    if (GravGloveLootDue()) {
         GameVec gg{};
         const char* ggWhy = "";
         const bool ggOk = why::GloveGather(player, &gg, &ggWhy);
-        GravGloveOnNearby(player, ggOk ? gg.data : nullptr, ggOk ? gg.count : 0u, ggOk ? nullptr : ggWhy);
+        GravGloveLootNearby(player, ggOk ? gg.data : nullptr, ggOk ? gg.count : 0u, ggOk ? nullptr : ggWhy);
     }
     BodyGrabPublishPlayer(player);   // severed limbs: bodygrab's level query takes the ILevel from the player
     {
@@ -1722,11 +1723,13 @@ void LootPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1, bo
             // grabs were such limbs in a crowd). A searched body, or a hand outside the box: the limb comparison as before.
             const bool inUnsearchedCorpse = body && distOwn >= 0.0f && distOwn <= 0.02f && ContainerState(body) == static_cast<int>(kStateSearchable);
             if (rel && !inUnsearchedCorpse && rd >= 0.0f && rd <= BodyGrabHitboxMarginM && (corpseHit < 0.0f || rd <= corpseHit)) {
-                body = rel;
-                dist = rd;
-                distOwn = rd;
+                // H2 (PHYSICS, 2026-12-15): the prop hold takes the limb, so this press is not looting's. A limb body grab already drags stays its.
+                const bool byHold = g_machine[hi].state() != looting::State::Dragging && HeavyPropLimb(hi == 0 ? 1 : 0, rel);
+                body = byHold ? nullptr : rel;
+                dist = byHold ? -1.0f : rd;
+                distOwn = byHold ? -1.0f : rd;
                 distCont = -1.0f;
-                isRelict = true;
+                isRelict = !byHold;
                 isPlain = false;
             }
         }

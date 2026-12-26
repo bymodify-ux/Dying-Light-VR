@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""gun_hulls.py - the solid guns' few big boxes (src/ovr2xr/gun_hulls_table.inc) from gun_shapes_table.inc's 5 mm voxel boxes.
+
+S1 (plan 2026-12-15-one-sword-one-rifle-one-hold.md): the held gun stops on walls and bodies with its own shape. The voxel boxes are
+hundreds per gun; here each part's boxes are split (the cut that leaves the least empty volume) until what is left is mostly metal.
+Frames and part indices are gun_shapes_table.inc's. Usage: python tools/weaponphys/gun_hulls.py   (from the repository root)
+"""
+import re
+
+SRC = 'src/ovr2xr/gun_shapes_table.inc'
+OUT = 'src/ovr2xr/gun_hulls_table.inc'
+MAX_BOXES, FULL = 12, 0.62
+
+
+def nums(s):
+    return [float(x.strip().rstrip('f')) for x in s.split(',')]
+
+
+def bound(v):
+    return [min(b[0][k] for b in v) for k in range(3)], [max(b[1][k] for b in v) for k in range(3)]
+
+
+def vol(b):
+    lo, hi = b
+    return (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])
+
+
+def clip(v, k, lo, hi):
+    """The boxes' pieces between two planes of axis k."""
+    out = []
+    for a, b in v:
+        x, y = max(a[k], lo), min(b[k], hi)
+        if y - x > 1e-5:
+            p, q = list(a), list(b)
+            p[k], q[k] = x, y
+            out.append((p, q))
+    return out
+
+
+def best_cut(v):
+    lo, hi = bound(v)
+    whole, best = vol((lo, hi)), None
+    for k in range(3):
+        n = max(2, int(round((hi[k] - lo[k]) / 0.01)))
+        for i in range(1, n):
+            c = lo[k] + (hi[k] - lo[k]) * i / n
+            a, b = clip(v, k, -9, c), clip(v, k, c, 9)
+            if a and b:
+                gain = whole - vol(bound(a)) - vol(bound(b))
+                if best is None or gain > best[0]:
+                    best = (gain, a, b)
+    return best
+
+
+def main():
+    t = open(SRC, encoding='utf-8').read()
+    boxes = {}
+    for m in re.finditer(r'Obb (kGunBoxes\d+)\[\] = \{(.*?)\n\};', t, re.S):
+        rows = re.findall(r'\{ \{ ([^}]*) \}, \{ \{ ([^}]*) \}, \{ ([^}]*) \}, \{ ([^}]*) \} \}, \{ ([^}]*) \}, \w+, (\d+) \}', m[2])
+        v = []
+        for c, a0, a1, a2, h, part in rows:
+            c, h, ax = nums(c), nums(h), [nums(a0), nums(a1), nums(a2)]
+            e = [sum(abs(ax[i][k]) * h[i] for i in range(3)) for k in range(3)]
+            v.append((int(part), ([c[k] - e[k] for k in range(3)], [c[k] + e[k] for k in range(3)])))
+        boxes[m[1]] = v
+    parts = {m[1]: re.findall(r'"([^"]*)"', m[2]) for m in re.finditer(r'(kGunParts\d+)\[\] = \{(.*?)\};', t, re.S)}
+    out, guns, names = [], [], []
+    head = re.compile(r'^    \{ "([^"]+)", "([^"]+)", \{ (kGunBoxes\d+), \d+,(.*)$', re.M)
+    for m in head.finditer(t):
+        mesh, frame, key, rest = m[1], m[2], m[3], m[4]
+        pk = re.search(r'kGunParts\d+', rest)
+        pn = parts.get(pk[0], []) if pk else []
+        groups = {}
+        for p, b in boxes[key]:
+            groups.setdefault(p, []).append(b)
+        cl = [(p, v) for p, v in sorted(groups.items())]
+        while len(cl) < MAX_BOXES:
+            pick = None
+            for i, (p, v) in enumerate(cl):
+                if sum(vol(b) for b in v) >= FULL * vol(bound(v)):
+                    continue
+                c = best_cut(v)
+                if c and c[0] > 4e-6 and (pick is None or c[0] > pick[1][0]):
+                    pick = (i, c)
+            if not pick:
+                break
+            i, c = pick
+            p = cl[i][0]
+            cl[i:i + 1] = [(p, c[1]), (p, c[2])]
+        first = len(out)
+        for p, v in cl:
+            lo, hi = bound(v)
+            if max(hi[k] - lo[k] for k in range(3)) < 0.015:
+                continue
+            out.append((lo, hi, p, pn[p] if p < len(pn) else ''))
+        n = len(out) - first
+        # the mag's box (its own frame) posed at rest: the last box, part 255 - the gun with its magazine in
+        mg = re.search(r'\}, \{ (\{ [^}]* \}, \{ \{ [^}]* \}, \{ [^}]* \}, \{ [^}]* \} \}, \{ [^}]* \}, \w+, \d+) \}, true, kGunParts\d+, \d+, \{ ([^}]*) \}', rest)
+        if mg:
+            g = [nums(x) for x in re.findall(r'\{ ([^{}]*) \}', mg[1])]
+            r = nums(mg[2])
+            c = [sum(r[4 * i + j] * g[0][j] for j in range(3)) + r[4 * i + 3] for i in range(3)]
+            ax = [[sum(r[4 * i + j] * g[1 + a][j] for j in range(3)) for i in range(3)] for a in range(3)]
+            e = [sum(abs(ax[a][k]) * g[4][a] for a in range(3)) for k in range(3)]
+            out.append(([c[k] - e[k] for k in range(3)], [c[k] + e[k] for k in range(3)], 255, ''))
+            n += 1
+        fill = sum(vol(b) for _, b in boxes[key]) / max(1e-9, sum(vol((b[0], b[1])) for b in out[first:first + n] if b[2] != 255))
+        guns.append((mesh, frame, first, n))
+        names.append('%s: %d boxes, %.0f %% metal' % (mesh, n, 100 * fill))
+    f = lambda v: ', '.join('%.4ff' % x for x in v)
+    with open(OUT, 'w', encoding='utf-8', newline='\n') as w:
+        w.write('// gun_hulls_table.inc - GENERATED by tools/weaponphys/gun_hulls.py from gun_shapes_table.inc - do not edit by hand.\n')
+        w.write('// lo hi in the gun\'s model frame (frameNode); part = the geometry node (hidden = not solid), nullptr = always there.\n')
+        w.write('static const GunHullBox kGunHullBoxes[] = {\n')
+        for lo, hi, p, name in out:
+            w.write('    { { %s }, { %s }, %s },\n' % (f(lo), f(hi), '"%s"' % name if name else 'nullptr'))
+        w.write('};\nstatic const GunHull kGunHulls[] = {\n')
+        for g in guns:
+            w.write('    { "%s", "%s", %d, %d },\n' % g)
+        w.write('};\nconstexpr int kGunHullsN = %d;\n' % len(guns))
+    print('\n'.join(names), '\n', len(guns), 'guns', len(out), 'boxes')
+
+
+main()

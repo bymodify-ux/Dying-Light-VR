@@ -16,6 +16,24 @@ namespace dlvr {
 
 enum Hand { kLeftHand = 0, kRightHand = 1 };
 
+enum ControllerProfile {
+    kControllerProfileUnknown = 0,
+    kControllerProfileSimple,
+    kControllerProfileTouch,
+    kControllerProfileIndex,
+    kControllerProfileFrame,
+};
+
+enum DpadDirection { kDpadUp = 0, kDpadDown, kDpadLeft, kDpadRight };
+
+bool ControllersAddExtension(const char** exts, uint32_t* count, uint32_t cap);
+// Round B (physics combat plan): foot-role trackers (XR_HTCX_vive_tracker_interaction). Requested only when listed. foot 0 = right,
+// 1 = left; app space, as located beside the hands; false = none / not tracked / older than 200 ms.
+extern bool FootTrackers;   // foot_trackers
+bool FootTrackAddExtension(const char** exts, uint32_t* count, uint32_t cap);
+bool GetFootTrackerPose(int foot, XrPosef& out);
+ControllerProfile GetControllerProfile(Hand hand);
+
 // Creates the action set, the aim-pose action (with left/right subaction
 // paths), suggests bindings for the generic khr/simple_controller profile
 // (universal fallback) and oculus/touch_controller (what Virtual Desktop and
@@ -218,6 +236,7 @@ bool GetControllerFingerInputs(int h, ft::Inputs* out);
 bool GetControllerFingerWeights(int h, ft::Weights* out);
 const char* FingerTrackBoundProfile();
 extern bool  FingerTrack;        // finger_track - write the tracked fingers on an empty hand
+extern bool  FingerTrackHeld;    // finger_track_held - and on a hand holding an item (boneblend.cpp)
 extern float FingerTrackEaseMs;  // finger_track_ease_ms
 extern float FingerTrackFistAt;  // finger_track_fist_at
 
@@ -246,6 +265,11 @@ bool ControllerLeftIsIndexProfile();
 // same "genre convention" bet already confirmed correct for L3/R2).
 enum FaceButton { kButtonA = 0, kButtonB = 1, kButtonX = 2, kButtonY = 3 };
 bool GetControllerButton(FaceButton button, bool& outPressed);
+bool GetControllerDpad(DpadDirection direction, bool& outPressed);
+// The Steam Frame controller's bumper (test vest-18). false = not bound / not active on this controller (Touch, Index, a refusal).
+bool GetControllerBumper(Hand hand, bool& outPressed);
+// A firm press on the Valve Index's RIGHT trackpad (the left one is the menu button). false = no such controller in the right hand.
+bool GetControllerRightTrackpad(bool& outPressed);
 
 // SWAP STICKS & BUTTONS (2026-12-20, trace docs/traces/20261220_2010_swap_sticks_buttons.md; padswap_logic.h): for left-handed players.
 // While PadSwapped() the three getters above (stick, stick click, face button) answer for the OTHER controller, so "left stick" means the

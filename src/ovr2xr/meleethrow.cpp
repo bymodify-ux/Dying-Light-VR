@@ -26,6 +26,7 @@
 #include <cstring>   // memcmp - the rope operands' context check
 
 #include "../common/buildrva.h"   // the throw's EGL rvas on the Epic build (tier 2)
+#include "costw.h"
 #include "../common/log.h"
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
@@ -53,6 +54,10 @@ float ThrowReleaseSpeed = 2.0f;
 // [DEP: throw_swing_holdoff_ms] required-for=the swing mute after a throw (ThrowSwingHoldoffMs). tree=INERT at
 //      throw_enable=0.
 float ThrowSwingHoldoffMs = 300.0f;
+float GripThrowSpeed = 3.0f;
+volatile LONG g_gripReq = 0;      // 1 = a grip throw asked for
+volatile LONG g_gripResult = 0;   // 1 thrown, -1 refused
+volatile LONG g_throwBusy = 0;
 // [DEP: weapon_throw_grip] required-for=the GRIP throw (WeaponThrowGrip) - plan 2026-12-11-weapon-throw-catch Task 4, spec §6.1 / §6.5:
 //      squeeze the right grip with a drawn melee weapon (a press no other grip consumer owned at its start), let go at or above
 //      throw_release_speed -> the game's own melee throw (the RT throw's calls); slower -> cancel. tree=INERT at 0:
@@ -122,7 +127,7 @@ const char* const kGripOwnerName[kGripOwnerCount] = {
     "none", "a menu / lockpick / the mod menu / the calibration screen", "climbing", "a holster zone",
     "a lid / item / fuse / switch in reach", "loot by hand", "the camouflage block (infected corpse)", "the enemy push / grab",
     "an item carried in the right hand", "the two-handed melee hold", "a body held in the right hand", "the wrist HUD placement",
-    "a holster placement" };
+    "a holster placement", "grip to hold (the grip holds the weapon - its let-go decides the throw, fistswap)" };
 
 // Read by ThrowViewPhase on the render thread.
 volatile LONG      g_viewPhase = 0;          // 0 none, 1 ready, 2 release
@@ -310,6 +315,7 @@ void FastFrame(void* self, double tMs)
 bool ThrowFrame(void* self, const float gripPos[3], const float headPos[3], const float headQ[4], bool poseOk,
                 bool velValid, float vx, float vy, float vz, double tMs)
 {
+    COSTW("ThrowFrame");
     if (!ThrowEnable || !g_armed || !self) {
         SetViewPhase(0);
         return false;
@@ -413,7 +419,47 @@ bool ThrowFrame(void* self, const float gripPos[3], const float headPos[3], cons
 
     const mthrow::Params p{ ThrowHeightY, ThrowTrigPress, ThrowTrigRelease, ThrowReleaseSpeed, ThrowSwingHoldoffMs,
                             kMaxVelAgeMs, WeaponThrowGrip };
+    // THE GRIP THROW (test vest-23): ready (the 276 press) and throw (OnRightAttack, from an idle controller) in this one update, then
+    // the fast release like a trigger throw. Only from an idle machine (a trigger READY runs its own path).
+    if (InterlockedExchange(&g_gripReq, 0)) {
+        int res = -1;
+        const char* why = "not a melee weapon in the right hand";
+        if (in.meleeInHand && g_m.state() == mthrow::State::Idle) {
+            const int sent = FlagOf(self) ? 0 : SendReady(self);
+            const int stateNow = StateOf(self), nextHit = NextHitOf(self);
+            if (!FlagOf(self)) {
+                why = "the game would not ready the throw (+788 stayed 0)";
+            } else if (stateNow != -1 || nextHit != -1) {
+                why = "the controller is mid-attack";
+                g_input(self, kReadyCode, 1.0f);   // never leave it ready
+            } else if (!g_canRead(self)) {
+                why = "CanReadRightInput said no";
+                g_input(self, kReadyCode, 1.0f);
+            } else {
+                g_attack(self);
+                if (FlagOf(self)) {
+                    why = "the game refused the throw (+788 still 1)";
+                    g_input(self, kReadyCode, 1.0f);
+                } else {
+                    res = 1;
+                    why = "THROWN";
+                    // 1.2's catch: the flight of THIS throw is tracked (throwable.cpp GripFlight -> WeaponCatchTrack) and given the hand's
+                    // let-go velocity - so a grip-to-hold throw can be caught out of the air with either hand, as the grip throw's
+                    ThrowableGripLetGo(false);
+                    g_viewReleaseEnd = GetTickCount64() + kReleaseViewMs;
+                    InterlockedExchange(&g_viewPhase, 2);
+                    FastArm(self, tMs);
+                }
+            }
+            LOG("meleethrow: [THROW] GRIP THROW (fast let-go) | 276 sent %d | %s", sent, why);
+        } else {
+            if (in.meleeInHand) { why = "a trigger throw is already open"; }
+            LOG("meleethrow: [THROW] GRIP THROW not run - %s", why);
+        }
+        InterlockedExchange(&g_gripResult, res);
+    }
     const mthrow::Step st = g_m.Update(in, p);
+    InterlockedExchange(&g_throwBusy, (g_m.state() == mthrow::State::Readying || g_m.state() == mthrow::State::Ready) ? 1 : 0);
     if (st.muteSwing) { ++g_muteFrames; }
     const char* gripOutcome = nullptr;   // the [GRIPTHROW] line's outcome text (grip-armed cycles only)
 
@@ -551,6 +597,14 @@ bool ThrowFrame(void* self, const float gripPos[3], const float headPos[3], cons
     }
     return st.muteSwing;
 }
+
+void MeleeThrowRequestGrip()
+{
+    InterlockedExchange(&g_gripResult, 0);
+    InterlockedExchange(&g_gripReq, 1);
+}
+int MeleeThrowGripResult() { return static_cast<int>(InterlockedCompareExchange(&g_gripResult, 0, 0)); }
+bool MeleeThrowBusy() { return InterlockedCompareExchange(&g_throwBusy, 0, 0) != 0; }
 
 void GripThrowPressPoll(bool gripOk, float squeeze, int owner, bool pending)
 {

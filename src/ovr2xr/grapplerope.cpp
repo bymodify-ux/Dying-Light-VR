@@ -19,7 +19,8 @@
 #include "grapplerope_logic.h"
 #include "climbing.h"     // ClimbNativeBuildSupported, ClimbActive, ClimbLaunchVelocity
 #include "coopnet.h"      // CoopNetPeers - the single-player gate
-#include "controllers.h"  // GetControllerTrigger, GetControllerGripPose (the yank)
+#include "controllers.h"
+#include "padlayout.h"   // UtilityBumperOn (the left bumper is the grapple / UV lamp)  // GetControllerTrigger, GetControllerGripPose (the yank)
 #include "headpose.h"     // GetHeadPose (the yank: the right hand closing on the head)
 #include "throwable.h"    // ThrowableHookSelected - the throw wait's eligibility
 #include "cheats.h"       // CheatGrappleRangeActive - a long catch after LT release auto-pulls (trace 20261205_1300)
@@ -698,7 +699,13 @@ bool GrappleRopeWalk(uintptr_t player, const float in[3], float out[3], bool mov
     float lt = 0.0f, rt = 0.0f;
     GetControllerTrigger(holdHand, lt);
     GetControllerTrigger(pullHand, rt);
-    const bool held = lt >= gr::kHoldOff;
+    // test 32 (Jay, test 31: "the grapple ... no longer pulls the player when firing the grapple after swapping to the bumper"): with
+    // vr_utility_bumper the grapple is fired AND held on the LEFT BUMPER, and the left trigger never sends L2 (test 30) - the rope
+    // counted only the trigger as "held", so every catch was let go at once (test 31: caught 3, let go 3, pulling 0). The bumper held
+    // now holds the rope too. Swapped triggers (a gun wielded left) keep their own layout.
+    bool bumpHeld = false;
+    if (!swapped && UtilityBumperOn()) { GetControllerBumper(kLeftHand, bumpHeld); }
+    const bool held = lt >= gr::kHoldOff || bumpHeld;
     const float pull = gr::PullMps(true, rt, gr::kPullMps);
     // F3: the RIGHT hand's closing speed on the head (tracking space; + = toward it). Measured on every rope walk call.
     // RUN F5B1 fix (trace 20261211_2000): the yank is the RIGHT hand (the hook hand) in both layouts - swapped, Jay yanked the right hand

@@ -21,7 +21,7 @@
 namespace dlvr {
 // cutscene_screen (docs/superpowers/specs/2026-12-21-cutscene-screen-design.md): while a cutscene owns the camera the same void shows
 // it as ONE flat picture (eye 0's, both eyes) on a room-fixed panel 5 m ahead, 4.6 m wide, and the game is told a still, level head.
-// Replaces comfort_cutscene_pitch. Default OFF (Tier C). COST off: one bool test per submit + one volatile read per tracking call.
+// Replaces comfort_cutscene_pitch. Default ON in the fork (upstream: OFF, Tier C). COST off: one bool test per submit + one volatile read per tracking call.
 extern bool CutsceneScreen;
 namespace loadscreen {
 

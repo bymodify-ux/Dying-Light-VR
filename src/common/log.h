@@ -163,8 +163,25 @@ inline const LogModulePath* LogModulePathGet(LogModulePath& scratch)
     char* slash = strrchr(path, '\\');
     if (!slash) { return nullptr; }
     strncpy_s(scratch.module, sizeof(scratch.module), slash + 1, _TRUNCATE);
+#if defined(DLVR_PHYSICS_PLUGIN)
+    // the physics plugin lives in DW\dlx\plugins: its logs go to the GAME folder like every other dlvr_*.log (the launcher collects
+    // them there - test 28's crash run lost the plugin's log)
+    {
+        char exe[MAX_PATH];
+        const DWORD m = GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        char* es = (m && m < MAX_PATH) ? strrchr(exe, '\\') : nullptr;
+        if (es) {
+            es[1] = '\0';
+            strncpy_s(scratch.dir, sizeof(scratch.dir), exe, _TRUNCATE);
+        } else {
+            slash[1] = '\0';
+            strncpy_s(scratch.dir, sizeof(scratch.dir), path, _TRUNCATE);
+        }
+    }
+#else
     slash[1] = '\0';
     strncpy_s(scratch.dir, sizeof(scratch.dir), path, _TRUNCATE);
+#endif
     if (InterlockedCompareExchange(&s_state, 1, 0) == 0) {
         s_cached = scratch;
         InterlockedExchange(&s_state, 2);
@@ -294,15 +311,47 @@ inline void LogWriteV(const char* filename, const char* fmt, va_list ap)
     }
 
     if (first) {
+#ifndef DLVR_LOCAL_TAG
+#define DLVR_LOCAL_TAG "physics-fork-v1.3"  // the local test package this build belongs to (blend-1.2 branch)
+#endif
         char banner[512];
         const int bn = _snprintf_s(banner, sizeof(banner), _TRUNCATE,
                                    "==== dlvr  %04d-%02d-%02d %02d:%02d:%02d  pid %lu  %s  "
-                                   "built " __DATE__ " " __TIME__ " ====\n",
+                                   "built " __DATE__ " " __TIME__ "  tag " DLVR_LOCAL_TAG " ====\n",
                                    t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
                                    GetCurrentProcessId(), mp->module);
         if (bn > 0) { LogWriteCrlf(h, banner, static_cast<size_t>(bn)); }
     }
     LogWriteCrlf(h, buf, len);
+
+    // [LOGCOST] once a minute, always (round 17, 2026-12-23: before moving the writes off the game threads, measure what they cost).
+    // Per module (the statics are per DLL), written into the file of the line that crossed the minute. Counts the lines and bytes
+    // since the last report, the time spent in LogTo, the slowest call and the longest wait for LogLock. COST: one QPC compare a line.
+    {
+        static LONG64 s_lastQpc = 0, s_lastCalls = 0, s_lastTotal = 0, s_bytes = 0;
+        static LARGE_INTEGER s_f = {};
+        if (!s_f.QuadPart) { QueryPerformanceFrequency(&s_f); }
+        s_bytes += static_cast<LONG64>(len);
+        if (!s_lastQpc) { s_lastQpc = lcT0.QuadPart; }
+        if (s_f.QuadPart && lcT0.QuadPart - s_lastQpc >= 60 * s_f.QuadPart) {
+            LogCost& lc = LogCostStats();
+            const double ms = 1000.0 / static_cast<double>(s_f.QuadPart);
+            const LONG64 calls = lc.calls, total = lc.totalQpc;
+            const LONG64 mx = InterlockedExchange64(&lc.maxQpc, 0), mw = InterlockedExchange64(&lc.maxWaitQpc, 0);
+            char rep[320];
+            const int rn = _snprintf_s(rep, sizeof(rep), _TRUNCATE,
+                                       "[%02d:%02d:%02d.%03d] [LOGCOST] %.0f s: %lld lines, %.1f KB, %.2f ms in LogTo in total, slowest call %.2f ms, "
+                                       "longest wait for the lock %.2f ms (this DLL, all threads)\n",
+                                       t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, static_cast<double>(lcT0.QuadPart - s_lastQpc) * ms / 1000.0,
+                                       calls - s_lastCalls, static_cast<double>(s_bytes) / 1024.0, static_cast<double>(total - s_lastTotal) * ms,
+                                       static_cast<double>(mx) * ms, static_cast<double>(mw) * ms);
+            if (rn > 0) { LogWriteCrlf(h, rep, static_cast<size_t>(rn)); }
+            s_lastQpc = lcT0.QuadPart;
+            s_lastCalls = calls;
+            s_lastTotal = total;
+            s_bytes = 0;
+        }
+    }
     if (closeAfter) { CloseHandle(h); }
 
     LeaveCriticalSection(&LogLock());
@@ -312,6 +361,10 @@ inline void LogWriteV(const char* filename, const char* fmt, va_list ap)
 
 inline void LogTo(const char* filename, _Printf_format_string_ const char* fmt, ...)
 {
+#if defined(DLVR_PHYSICS_PLUGIN)
+    // the plugin's lines get their own file: two DLLs must never write one log (each starts it empty on its first line of a launch)
+    if (filename && strcmp(filename, "dlvr_ovr2xr.log") == 0) { filename = "dlvr_physics.log"; }
+#endif
     va_list ap;
     va_start(ap, fmt);
     LogWriteV(filename, fmt, ap);

@@ -182,8 +182,88 @@ static void a_long_lift_is_a_stall()
     CHECK(climbup::Tick(s, { 0, y + 0.03f, 0.3f }, { 0, y + 0.96f, 0.3f }, true, 2000) == climbup::Verdict::Stall);
 }
 
+// test 51: a pole with a 0.22 m top - the lift ends over its middle from any side, never past it; an ordinary ledge keeps its 0.45 m
+static void a_narrow_top_ends_over_its_middle()
+{
+    for (const float side : { -0.2f, 0.0f, 0.25f }) {
+        climbup::State s;
+        const Vec3 lip{ side * 0.3f, 10.0f, 0.1f }, mid{ 0, 10.0f, 0 };
+        Vec3 feet{ side, 8.6f, 0.5f };
+        climbup::Start(s, lip, { 0, 0, -1 }, false, 1000);
+        climbup::SetMid(s, mid, feet);
+        s.speedMps = climbup::LiftSpeed(s, feet, feet);
+        climbup::Verdict v = climbup::Verdict::Continue;
+        uint64_t t = 1000;
+        for (; t < 4000 && v == climbup::Verdict::Continue; t += 11) {
+            feet = Add(feet, Mul(climbup::LiftVelocity(s, feet), 0.011f));
+            v = climbup::Tick(s, feet, feet, true, t);
+            CHECK(feet.y > 10.1f || std::fabs(feet.x - side) < 1e-5f);   // straight up first
+        }
+        CHECK(v == climbup::Verdict::Done && t < 2300 && climbup::MidDist(s, feet) <= climbup::kMidDoneM && feet.y > 10.1f);
+    }
+}
+// test 11: what the standing body meets on its way over the lip; lip (0, 2, 0), into -z
+static void a_tight_place_is_seen()
+{
+    const Box wall{ { -2, 0, -0.2f }, { 2, 2, 0 } };
+    FakeWorld open; open.boxes = { wall };
+    CHECK(!climbup::BodyFit(kLip, kInto, open).tight);
+    FakeWorld window; window.boxes = { wall, { { -2, 3.1f, -0.2f }, { 2, 4.5f, 0 } } };          // a window: the wall goes on 1.1 m over the sill
+    climbup::Fit f = climbup::BodyFit(kLip, kInto, window);
+    CHECK(f.tight && Near(f.clearM, 1.1f, 0.02f));
+    CHECK(climbup::RoomOnTop(kLip, kInto, window) == climbup::Room::Stand);                      // the old single ray missed it
+    FakeWorld awning; awning.boxes = { wall, { { -2, 3.5f, 0.2f }, { 2, 3.6f, 1.0f } } };        // a roof edge outside, over the climber
+    CHECK(climbup::BodyFit(kLip, kInto, awning).tight);
+    FakeWorld roof; roof.boxes = { wall, { { -2, 3.4f, -3 }, { 2, 3.5f, 1 } } };
+    f = climbup::BodyFit(kLip, kInto, roof);
+    CHECK(f.tight && f.clearM >= climbup::kCrouchRoomM && f.clearM < climbup::kStandRoomM);
+    FakeWorld high; high.boxes = { wall, { { -2, 4.2f, -3 }, { 2, 4.3f, 1 } } };
+    CHECK(!climbup::BodyFit(kLip, kInto, high).tight);
+    CHECK(open.longest <= 0.2501f && window.longest <= 0.2501f);
+}
+static void the_game_is_asked_then_given_up()
+{
+    climbup::Native n;
+    climbup::NativeStart(n, 5, kLip, kInto, true, 1000);
+    CHECK(climbup::NativeTick(n, false, 1400) == climbup::Ask::Wait);
+    CHECK(climbup::NativeTick(n, true, 1410) == climbup::Ask::Request);
+    climbup::NativeDeclined(n, 1800);
+    CHECK(climbup::NativeTick(n, true, 1900) == climbup::Ask::Wait);
+    CHECK(climbup::NativeTick(n, true, 2060) == climbup::Ask::Request);
+    climbup::NativeDeclined(n, 2400);
+    CHECK(climbup::NativeTick(n, true, 2700) == climbup::Ask::GiveUp);
+    climbup::NativeStart(n, 5, kLip, kInto, true, 1000);
+    CHECK(climbup::NativeTick(n, false, 1500) == climbup::Ask::GiveUp);   // no ledge record at all: 0.5 s
+    climbup::NativeStart(n, 5, kLip, kInto, false, 1000);                // no room for our lift: the game's climb is the only way up
+    CHECK(climbup::NativeTick(n, false, 1500) == climbup::Ask::Wait);
+    CHECK(climbup::NativeTick(n, true, 2450) == climbup::Ask::Request);   // a late record still climbs
+    climbup::NativeStart(n, 5, kLip, kInto, false, 1000);
+    CHECK(climbup::NativeTick(n, false, 3500) == climbup::Ask::GiveUp);
+}
+static void a_stalled_lift_goes_back()
+{
+    climbup::State s;
+    Vec3 feet{ 0, 0.6f, 0.5f };
+    climbup::Start(s, kLip, kInto, false, 0);
+    climbup::SetBack(s, feet);
+    s.speedMps = 2.0f;
+    CHECK(s.canBack);
+    feet = { 0, 2.1f, 0.1f };
+    climbup::StartBack(s, 1000);
+    uint64_t t = 1000;
+    for (; t < 2500 && !climbup::BackDone(s, feet, t); t += 11) {
+        const Vec3 v = climbup::LiftVelocity(s, feet);
+        CHECK(v.y <= 0.0f && (feet.z > 0.44f || Near(v.y, 0.0f)));   // out from over the wall first, then down
+        feet = Add(feet, Mul(v, 0.011f));
+    }
+    CHECK(feet.y < 0.7f && t < 1950);
+}
 int main()
 {
+    a_tight_place_is_seen();
+    the_game_is_asked_then_given_up();
+    a_stalled_lift_goes_back();
+    a_narrow_top_ends_over_its_middle();
     starts_on_a_fixed_pull_from_the_grab();
     stall_falls_back_only_in_the_finish_pose();
     lift_speed_from_the_path();

@@ -82,5 +82,39 @@ inline bool PatchSkills(const std::string& xml, const char* const* ids, int n, s
     return true;
 }
 
+// left_hand_weapons (two-hand plan 2026-12-11): the engine's dev-only akimbo abilities, set at level 1 of default_levels.xml.
+constexpr const char* kAkimboProps[] = { "AkimboMelee", "AkimboGuns", "AkimboMeleeGuns" };
+constexpr int kAkimboPropCount = static_cast<int>(sizeof(kAkimboProps) / sizeof(kAkimboProps[0]));
+
+// True = *out is xml with <prop n="X" v="1"/> for each akimbo ability inserted right after the FIRST <level id="1"> tag. A prop the
+// file already names is set to 1 in place instead (never two of one name). False = *why says what did not match (out untouched).
+inline bool PatchAkimbo(const std::string& xml, std::string* out, std::string* why)
+{
+    const std::string open = "<level id=\"1\">";
+    const size_t at = xml.find(open);
+    if (at == std::string::npos) { *why = "no <level id=\"1\"> in the file"; return false; }
+    std::string cur = xml;
+    std::string add;
+    for (int i = 0; i < kAkimboPropCount; ++i) {
+        const std::string key = std::string("<prop n=\"") + kAkimboProps[i] + "\"";
+        const size_t p = cur.find(key);
+        if (p == std::string::npos) {
+            add += std::string("\n\t<prop n=\"") + kAkimboProps[i] + "\" v=\"1\"/>";
+            continue;
+        }
+        const size_t v = cur.find("v=\"", p);
+        const size_t e = v == std::string::npos ? v : cur.find('"', v + 3);
+        const size_t tagEnd = cur.find("/>", p);
+        if (v == std::string::npos || e == std::string::npos || tagEnd == std::string::npos || v > tagEnd) {
+            *why = std::string(kAkimboProps[i]) + "'s existing prop has no value";
+            return false;
+        }
+        cur.replace(v + 3, e - (v + 3), "1");
+    }
+    cur.insert(cur.find(open) + open.size(), add);
+    *out = cur;
+    return true;
+}
+
 }  // namespace skillpatch
 }  // namespace dlvr

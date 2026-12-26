@@ -6,6 +6,7 @@
 #include "ledge_search_logic.h"   // trace 20261129_1050: FindLedgeAboveHand (climbing item 1)
 #include "climbup_logic.h"        // trace 20261129_1945: the climb-up carried by our motor (climbing item 2d)
 #include "physcrouch.h"           // trace 20261129_1945: PhysCrouchForceUntil (a climb-up into crouch room)
+#include "leapassist.h"         // test 51: LeapHandPoint, LeapTopMiddle, LeapOnTop
 #include "pole_logic.h"           // trace 20261129_2140: pipes / poles / ladders on our motor (climbing item 3)
 #include "zipline_logic.h"        // trace 20261201_2100: ziplines by hand (climbing item 4)
 #include "climb_intent_logic.h"
@@ -17,6 +18,7 @@
 #include "coopnet.h"
 #include "headpose.h"
 #include "lidhand.h"
+#include "heavyprop.h"   // test 29: HeavyPropHandOnProp - the wall grip yields to a movable prop
 #include "bodygrab.h"   // BodyGrabHandActive - a hand holding a body is not free to climb (trace 20261127_1230)
 #include "nativeledge.h"
 #include "roomscale.h"
@@ -41,13 +43,20 @@ namespace dlvr {
 //      boneblend.cpp hook of the port (trace 20261127_1200). Off = every
 //      hook returns at a bool test (the intent machine never claims a grip). VR Comfort tab. DEFAULT OFF (Tier C - Jay; contributed
 //      by thefreemike31, 1.075 patch). Resolves only on a SHA-pinned engine + gamedll pair, Steam or Epic (trace 20261221_1053). tree=INERT at 0; the feature while 1. HEADSET.
-bool ClimbingEnable = false;
+bool ClimbingEnable = true;   // default ON 2026-12-16 (test 45: what Jay plays with is the build's default)
 // [DEP: skill_unlock] required-for=Freerunning Proficiency / Mastery, Wall Run, Ultimate Freerunner and the grappling hook taken in the
 //      skill menu at any rank for no point (trace 20261202_1145; the leoamaro01 fork's skillpatch widened). The LAYER never acts on it:
 //      the bootstrap (skillpatch.cpp) reads this key from ovr2xr.txt as TEXT at the next launch - absent key / file = OFF, the same as
 //      this default. Its log lines: SKILLPATCH in dlvr_bootstrap.log. Cheats tab. DEFAULT OFF (Jay 2026-12-06: "Ship off" - it sits on
 //      the Cheats tab and cheats ship off; trace 20261206_2200). tree=INERT in the layer; the bootstrap's data redirect while 1. FLAT.
 bool SkillUnlock = false;
+// [DEP: climb_wall_grip] test vest-25 (Jay: review VR Climbing - "I want better configuration with the physical world for climbing";
+//      sprint, dodge and jumping off enemies stay as they are). VR Climbing grabs ANY surface the palm's short ray touches; ours took
+//      ledges, bars, poles and ladders only. With this on, a claimed grip that found none of those holds the WALL: a steep static
+//      surface (the bar's own validation - front normal within 0.35 of level, the hand in front of it, within reach) a short ray ahead of
+//      the hand finds, toward the head's facing and 60 deg either side. The hop band (no knee-high grips) still applies; the game's
+//      BLOCK_CLIMBING flag is still refused. The motor, the launch and the mantle are the bar's. DEFAULT ON.
+bool ClimbWallGrip = true;
 namespace {
 using namespace climbing;
 constexpr ULONGLONG kFreshMs = 100, kCandidateMs = 75;
@@ -161,6 +170,7 @@ struct PullStart { float bodyY=0,trackingY=0; bool valid=false; } g_pullStart[2]
 // g_cuInput = the mantle input when it started (log only); g_cuNoRoomOrder = the hold already told "no room".
 climbup::State g_cu;
 mantle::Input g_cuInput{};
+climbup::Native g_cuNative{};          // test 11: a tight place handed to the game's own climb
 uint64_t g_cuNoRoomOrder = 0;
 uint64_t g_cuTriedOrder[2] = {};     // the hold (per hand) whose pull already decided a climb-up
 // trace 20261204_1710 (Jay: "Pull ups should only be possible with both hands"): each hand's pullDownM at the first tick BOTH hands held
@@ -1575,6 +1585,52 @@ void CatLine(const char* rule, const char* probe, uint64_t id, unsigned coll, un
         name && *name ? name : "(no name read)", coll, kLedgeTraceMask, grp, kLedgeTraceGroup);
 }
 // The two rules on the candidate a probe just put in h.ledge. true = keep it; false = refused and CLEARED.
+// test vest-25: the wall grip (ClimbWallGrip above) - one short ray from just behind the hand to 0.15 m past it, in three directions
+// and at three heights; the first static steep surface is the hold (a narrow-bar candidate without the bar's clearance test).
+// COST: at most 9 Cast segments, only on a claimed press that no other probe took.
+unsigned g_wallLines = 0;
+unsigned g_climbPropYields = 0;   // test 31: [CLIMB] PROP YIELDS lines
+int g_wallHand = -1;   // test 29: the climbing hand being probed (0 = LEFT), set around ProbeContact in the hand loop
+unsigned g_wallPropLines = 0;
+bool ProbeWall(uintptr_t player,Vec3 headWorld,HandInput& h)
+{
+    if (!ClimbWallGrip) return false;
+    // test 29 (PROPS, Jay test 28d: "squeezing a crate gave a climbing grip"): a hand on a movable prop leaves it to the prop grab.
+    // The physics plugin's hand index is 0 = RIGHT, climbing's 0 = LEFT. false when the plugin is off.
+    if (g_wallHand >= 0 && HeavyPropHandOnProp(1 - g_wallHand)) {
+        if (g_wallPropLines < 40) {
+            ++g_wallPropLines;
+            LOG("[CLIMB] WALL grip YIELDS - the %s hand is on a movable prop (the prop grab takes the squeeze)", g_wallHand == 0 ? "LEFT" : "RIGHT");
+        }
+        return false;
+    }
+    Vec3 fwd=Sub(h.worldPos,headWorld); fwd.y=0;
+    const float length=Length(fwd);
+    if (!std::isfinite(length) || length<0.05f) return false;
+    fwd=Mul(fwd,1.0f/length);
+    const float c60=0.5f, s60=0.8660254f;
+    const Vec3 dirs[3]={fwd,{fwd.x*c60-fwd.z*s60,0,fwd.x*s60+fwd.z*c60},{fwd.x*c60+fwd.z*s60,0,-fwd.x*s60+fwd.z*c60}};
+    for (const Vec3& d : dirs) {
+        for (const float lift : {0.0f,0.05f,-0.05f}) {
+            const Vec3 centre=Add(h.worldPos,{0,lift,0});
+            LedgeCandidate candidate{};
+            if (!Cast(player,Sub(centre,Mul(d,0.05f)),Add(centre,Mul(d,0.15f)),candidate.front,kClimbRefuseFlags)) continue;
+            candidate.narrowBar=true;
+            candidate.poseSequence=h.poseSequence;
+            Vec3 anchor{};
+            if (!ValidateLedge(candidate,h,Config{},anchor)) continue;
+            h.ledge=candidate;
+            if (g_wallLines<60) {
+                ++g_wallLines;
+                LOG("[CLIMB] WALL grip: the hand holds a steep static surface %.2f m away (normal %.2f %.2f %.2f, object %llu)",
+                    Length(Sub(anchor,h.worldPos)),candidate.front.normal.x,candidate.front.normal.y,candidate.front.normal.z,
+                    static_cast<unsigned long long>(candidate.front.objectId));
+            }
+            return true;
+        }
+    }
+    return false;
+}
 bool KeepCandidate(uintptr_t player, HandInput& h, const char* probe, bool ourRay, bool haveFeet, float feetY)
 {
     Vec3 anchor{};
@@ -1610,7 +1666,31 @@ bool ProbeContact(uintptr_t player,Vec3 headWorld,const NativeClimbSurface& surf
         (h.canAcquire && ProbeNarrowBar(player,headWorld,surface,h) && KeepCandidate(player,h,"narrow bar",true,haveFeet,feet.y)) ||
         (h.canAcquire && ProbeAboveHand(player,headWorld,h) && KeepCandidate(player,h,"above hand",true,haveFeet,feet.y)) ||   // C6
         ProbePole(player,h) ||   // trace 20261129_2140: a pipe / pole / ladder surface - last, so a real ledge is taken first
-        ProbeLadder(player,h);   // trace 20261129_2230: a rung ladder by the game's own target's box (no collider needed)
+        ProbeLadder(player,h) ||   // trace 20261129_2230: a rung ladder by the game's own target's box (no collider needed)
+        (h.canAcquire && ProbeWall(player,headWorld,h) && KeepCandidate(player,h,"wall",false,haveFeet,feet.y));   // test vest-25
+}
+// test 51 (Jay: "a slight magnetic effect"): in the air, a hand that closes just short of a leap point (leapassist.h) searches from up to 0.30 m nearer
+// to it. The contact found is an ordinary one and passes the swept catch's own rules (climbing_logic.h ValidateLedge).
+bool ProbeLeapContact(uintptr_t player,Vec3 headWorld,const NativeClimbSurface& surface,HandInput& h,const HandHistory& old)
+{
+    if (!h.acquirePress || old.player!=player || !old.sequence || old.sequence>=h.poseSequence) return false;
+    const float hand[3]={h.worldPos.x,h.worldPos.y,h.worldPos.z};
+    for (int step=0;step<3;++step) {
+        float p[3];
+        if (!LeapHandPoint(player,hand,step,p)) return false;
+        HandInput query=h;
+        query.worldPos={p[0],p[1],p[2]};
+        if (!ProbeContact(player,headWorld,surface,query)) continue;
+        query.ledge.swept=true; query.ledge.queryHand=query.worldPos;
+        query.ledge.sweepFromSequence=old.sequence; query.ledge.queryAtS=h.sampledAtS;
+        Vec3 anchor{};
+        if (!ValidateLedge(query.ledge,h,Config{},anchor)) continue;
+        h.ledge=query.ledge;
+        static unsigned lines=0;
+        if (lines++<60) LOG("[LEAP] HAND - a leap point caught from %.2f m away (step %d)",Length(Sub(anchor,h.worldPos)),step);
+        return true;
+    }
+    return false;
 }
 bool ProbeSweptContact(uintptr_t player,Vec3 headWorld,const NativeClimbSurface& surface,
     HandInput& h,const HandHistory& old,uint64_t epoch,LONG cancellation,ULONGLONG pressedAt,bool descending=false)
@@ -1706,7 +1786,8 @@ void EndMantle(const char* reason,bool recover,const Frame& frame)
             held.poseTimeNs=frame.hand[i].poseTimeNs; held.sampledAtS=frame.hand[i].sampledAtS;
         }
     }
-    if (!recover) g_logic.activeHand=-1;
+    if (!recover) { g_logic.activeHand=-1; g_cuNative={}; }
+    else if (g_cuNative.on) climbup::NativeDeclined(g_cuNative,GetTickCount64());
 }
 void StartMantle(const Native& n,const Frame& frame,const Out& out,const mantle::Input& input,LONG cancellation,ULONGLONG now)
 {
@@ -1975,6 +2056,26 @@ unsigned ClimbPadFinalize(unsigned otherOwnedMask,unsigned deferredLootMask)
     return reserved;
 }
 
+bool ClimbPlayerFeet(uintptr_t player, float out[3])
+{
+    Vec3 f{};
+    if (!player || !MpVec3(player,78,f)) return false;
+    out[0]=f.x; out[1]=f.y; out[2]=f.z;
+    return true;
+}
+static bool g_leapAir=false;
+void ClimbAirHold(uintptr_t player, bool on)
+{
+    if (on==g_leapAir || !player) return;
+    if (on) AirRestore("a landing is helped");   // a push-off's own lease first: one owner token, one value
+    g_leapAir=on && CallAirControl(player,1.0f,2.5f);
+    if (!on) CallAirReset(player);
+}
+bool ClimbAnyRay(uintptr_t player, const float from[3], const float to[3])
+{
+    Vec3 p{}; uintptr_t owner=0;
+    return player && Resolve() && CastOwner(player,{from[0],from[1],from[2]},{to[0],to[1],to[2]},p,owner);
+}
 bool ClimbActive() { return ClimbingEnable && !g_motorFault && InterlockedCompareExchange(&g_active,0,0)!=0; }
 unsigned ClimbInputOwnedMask()
 {
@@ -2263,9 +2364,22 @@ void ClimbGameTick(void* vis)
         if (good && handFree && (h.canAcquire || (!g_logic.hold[i].active && now-g_probeMs[i]>=33))) {
             g_probeMs[i]=now;
             g_psHand=press[i] && g_mt[i].token==press[i] ? i : -1;   // PS() = a claimed press's probes only
-            const bool found=ProbeContact(local,headWorld,nativeSurface,h) ||
-                ProbeSweptContact(local,headWorld,nativeSurface,h,g_handHistory[i],head.epoch,cancellation,pressedAt[i],descending);
+            g_wallHand=i;
+            // test 31 (Jay, test 30: "moving a wood crate and a wooden chair ... the grab still initiated the climb"): the test-29 yield
+            // covered only the WALL grip; the chair's top edge was taken as a LEDGE (11 "falling catch" holds). A hand on a movable prop
+            // now probes NOTHING to climb - every hold kind yields to the prop grab. PROPS decides "movable": a prop weighed down by
+            // others stacked on it reports false, and climbs again (Jay: "stack heavier objects onto the items ... to climb them").
+            const bool onProp=HeavyPropHandOnProp(1-i);
+            if (onProp && h.canAcquire && g_climbPropYields<60) {
+                ++g_climbPropYields;
+                LOG("[CLIMB] PROP YIELDS - the %s hand is on a movable prop: no ledge / wall / swept hold here (the prop grab takes the press)",
+                    i==0?"LEFT":"RIGHT");
+            }
+            const bool found=!onProp && (ProbeContact(local,headWorld,nativeSurface,h) ||
+                ProbeSweptContact(local,headWorld,nativeSurface,h,g_handHistory[i],head.epoch,cancellation,pressedAt[i],descending) ||
+                ProbeLeapContact(local,headWorld,nativeSurface,h,g_handHistory[i]));
             g_psHand=-1;
+            g_wallHand=-1;
             candidate.ready[i]=found; candidate.at[i]=now;
             // trace 20261201_2100 (climbing item 4): a CLAIMED press that found nothing to hold, on foot with no hold / climb running ->
             // a zipline's cable at the hand starts the game's ride (ZipServe, in the game's own update). The press is dropped exactly
@@ -2819,6 +2933,7 @@ void ClimbGameTick(void* vis)
         } else if (out.releasedMask&(1u<<i)) { g_heldGeometry[i]={}; g_pullStart[i]={}; g_drawOff[i]={}; g_ladderHand[i]={}; g_ladderTop[i]={}; }
     }
     mantle::Input mantleInput{};
+    mantle::Input nativeInput{};   // test 11: the hand whose held edge is the game's own ledge now
     // trace 20261129_2140: a pole hold has no climb-up and no mantle gesture (its top is climbed off from a real ledge grabbed there).
     for (int i=0;i<2;++i) if ((out.heldMask&(1u<<i)) && g_pullStart[i].valid && bodyPositionValid && !g_logic.hold[i].pole) {
         const auto& h=frame.hand[i];
@@ -2852,8 +2967,19 @@ void ClimbGameTick(void* vis)
                 for (int k=0;k<2;++k) if (g_logic.hold[k].active) g_cuTriedOrder[k]=g_logic.hold[k].order;
                 const Vec3 into={-hold.wallOut.x,0,-hold.wallOut.z};
                 auto cast=[local](Vec3 a,Vec3 b,RayHit& hit){ return Cast(local,a,b,hit); };
-                const climbup::Room room=climbup::RoomOnTop(out.anchor[i],into,cast);
-                if (room==climbup::Room::None) {
+                // test 51: a pole's narrow top - the room is looked for over its middle, the body goes there
+                const float lip3[3]={out.anchor[i].x,out.anchor[i].y,out.anchor[i].z}; float mid3[3];
+                const bool narrow=bodyPositionValid && LeapTopMiddle(lip3,mid3);
+                const Vec3 roomLip=narrow ? Sub(Vec3{mid3[0],out.anchor[i].y,mid3[2]},Mul(into,climbup::kLandingInM)) : out.anchor[i];
+                const climbup::Room room=climbup::RoomOnTop(roomLip,into,cast);
+                const climbup::Fit fit=narrow ? climbup::Fit{} : climbup::BodyFit(out.anchor[i],into,cast);
+                if (!narrow && (fit.tight || room!=climbup::Room::Stand)) {
+                    const bool crouchRoom=room!=climbup::Room::None && fit.clearM>=climbup::kCrouchRoomM;
+                    climbup::NativeStart(g_cuNative,hold.order,out.anchor[i],into,crouchRoom,now);
+                    if (g_cuLines++<200)
+                        LOG("[CLIMBUP] TIGHT - %.2f m clear for the body over the ledge (a roof / window) -> the game's own climb is asked | target %d | %s hand, %s",
+                            fit.clearM,candidateInput.targetMatches?1:0,i==0?"LEFT":"RIGHT",Length(hold.edgeDir)>0.5f?"its edge known":"NO edge known (a wall / bar)");
+                } else if (room==climbup::Room::None) {
                     g_cuNoRoomOrder=hold.order;
                     ++g_cuNoRoom;
                     if (g_cuLines++<200)
@@ -2863,11 +2989,17 @@ void ClimbGameTick(void* vis)
                     ++g_cuStarts;
                     const Vec3 feet={bodyPosition.x,bodyPosition.y-climbup::kFeetBelowCentreM,bodyPosition.z};
                     climbup::Start(g_cu,out.anchor[i],into,room==climbup::Room::Crouch,now);
+                    if (narrow) {
+                        climbup::SetMid(g_cu,{mid3[0],mid3[1],mid3[2]},bodyPosition);
+                        LOG("[LEAP] CLIMB-UP onto a leap point - the body %.2f m from its middle, the feet %.2f m under the top",g_cu.midFrom,out.anchor[i].y-feet.y);
+                    }
+                    climbup::SetBack(g_cu,feet);
                     g_cu.speedMps=climbup::LiftSpeed(g_cu,feet,bodyPosition);
                     g_cuInput=candidateInput;
                 }
             }
         }
+        if (candidateInput.targetMatches && candidateInput.tracked && candidateInput.contactValid) nativeInput=candidateInput;
         const bool finishes=candidateInput.targetMatches && mantle::InFinishPose(candidateInput);
         const bool previousFinishes=mantleInput.targetMatches && mantle::InFinishPose(mantleInput);
         if (mantleInput.hand>=0 && ((!finishes && previousFinishes) ||
@@ -2927,16 +3059,26 @@ void ClimbGameTick(void* vis)
     }
     if (g_cu.active) {
         const bool crouchRun=g_cu.crouch;
-        if (crouchRun) PhysCrouchForceUntil(now+300);
+        if (crouchRun && !g_cu.back) PhysCrouchForceUntil(now+300);
         if (!out.heldMask) {
             ++g_cuReleased;
             g_cu={};
+        } else if (g_cu.back) {   // test 11: back where the lift began -> the game is asked
+            const Vec3 feet={bodyPosition.x,bodyPosition.y-climbup::kFeetBelowCentreM,bodyPosition.z};
+            if (!bodyPositionValid || climbup::BackDone(g_cu,feet,now)) {
+                uint64_t order=0;
+                for (int k=0;k<2;++k) if (g_logic.hold[k].active) order=g_logic.hold[k].order;
+                const Vec3 lip=g_cu.lip, into=g_cu.into;
+                g_cu={};
+                climbup::NativeStart(g_cuNative,order,lip,into,false,now);
+            }
         } else if (bodyPositionValid) {
             const Vec3 feet={bodyPosition.x,bodyPosition.y-climbup::kFeetBelowCentreM,bodyPosition.z};
             const bool commanded=Length(out.desiredVelocity)>0.0f;
             const climbup::Verdict v=climbup::Tick(g_cu,feet,bodyPosition,commanded,now);
             if (v==climbup::Verdict::Done) {
                 ++g_cuDones;
+                if (g_cu.haveMid) { const float m3[3]={g_cu.mid.x,g_cu.mid.y,g_cu.mid.z}; LeapOnTop(m3); }
                 if (crouchRun) g_cuCrouchTailUntil=now+1500;
                 EndMantle("climb-up done",false,frame);
                 // No motor command survives the climb-up (this tick skips Publish): the physics step makes no further write, so the
@@ -2962,6 +3104,12 @@ void ClimbGameTick(void* vis)
                     StartMantle(native,frame,out,mantleInput,cancellation,now);
                     return;
                 }
+                if (g_cu.canBack) {
+                    if (g_cuLines++<200)
+                        LOG("[CLIMBUP] STALL - %s at feet %.2f m from the lip, body centre %.2f m past it (over the lip %d) - BACK DOWN, then the game's own climb",
+                            timedOut?"still lifting after 2000 ms":"no progress for 400 ms",feet.y-g_cu.lip.y,climbup::PastLip(g_cu,bodyPosition),g_cu.overLip?1:0);
+                    climbup::StartBack(g_cu,now);
+                } else {
                 if (g_cuLines++<200)
                     LOG("[CLIMBUP] STALL - %s at feet %.2f m from the lip, body centre %.2f m past it (over the lip %d) - KEPT HOLDING (not "
                         "in the old climb-up pose: rise %.3f pull %.3f hand-below-head %.3f head-above-edge %.3f target %d) - the pull is 1:1 "
@@ -2970,12 +3118,44 @@ void ClimbGameTick(void* vis)
                         g_cu.overLip?1:0,mantleInput.bodyRiseM,mantleInput.pullDownM,mantleInput.handBelowHeadM,mantleInput.headAboveEdgeM,
                         mantleInput.targetMatches?1:0);
                 g_cu={};
+                }
             }
         }
     } else if (g_cuCrouchTailUntil && bodyPositionValid) {   // the crouch held after a crouched climb-up, until standing room
         const Vec3 feet={bodyPosition.x,bodyPosition.y-climbup::kFeetBelowCentreM,bodyPosition.z};
         if (now<g_cuCrouchTailUntil && !StandRoomOver(local,feet)) PhysCrouchForceUntil(now+300);
         else g_cuCrouchTailUntil=0;
+    }
+    // test 11: the tight place. The hold must be the one that asked (either hand: both are told at the trigger).
+    if (g_cuNative.on && !g_cu.active) {
+        const bool holds=(g_logic.hold[0].active && g_logic.hold[0].order==g_cuNative.order) ||
+            (g_logic.hold[1].active && g_logic.hold[1].order==g_cuNative.order);
+        if (!holds || !out.heldMask) {   // V1.2, 2026-12-19 12:37:37: the ask ended without a word - say who ended it
+            if (g_cuLines++<200) LOG("[CLIMBUP] NATIVE climb ask ENDED after %llu ms, %d tries - the hold is gone (reason L/R=%d/%d)",
+                static_cast<unsigned long long>(now-g_cuNative.sinceMs),g_cuNative.tries,static_cast<int>(out.releaseReason[0]),static_cast<int>(out.releaseReason[1]));
+            g_cuNative={};
+        }
+        else if (mantleInput.allowed) {
+            const climbup::Ask ask=climbup::NativeTick(g_cuNative,nativeInput.hand>=0,now);
+            if (ask==climbup::Ask::Request) {
+                if (g_cuLines++<200) LOG("[CLIMBUP] NATIVE climb asked, try %d of %d, hand %d",g_cuNative.tries,climbup::kNativeTries,nativeInput.hand);
+                StartMantle(native,frame,out,nativeInput,cancellation,now);
+                return;
+            }
+            if (ask==climbup::Ask::GiveUp) {
+                const climbup::Native n=g_cuNative;
+                g_cuNative={};
+                const bool lift=n.crouchRoom && bodyPositionValid;
+                if (g_cuLines++<200)
+                    LOG("[CLIMBUP] NATIVE climb not given (%d tries) -> %s",n.tries,lift?"our crouched lift":"keep hanging; let go and grab again to retry");
+                if (lift) {
+                    ++g_cuStarts;
+                    const Vec3 feet={bodyPosition.x,bodyPosition.y-climbup::kFeetBelowCentreM,bodyPosition.z};
+                    climbup::Start(g_cu,n.lip,n.into,true,now);   // no SetBack: one way only
+                    g_cu.speedMps=climbup::LiftSpeed(g_cu,feet,bodyPosition);
+                }
+            }
+        }
     }
     // trace 20261129_1945 (2c E3): the gate is not stepped while a climb-up runs - firing would disarm it (Requested) and the old gesture
     // could not request after a kept-holding stall. Skipped ticks only reset its dwell (a gap, mantle_logic.h Step), never its arming.

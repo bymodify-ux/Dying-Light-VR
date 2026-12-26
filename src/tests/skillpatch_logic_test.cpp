@@ -168,6 +168,20 @@ int main(int argc, char** argv)
             std::printf("  why: %s\n", why.c_str());
         }
     }
+    // left_hand_weapons: the akimbo abilities at level 1
+    {
+        const std::string xml = "<level id=\"1\">\r\n\t<prop n=\"CanMeleeInAir\" v=\"1\"/>\r\n</level>\r\n<level id=\"2\">\r\n</level>";
+        std::string out, why;
+        Check(PatchAkimbo(xml, &out, &why), "akimbo patches");
+        Check(Has(out, "<prop n=\"AkimboMelee\" v=\"1\"/>") && Has(out, "<prop n=\"AkimboGuns\" v=\"1\"/>") &&
+              Has(out, "<prop n=\"AkimboMeleeGuns\" v=\"1\"/>"), "akimbo: three props");
+        Check(out.find("AkimboMelee\"") < out.find("<level id=\"2\">"), "akimbo: inside level 1");
+        Check(Has(out, "CanMeleeInAir"), "akimbo: the rest kept");
+        const std::string had = "<level id=\"1\"><prop n=\"AkimboGuns\" v=\"0\"/></level>";
+        Check(PatchAkimbo(had, &out, &why) && Has(out, "<prop n=\"AkimboGuns\" v=\"1\"/>") &&
+              out.find("AkimboGuns") == out.rfind("AkimboGuns"), "akimbo: an existing prop is set, not doubled");
+        Check(!PatchAkimbo("<level id=\"2\"></level>", &out, &why), "akimbo: no level 1 refuses");
+    }
     std::printf("skillpatch_logic_test: %d failure(s)\n", g_fail);
     return g_fail;
 }

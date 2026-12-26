@@ -528,6 +528,7 @@ void RigStage4Tick();
 // probe can say WHICH of the skeletons being blended is the player - every
 // human NPC shares this rig, so segment lengths alone cannot tell them apart.
 const void* BoneProbeCapturedModel();
+void BoneProbeOfferVis(const void* vis);   // the local player's PlayerFppVis, every update (game thread): the capture takes the body from it
 
 // Drop that captured model and re-arm the capture. For ONE caller: the solve
 // path, when the model has stopped answering its accessors - which is what a
@@ -541,9 +542,6 @@ bool BoneProbeRecapture();
 // re-armed. The caller follows with BoneProbeRecapture() until that starts a capture.
 void BoneProbeDropModel();
 
-// itempos::HookCorrectItem, while nothing is captured: the PlayerFppVis the game is updating right now. Kept only when it is the
-// game's own local player's current vis; the probe thread takes it once it has settled (trace 20261220_1835). No log, no lock.
-void BoneProbeOfferVis(uintptr_t vis);
 
 // The entity that model hangs off - PlayerFppVis. Needed to reach the player''s
 // IControlObject, whose world transform is a stable anchor where an animated

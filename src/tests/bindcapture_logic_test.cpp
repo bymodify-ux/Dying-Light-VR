@@ -83,6 +83,22 @@ int main()
         CHECK(Poll(&st, fire, c, false, &s) == Result::Captured);
         CHECK(s.input == binds::FindInput("EJoy__AXIS_RIGHTTRIGGER") && !s.analog && s.half);
     }
+    // Steam Frame's physical D-pad and View are capturable without assigning them to a game action by default.
+    {
+        State st;
+        Begin(&st, Idle());
+        binds::Slot s{};
+        Ctl c = Idle();
+        c.dpadUp = true;
+        CHECK(Poll(&st, kick, c, false, &s) == Result::Captured);
+        CHECK(s.input == binds::FindInput("EJoy__BUTTON_DPADUP") && !s.analog);
+        Begin(&st, Idle());
+        c = Idle();
+        c.menu = true;
+        c.frameView = true;
+        CHECK(Poll(&st, kick, c, false, &s) == Result::Captured);
+        CHECK(s.input == binds::FindInput("EJoy__BUTTON_BACK"));
+    }
     // an input already held at Begin (the A that opened the capture) does not count until released and pressed again
     {
         State st;

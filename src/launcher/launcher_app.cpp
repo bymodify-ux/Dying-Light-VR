@@ -1,4 +1,5 @@
 // See launcher_app.h.
+#include "launcher_headset.h"
 #include "launcher_app.h"
 
 #include <windows.h>
@@ -253,8 +254,35 @@ void LauncherApp::SelectGame(const fs::path& game)
     Refresh();
 }
 
+// Which headset and controllers this PC is played with. Reads three things and writes nothing; no VR program is started for it.
+void LauncherApp::DetectHeadset()
+{
+    const std::string before = s_.headsetName + s_.runtimeName + padlayout::Word(s_.seenLayout);
+    s_.headsetName.clear();
+    s_.headsetGuess = {};
+    s_.seenLayout = padlayout::kAuto;
+    const std::string rt = detail::LowerPath(W2U(RegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime")));
+    s_.runtimeName = RuntimeName(rt);
+    if (s_.runtimeName == "SteamVR") {   // only then is SteamVR's record the headset in use
+        const std::wstring steam = RegString(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath");
+        std::string maker, model;
+        if (!steam.empty() && SteamVrHeadset(ReadText(fs::path(steam) / L"config" / L"steamvr.vrsettings"), &maker, &model)) {
+            s_.headsetName = model.compare(0, maker.size(), maker) == 0 ? model : maker + " " + model;
+            s_.headsetGuess = padlayout::FromHeadset(maker, model);
+        }
+    } else if (!s_.runtimeName.empty()) {
+        s_.headsetGuess = { padlayout::kTouch, s_.runtimeName != "Pimax" };
+    }
+    if (!s_.game.empty()) { s_.seenLayout = SeenControllers(ReadText(s_.game / L"dlvr" / L"headset.txt")); }
+    if (before != s_.headsetName + s_.runtimeName + padlayout::Word(s_.seenLayout)) {
+        Log("headset: \"" + s_.headsetName + "\", VR program \"" + s_.runtimeName + "\", usual controllers " + padlayout::Word(s_.headsetGuess.layout) +
+            (s_.headsetGuess.sure ? "" : " (a guess)") + ", seen in the game: " + padlayout::Word(s_.seenLayout));
+    }
+}
+
 void LauncherApp::Refresh()
 {
+    DetectHeadset();
     LauncherView& v = s_.view;
     v.haveGame = !s_.game.empty() && fs::exists(s_.game / L"DyingLightGame.exe");
     v.gameRunning = GameIsRunning();
@@ -694,7 +722,7 @@ Result LauncherApp::SelfUpdate(bool* restarting)
 
 Result LauncherApp::CheckForUpdates()
 {
-    if (std::string(kRepoUrl).empty()) { return {false, "Updates are not set up yet (the mod's repository is not published)."}; }
+    if (std::string(kRepoUrl).empty()) { return {false, "This test version does not update by itself. Download newer ones from the Physics Fork's GitHub page."}; }
     std::string body, why;
     if (!HttpGetText(kRepoUrl, &body, &why)) {
         if (why.find("status 404") != std::string::npos) {   // a private repo, or one with no release yet

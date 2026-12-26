@@ -372,6 +372,16 @@ bool RigHeldFists(int hand);
 // The wrist HUD's arm anchor (trace docs/traces/20261113_1145_wrist_arm_anchor.md): side 0 right / 1 left - the arm solve's final
 // elbow, forearm world rotation (row-major, basis in the COLUMNS), achieved wrist and drawn hand basis, game world. False = none.
 bool RigArmAnchorRead(int side, float elbow[3], float fore[9], float wrist[3], float hand[9], long long* qpcOut);
+// The player's legs and what they do (PHYSICS K1, the kick; read-only, game thread): state = the game's DefensiveController state (1..11 = every kick and
+// slide, INV-491; -99 = not read), group = the controller group (-99 = not read), onFoot = RoomscaleOnFoot of it (not in a buggy, on a rope or a
+// ladder). bones = the drawn legs' joints were read, game world: [0] right, [1] left.
+struct RigLegs { int state = -99, group = -99; bool onFoot = false, bones = false; float knee[2][3] = {}, ankle[2][3] = {}, toe[2][3] = {}; };
+bool RigLegsRead(RigLegs* out);   // false = neither the state nor the group could be read
+long RigReactionType();           // the player's ReactionController type (*(PlayerDI+3264)+304): -1 none, 10..19 a death, -99 not read
+// Round B (bodycombat.cpp): the last arm solve's tracking -> game world map: world = anchor + Ry(yaw) (p - head), (cby, sby) = (cos,
+// sin) of the body yaw, head = the tracking-space head point the hands are measured from. Any thread. False = no solve yet.
+void RigTrackingFramePublish(const float anchor[3], float cby, float sby, float hx, float hy, float hz);
+bool RigTrackingFrameRead(float anchor[3], float* cby, float* sby, float head[3], long long* qpcOut);
 // The DRAWN hand's grip socket (side 0 right / 1 left), game world, mtx34 rows: the drawn hand basis + the achieved wrist + drawn x the
 // handholder's authored local (trace 20261120_2000) - where ItemCtlPlace puts a weapon. False = no pose. lidhand's carried item.
 bool RigDrawnHolderRead(int side, float out12[12]);
@@ -384,6 +394,11 @@ bool RigGripPinchRead(float pinch[3]);
 bool SwingArmRead(float shoulder[3], float* dAsked, float* dAchieved, float* dMax);
 // The blade-length hit line: a weapon model's mesh name (itemrel::RhMeshName, guarded). False when unreadable.
 bool ItemMeshName(uintptr_t model, char* out, size_t n);
+// Public test 2 W1: Jay's posed throwable hold for `mesh` (throwable_poses.inc), mirrored to the LEFT hand, as a 3x4 local (row-major,
+// translation in column 3) in the LEFT HANDHOLDER element's frame. False = no row / throwable_hand_enable off / holder not latched.
+bool ThrowPoseLeftLocal(const char* mesh, float local[12]);
+// The handholder's AUTHORED local in its hand bone's frame (the mesh asset's). False = not latched yet.
+bool HandHolderAuthored(int side, float out[12]);
 // [LOADBEARING: item_place_rel] THE HELD ITEM's IDENTITY (a tester, 2026-11-08: the axe held sideways after a heal). A hand item model's
 // InventoryItem: WeaponVis+0xB0 while the +0xA8 handle is set - the pair OUR CorrectItemPosition tests (gamedll+0xC62AC0,
 // re_analysis/correct_item_position_decompiled.txt:56-57); Mac 2022 names it (WeaponVis::GetItemDesc / SetInventoryItem, ida/pru1_mac).
@@ -524,8 +539,12 @@ inline constexpr bool DiagCamYaw = false;
 extern bool  DiagCamYaw;     // [CAMYAW] - design D's D2 detour (camyaw::Hook)
 #endif
 extern bool  HeadYawLookEnableFix;   // head_yaw_look_enable_fix - INV-329, camyaw::lookenable::Hook (LIVE)
+extern float HitJoltScale;           // hit_jolt_scale - the view's jolt from an enemy's hit: 0.25 = a quarter, 1 = the game's
 extern bool  CameraShakeYawOff;      // comfort_camera_shake_yaw_off - shakeyaw::Hook zeroes +347DB0's angles (LIVE, test)
 extern int   LookPitchAnchor; // look_pitch_anchor 0/1/2 - INV-272's fix, rides camyaw::Hook
+extern bool  HeadlampFollowsGaze;   // headlamp_follows_gaze - test 33 J1: the look-pitch drift guard (the beam follows the gaze)
+extern float HeadlampDriftDeg;      // headlamp_drift_deg
+extern int   HeadlampDriftMs;       // headlamp_drift_ms
 // VR Comfort tab, SPEC-VR-COMFORT-2026-09-30 §5 (C0). Snap turning also rides camyaw::Hook.
 extern int   ComfortTurnMode;      // comfort_turn_mode 0 = smooth, 1 = snap
 extern int   ComfortSnapAngle;     // comfort_snap_angle - index into snapturn::AngleDeg (snap_logic.h)
@@ -539,7 +558,9 @@ bool InstallSingleGameDetour(uintptr_t target, const unsigned char* expect, size
 bool PatchGameBytes(uintptr_t target, const unsigned char* expect, const unsigned char* repl, size_t n, int* attemptsOut);
 // The held item's element world matrix (mtx34, row-major, translation at [3],[7],[11]) BY NAME. hand 0 = right. For
 // aimhook's fire_barrel_origin (INV-277). `name` must be a string literal (cached by pointer). False + *why on refusal.
+// M1 (2026-12-16): as it is DRAWN, at any time of the update, for both hands.
 bool HeldItemElementWorld(int hand, const char* name, float out12[12], uintptr_t* itemOut, int* idOut, const char** why);
+void HeldHolderSay(int hand, const char* when);   // [HOLDER]: the engine's Holder now against the drawn one. Game thread.
 // The held item's BARREL helper as the game names it (INV-494/495): "bolt_pose" (crossbows), "arrow_pose" (bows), else
 // "barrel"; chosen once per item. boreAxisOut: 2 = projectile forward is the element's +Z, -1 = its -X. nameOut = the
 // chosen name ("none" when the item has none). False + *why on refusal.
@@ -557,6 +578,8 @@ bool GetPublishedBowRay(float dirOut[3], float posOut[3], unsigned* ageMsOut, ui
 // controller's, -99 unreadable), and the last one published while the bow was DRAWN (state 1 / 3).
 bool GetBowRayAgo(unsigned agoMs, float dirOut[3], int* stateOut, unsigned* actualAgoMsOut);
 bool GetLastDrawnBowRay(float dirOut[3], unsigned* ageMsOut);
+// Test vest-26: the LEFT gun's bore (barrel helper's world line), published each player update - aimhook's left shots fire along it.
+bool GetPublishedBarrelBoreLeft(float dirOut[3], unsigned* ageMsOut, const char** whyOut, float posOut[3] = nullptr);
 bool GetPublishedBarrelBore(float dirOut[3], unsigned* ageMsOut, const char** whyOut, float posOut[3] = nullptr,
                             uintptr_t* itemOut = nullptr);
 extern bool  DiagLookPitch;   // [LOOKPITCH]
@@ -716,6 +739,7 @@ void HandPostForSide(int side, float post[9]);
 // SPEC-EYE-FORWARD: the view at the face's eyes (0..1.5 of the eye-bone -> face-eyes vector) and the eye's arc about the
 // neck on the camera only. Live once installed.
 extern float CamEyeForward;
+extern float CamEyeLookDownMm;   // cam_eye_lookdown_mm - test 5: forward at a steep look-down (view + hands). 70
 extern bool  CamEyeArc;
 // The view lifted straight up (mm), and how much of the arc's DROP on a look-down is kept (0..1). Both live once installed.
 extern float CamEyeUpMm;
@@ -725,6 +749,9 @@ void EyePointInstall();
 // INV-619 (dlgview.cpp): the WORLD offset the camera base received this update (d1 + d2, exactly as added to vis+4112) and the
 // player object it was added for (the controller-table owner, INV-619 addendum 1 (c)). False when not armed or older than 250 ms.
 bool EyePointViewOffsetWorld(float out[3], uintptr_t* owner);
+// Test vest-25: a local gun shot from this hand (0 right, 1 left) - the held gun's visual recoil spring (gun_recoil, gun_recoil_omega).
+void BoneblendNoteShot(int hand);
+extern float GunRecoil, GunRecoilOmega;
 // INV-620 (cinlook.cpp): design D's addend now in +4460, its object, and whether camyaw::Hook's own chase is running. Game thread only.
 void CamYawAddendNow(float* added, uintptr_t* obj, bool* inChase);
 // item_rel_hold: 0 off | 1 melee | 2 all but the bow - the standing grip rel is used while the player moves.
@@ -763,7 +790,7 @@ void BonesAnimInstall();
 // The player's PlayerFppVis as latched by the BFF080 detour (the first `this` seen), or 0 when not latched / not installed.
 // [VIEWPOS] STAB reads the head stabiliser (INV-306) through it; diag_view_pos=1 installs the detour for that alone.
 uintptr_t BonesAnimPlayerVis();
-// Game thread (swing.cpp BlFrame): the Holder 3x4 ItemCtlPlace last wrote for the slot-0 item, if `model` is that item; its QPC in *qpc.
+// Game thread (swing.cpp BlFrame): the Holder 3x4 ItemCtlPlace last wrote for either slot's item, if `model` is that item; its QPC in *qpc.
 // false = no write yet, another model, or a write in progress (trace docs/traces/20261213_1300_left_hand_corr_skip_melee_carry.md).
 bool ItemPlacedHolderRead(const void* model, float out12[12], long long* qpc);
 // Game thread (weaponfx.cpp WeaponFxNote): true = `item`'s object was carried at the end of the last update (the left wield's carry), with the

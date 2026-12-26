@@ -386,6 +386,11 @@ inline ItemRelease OnItemRelease(bool inShoulderZone, int takeAction, ItemKind k
     return kind == ItemKind::Dropped ? ItemRelease::Drop : ItemRelease::GiveBack;
 }
 
+inline ItemRelease OnVestStowRelease(bool inShoulderZone, int vestZone, int takeAction, ItemKind kind)
+{
+    return OnItemRelease(inShoulderZone || (vestZone >= 0 && vestZone < 4), takeAction, kind);
+}
+
 // The carriables' take actions (RUN CO2, 2026-11-26: a carriable gas cylinder showing the X prompt read 1): the action test returns 1
 // when the object's own CanExecuteTake (vfunc +1632; Mac name) passes, 29 only on a later path (woc1 +AA1820 / +B33350 / +B35B30); the
 // game's take (+AA1A10 / +B33530) does not test which. What 29 means: NOT established.
@@ -477,6 +482,23 @@ inline int InvDeltaMatch(const void* const* bp, const int* bc, int bn, const voi
         if (ac[i] > was) { *count = ac[i] - was; return i; }
     }
     return -1;
+}
+
+// A changed entry is only a candidate, not proof of the world item's instance.
+// -1 = no candidate, -2 = multiple candidates.
+inline int UniqueInvDeltaMatch(const void* const* bp, const int* bc, int bn, const void* const* ap, const int* ac, const int* aid,
+                               int an, int want, int* count)
+{
+    int found = -1;
+    *count = 0;
+    for (int i = 0; i < an; ++i) {
+        int delta = 0;
+        if (InvDeltaMatch(bp, bc, bn, ap + i, ac + i, aid + i, 1, want, &delta) < 0) { continue; }
+        if (found >= 0) { *count = 0; return -2; }
+        found = i;
+        *count = delta;
+    }
+    return found;
 }
 
 // ---- THE INSTANCE CHECK (trace docs/traces/20261125_1610_lidhand_instance_check_v2.md; ENGINE_ARCHITECTURE "Game-object LIFETIME") ----

@@ -107,6 +107,9 @@ PreStepFn          g_origPreStep = nullptr;
 volatile LONG      g_hook = 0;          // 0 not tried, 1 live, -1 refused
 SRWLOCK            g_lock = SRWLOCK_INIT;
 float              g_cmd[2] = {};       // render -> detour: world x/z velocity
+float              g_drag[2] = {};      // X1b: game thread -> detour: the stab drag's world x/z velocity
+ULONGLONG          g_dragMs = 0;        // when it was last set (it lapses 150 ms later)
+long               g_dragSteps = 0;
 float              g_moved[2] = {};     // detour -> render: world x/z roomscale share, accumulated
 long               g_steps = 0, g_commanded = 0, g_guarded = 0, g_gameChanged = 0;
 // detour-only (one writer: the physics step of the player's body)
@@ -323,6 +326,9 @@ void __fastcall PreStepDetour(void* full, float dt)
     g_shareTotal[0] += shareX;   // fix 1: every measured share (RsHeadGetter's share_now)
     g_shareTotal[1] += shareZ;
     if (RoomscaleEnable && !guarded && !climbing) { cmd[0] = g_cmd[0]; cmd[1] = g_cmd[1]; }
+    float drag[2] = {};
+    if (!guarded && !climbing && GetTickCount64() - g_dragMs <= 150) { drag[0] = g_drag[0]; drag[1] = g_drag[1]; }
+    if (drag[0] != 0.0f || drag[1] != 0.0f) { ++g_dragSteps; }
     ++g_steps;
     if (guarded) { ++g_guarded; }
     if (cmd[0] != 0.0f || cmd[1] != 0.0f) { ++g_commanded; }
@@ -331,18 +337,19 @@ void __fastcall PreStepDetour(void* full, float dt)
 
     // Write game + extra (x, z; y the game's) - or give the game its own value back when there is nothing to add.
     g_wroteLast = false;
-    if (std::isfinite(g_gameWanted[0]) && (cmd[0] != 0.0f || cmd[1] != 0.0f || wanted[0] != g_gameWanted[0] ||
+    const bool dragOn = drag[0] != 0.0f || drag[1] != 0.0f;
+    if (std::isfinite(g_gameWanted[0]) && (cmd[0] != 0.0f || cmd[1] != 0.0f || dragOn || wanted[0] != g_gameWanted[0] ||
                                            wanted[2] != g_gameWanted[2])) {
-        const float w[3] = { g_gameWanted[0] + cmd[0], g_gameWanted[1], g_gameWanted[2] + cmd[1] };
+        const float w[3] = { g_gameWanted[0] + cmd[0] + drag[0], g_gameWanted[1], g_gameWanted[2] + cmd[1] + drag[1] };
         if (WrF3(me + 0xA70, w)) {
             g_written[0] = w[0]; g_written[1] = w[1]; g_written[2] = w[2];
-            g_wroteLast = cmd[0] != 0.0f || cmd[1] != 0.0f;
+            g_wroteLast = cmd[0] != 0.0f || cmd[1] != 0.0f || dragOn;
             if (!g_wroteLast) { g_written[0] = g_written[1] = g_written[2] = NAN; }
         }
     }
     g_stepPrev = !climbing && std::isfinite(pos[0]) && std::isfinite(pos[1]);
     g_prevPos[0] = pos[0]; g_prevPos[1] = pos[1];
-    g_prevGame[0] = g_gameWanted[0]; g_prevGame[1] = g_gameWanted[2];
+    g_prevGame[0] = g_gameWanted[0] + drag[0]; g_prevGame[1] = g_gameWanted[2] + drag[1];   // X1b: the drag is not roomscale's share
     g_prevExtra[0] = cmd[0]; g_prevExtra[1] = cmd[1];
     g_prevDt = dt;
     // fix 1: the step about to run is measured only at the NEXT pre-step - publish its parameters so RsHeadGetter can measure it now
@@ -703,6 +710,24 @@ void RoomscaleSetCommand(float vx, float vz)
     g_cmd[0] = climbing ? 0.0f : vx;
     g_cmd[1] = climbing ? 0.0f : vz;
     ReleaseSRWLockExclusive(&g_lock);
+}
+
+void RoomscaleSetDrag(float vx, float vz)
+{
+    AcquireSRWLockExclusive(&g_lock);
+    g_drag[0] = std::isfinite(vx) ? vx : 0.0f;
+    g_drag[1] = std::isfinite(vz) ? vz : 0.0f;
+    g_dragMs = GetTickCount64();
+    ReleaseSRWLockExclusive(&g_lock);
+}
+bool RoomscaleDragReady() { return g_hook == 1 && g_playerFull != 0; }
+long RoomscaleTakeDragSteps()
+{
+    AcquireSRWLockExclusive(&g_lock);
+    const long n = g_dragSteps;
+    g_dragSteps = 0;
+    ReleaseSRWLockExclusive(&g_lock);
+    return n;
 }
 
 void RoomscaleTakeStepStats(long* steps, long* commanded, long* guarded, long* gameChanged)

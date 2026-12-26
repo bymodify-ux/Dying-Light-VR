@@ -10,6 +10,7 @@
 #include "imgui.h"
 #include "backends/imgui_impl_dx11.h"
 #include "calibassets.h"
+#include "padlayout.h"     // PadLayoutSeenName
 
 namespace dlvr {
 namespace {
@@ -156,6 +157,8 @@ void CalibDraw(void* drawList, float w, float h, const void* viewPtr)
         case calib::Screen::Posture:
             Art(dl, calibart::kPosePosture, ImVec2(458, 192), ImVec2(842, 576));   // no art = no figure (today)
             Text(dl, 38.0f, ImVec2(0, 130), kText, "Will you play STANDING or SEATED?", true, w);
+            _snprintf_s(line, sizeof(line), _TRUNCATE, PadLayoutSeenName() ? "Controllers found: %s" : "%s", PadLayoutSeenName() ? PadLayoutSeenName() : "Pick up both controllers");
+            Text(dl, 26.0f, ImVec2(0, 596), PadLayoutSeenName() ? kOk : kAccent, line, true, w);
             Text(dl, 46.0f, ImVec2(w * 0.20f, h * 0.45f), v.posture == 0 ? kAccent : kDim, "STANDING", false, w);
             Text(dl, 46.0f, ImVec2(w * 0.62f, h * 0.45f), v.posture == 1 ? kAccent : kDim, "SEATED", false, w);
             Text(dl, 30.0f, ImVec2(0, h - 150), kText, "Stick left / right to choose - squeeze BOTH GRIPS to confirm", true, w);

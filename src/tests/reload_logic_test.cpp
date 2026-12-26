@@ -930,8 +930,196 @@ void LeftPressGoesToReloadOrTwoHand()
 
 }  // namespace
 
+// Test vest-23b (Jay: "when a new mag is loaded ... rack the slide upon button press instead of dropping the mag again ... Y ... lock the
+// slide"): rackAfterSeat - a pistol's tactical reload waits for its rack; B then RACKS (it does not drop the mag again), and Y racks too.
+void RackAfterSeatButtonRacks()
+{
+    for (int which = 0; which < 2; ++which) {
+        Driver d;
+        Input in = Pistol(5, 15, 30);
+        in.rackAfterSeat = true;
+        PullDropTake(d, in, 0.07f);
+        d.Step(Seating(in));                  // Seat -> NeedsRack (rounds left, still a rack)
+        CHECK(d.m.step() == Step::NeedsRack);
+        CHECK(d.last.ev == Event::Seat);
+        CHECK(d.last.withholdR2);
+        in.gripDown = false;
+        d.Step(in);
+        Input press = in;
+        if (which == 0) { press.ejectPress = true; } else { press.rackPress = true; }
+        d.Step(press);                        // B / Y -> RackDone, rounds go in
+        CHECK(d.m.step() == Step::Idle);
+        CHECK(d.last.ev == Event::RackDone);
+        CHECK(d.last.callAddBullet);
+        CHECK(!d.last.withholdR2);
+        d.Step(in);
+        CHECK(d.m.step() == Step::Idle);      // nothing dropped
+    }
+}
+
+// ===== Tier 2 (test vest-26): catchable mags, own-mag reseat, let-go at the well =====
+static void Tier2_DroppedMagIsCaughtAndSeatedWithoutRefill()
+{
+    Driver d;
+    Input in = Pistol(7, 12, 30);
+    in.catchMags = true;
+    in.ejectPress = true;
+    Out o = d.Step(in);
+    CHECK(o.step == Step::Empty && o.spawnLoose && !o.looseFresh);
+    in.ejectPress = false;
+    in.looseMag = true;
+    in.handToLooseMagM = 0.10f;
+    in.gripDown = true;
+    o = d.Step(in);
+    CHECK(o.ev == Event::Catch && o.step == Step::MagInHand && o.clearLoose && o.ownMag);
+    in.looseMag = false;
+    in.handToWellM = 0.03f; in.alignDeg = 10;
+    o = d.Step(in);
+    CHECK(o.ev == Event::Done && o.step == Step::Idle && !o.callAddBullet);
+}
+
+// Public test 2 W2: the gravity glove brings the dropped mag; the hand closed on it a little before it arrived (no press edge now, and
+// 0.30 m off, past the 0.15 m catch) - caught all the same. Not with the grip open, and never without a mag out.
+static void GloveCatch_CaughtWithoutAnEdgeButNotOpen()
+{
+    for (int open = 0; open < 2; ++open) {
+        Driver d;
+        Input in = Pistol(7, 12, 30);
+        in.catchMags = true;
+        in.ejectPress = true;
+        Out o = d.Step(in);
+        CHECK(o.step == Step::Empty && o.spawnLoose);
+        in.ejectPress = false;
+        in.looseMag = true;
+        in.handToLooseMagM = 0.30f;
+        in.gripDown = true;                   // the edge is spent here, out of reach: no catch
+        o = d.Step(in);
+        CHECK(o.step == Step::Empty && o.ev != Event::Catch);
+        in.gripDown = open == 0;
+        in.looseCatchNow = true;
+        o = d.Step(in);
+        if (open == 0) { CHECK(o.ev == Event::Catch && o.step == Step::MagInHand && o.clearLoose && o.ownMag); }
+        else { CHECK(o.step == Step::Empty && o.ev != Event::Catch); }
+    }
+    Driver d;                                 // no mag out: the glove's word alone catches nothing
+    Input in = Pistol(7, 12, 30);
+    in.catchMags = true;
+    in.gripDown = true;
+    in.looseCatchNow = true;
+    Out o = d.Step(in);
+    CHECK(o.ev != Event::Catch);
+}
+
+static void Tier2_PulledMagDoesNotSnapStraightBack()
+{
+    Driver d;
+    Input in = Pistol(5, 12, 30);
+    in.catchMags = true;
+    in.handToMagM = 0.03f; in.gripDown = true;
+    d.Step(in);
+    in.pullFromGrabM = 0.07f;
+    Out o = d.Step(in);
+    CHECK(o.step == Step::MagInHand);
+    in.handToWellM = 0.04f; in.alignDeg = 5;
+    o = d.Step(in);
+    CHECK(o.step == Step::MagInHand);
+    in.handToWellM = 0.20f;
+    d.Step(in);
+    in.handToWellM = 0.04f;
+    o = d.Step(in);
+    CHECK(o.ev == Event::Done && !o.callAddBullet);
+}
+
+static void Tier2_FreshMagLetGoAtTheWellSeats()
+{
+    Driver d;
+    Input in = Pistol(0, 12, 30);
+    in.catchMags = true;
+    in.wellLetGoM = 0.06f;
+    in.ejectPress = true;
+    d.Step(in);
+    in.ejectPress = false;
+    in.gripDown = true; in.leftInPouch = true;
+    Out o = d.Step(in);
+    CHECK(o.step == Step::FreshInHand);
+    in.leftInPouch = false;
+    in.handToWellM = 0.055f; in.alignDeg = 10; in.gripDown = false;
+    o = d.Step(in);
+    CHECK(o.ev == Event::Done || o.ev == Event::Seat);
+    CHECK(!o.spawnLoose);
+}
+
+static void Tier2_OffKeepsTheOldDrop()
+{
+    Driver d;
+    Input in = Pistol(7, 12, 30);
+    in.ejectPress = true;
+    Out o = d.Step(in);
+    CHECK(o.step == Step::Empty && !o.spawnLoose);
+    in.ejectPress = false; in.looseMag = true; in.handToLooseMagM = 0.05f; in.gripDown = true;
+    o = d.Step(in);
+    CHECK(o.step == Step::Empty && o.ev != Event::Catch);
+}
+
+// WEAPONS HP5: the gun passes to the hand on its magazine. Ammo and steps are those of a gun nobody touched.
+void PassCancelsTheHoldOnly()
+{
+    for (int rounds : { 0, 1, 7, 15 }) {
+        Driver a, b;   // a: grabbed, then passed. b: never touched
+        Input in = Pistol(rounds, 15, 30);
+        a.Step(in);
+        b.Step(in);
+        in.handToMagM = 0.03f;
+        in.gripDown = true;
+        CHECK(a.Step(in).ev == Event::Grab && a.m.step() == Step::Pulling);
+        in.pullFromGrabM = 0.05f;   // tugged, still in
+        a.Step(in);
+        CHECK(a.m.CancelPull() && a.m.step() == Step::Idle && a.m.firedEmpty() == b.m.firedEmpty());
+        CHECK(!a.m.CancelPull());
+        for (int i = 0; i < 5; ++i) {   // the hand stays closed there: no new grab, the mag drawn at its seat, the gun can fire
+            const Out o = a.Step(in);
+            CHECK(o.ev == Event::None && o.magAtSeat && !o.withholdR2 && !o.callAddBullet && o.step == Step::Idle);
+        }
+        CHECK(a.addBulletOn.empty());
+        in.gripDown = false;
+        in.pullFromGrabM = 0.0f;
+        a.Step(in);
+        b.Step(in);
+        a.events.clear();
+        PullDropTake(a, in, 0.07f);   // and a whole reload later runs the same on both
+        PullDropTake(b, in, 0.07f);
+        CHECK(a.events == b.events && a.m.step() == b.m.step() && a.m.firedEmpty() == b.m.firedEmpty() && a.addBulletOn == b.addBulletOn);
+    }
+    Driver d;   // out already: the reload keeps it
+    Input in = Pistol(7, 15, 30);
+    d.Step(in);
+    in.handToMagM = 0.03f;
+    in.gripDown = true;
+    d.Step(in);
+    in.pullFromGrabM = 0.07f;
+    CHECK(d.Step(in).ev == Event::PullOut && !d.m.CancelPull() && d.m.step() == Step::MagInHand);
+    d.m.Arrive(true);
+    CHECK(d.m.step() == Step::MagInHand);
+    Driver e;   // a gun that comes while the other hand is closed near its magazine: that is no grab; the next squeeze is
+    in = Pistol(7, 15, 30);
+    in.handToMagM = 0.03f;
+    in.gripDown = true;
+    e.m.Arrive(true);
+    CHECK(e.Step(in).ev == Event::None);
+    in.gripDown = false;
+    e.Step(in);
+    in.gripDown = true;
+    CHECK(e.Step(in).ev == Event::Grab);
+}
+
 int main()
 {
+    Tier2_DroppedMagIsCaughtAndSeatedWithoutRefill();
+    GloveCatch_CaughtWithoutAnEdgeButNotOpen();
+    Tier2_PulledMagDoesNotSnapStraightBack();
+    Tier2_FreshMagLetGoAtTheWellSeats();
+    Tier2_OffKeepsTheOldDrop();
+    RackAfterSeatButtonRacks();
     EveryStepPulsesOnce();
     RackingFromRowNotFamily();
     FxPerEvent();
@@ -966,6 +1154,7 @@ int main()
     RifleTacticalNoRack();
     RifleFiredEmptyFx();
     LeftPressGoesToReloadOrTwoHand();
+    PassCancelsTheHoldOnly();
     std::printf("reload_logic_test: %d failure(s)\n", g_fail);
     return g_fail;
 }

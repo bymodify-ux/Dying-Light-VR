@@ -15,6 +15,7 @@ struct Fixture {
     Frame frame{};
     Config cfg{};
     Fixture() {
+        cfg.launchAimLook=false;   // the earlier launch rules (test vest-25's look aim has its own test)
         frame.enabled=frame.allowed=true;
         frame.playerGeneration=frame.spaceEpoch=1;
         frame.nowS=1; frame.dtS=0.01f;
@@ -547,6 +548,34 @@ static void split_cap_and_speed_spike_skip()
     }
     CHECK(released && r.state.hold[0].active==false);
     Config bad{}; bad.maxTotalBodySpeedMps=1; CHECK(!ValidConfig(bad)); // below maxBodySpeedMps
+}
+
+// test vest-25 (Jay: "It needs to launch where I am looking"): with launchAimLook a push-off facing INTO the wall goes into it (onto
+// what is above - the old rule mirrored it straight out, "launch me backwards"), and an up-jump carries forward along the facing.
+static void launch_goes_where_the_head_looks()
+{
+    Fixture pw; pw.cfg.launchAimLook=true; pw.Grab();
+    pw.frame.headForward={0,0,-1}; pw.frame.headForwardValid=true;
+    for (int i=0;i<3;++i) { pw.frame.hand[0].trackingPos.z-=0.03f; pw.frame.hand[0].trackingPos.y+=0.01f; pw.Tick(); }
+    pw.frame.hand[0].squeeze=0; Out o=pw.Tick();
+    CHECK(o.launchValid && o.launchKind==2 && Near(o.launchVel.z,-4.5f,0.02f) && Near(o.launchVel.x,0) && o.launchVel.y>0);
+    Fixture up; up.cfg.launchAimLook=true; up.Grab();
+    up.frame.headForward={0,0,-1}; up.frame.headForwardValid=true;
+    for (int i=0;i<3;++i) { up.frame.hand[0].trackingPos.y-=0.03f; up.Tick(); }   // 3 m/s pull down
+    up.frame.hand[0].squeeze=0; o=up.Tick();
+    CHECK(o.launchValid && o.launchKind==1 && Near(o.launchVel.y,3.0f,0.01f) && Near(o.launchVel.z,-up.cfg.launchUpForwardMps,0.01f));
+}
+
+// test vest-25 (VR Climbing's launch history): a 3 m/s pull down with one slower 2 m/s sideways flick at the end - the flick is outside
+// the 60 deg cone around the fastest sample and is dropped, so the launch stays straight up (the speed-weighted average of the pull).
+static void launch_history_drops_an_off_direction_sample()
+{
+    Fixture f; f.Grab();
+    for (int i=0;i<3;++i) { f.frame.hand[0].trackingPos.y-=0.03f; f.Tick(); }              // 3 m/s pull down
+    f.frame.hand[0].trackingPos.x+=0.02f; f.Tick();                                         // a 2 m/s sideways flick
+    f.frame.hand[0].squeeze=0;
+    Out o=f.Tick();
+    CHECK(o.exited && o.launchValid && Near(o.launchVel.x,0,0.01f) && Near(o.launchVel.z,0,0.01f) && o.launchVel.y>2.9f);
 }
 
 // trace 20261127_1905: the physical launch - the last hold let go after a fast pull / push throws the body opposite the hand.
@@ -1368,6 +1397,8 @@ int main()
     swing_out_only_while_the_rise_is_refused();
     stretch_allows_the_swing_and_jump_reports();
     split_cap_and_speed_spike_skip();
+    launch_goes_where_the_head_looks();
+    launch_history_drops_an_off_direction_sample();
     launch_on_release_after_a_fast_pull();
     handoff_has_no_position_jump();
     bounded_requests_have_no_collision_or_speed_backlog();

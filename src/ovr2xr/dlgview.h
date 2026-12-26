@@ -16,4 +16,7 @@ void DlgViewInstall();
 // look (INV-608). Any thread; written once.
 uintptr_t DlgViewLookVtable();
 
+// test 37: true while a dialogue runs (its look point asked for in the last 500 ms). Any thread, one load.
+bool DlgViewActive();
+
 }  // namespace dlvr

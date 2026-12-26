@@ -20,7 +20,9 @@ namespace dlvr::launcher {
 
 // The GitHub repo's API URL for its latest release - the ONE place it is set (spec 12.1; repo created 2026-11-15, PRIVATE at
 // first: until it is public the API answers 404 to the launcher, which does not sign in, and CheckForUpdates says so).
-inline const char* kRepoUrl = "https://api.github.com/repos/bymodify-ux/Dying-Light-VR/releases/latest";
+// THE PHYSICS FORK: its own releases, never the original mod's (that would replace the fork at one press). GitHub's "latest" skips pre-releases; each file of
+// the release folder must be an asset of its own there.
+inline const char* kRepoUrl = "https://api.github.com/repos/V-Don/Dying-Light-VR/releases/latest";
 
 inline const char* kPreviousDir = "dlvr/previous/";
 

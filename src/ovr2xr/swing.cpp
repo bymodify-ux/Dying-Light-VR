@@ -5,6 +5,8 @@
 #include "swing.h"
 
 #include "bodygrab.h"       // BodyGrabHandActive - no hit while the right hand holds a body
+#include "bodycombat.h"     // FistState - closed and bare, or not (F1)
+#include "roomscale.h"      // RoomscaleOnFoot
 #include "breakout.h"       // BreakoutMeleeGateClosed - no hit from 500 ms into a zombie grab (a shove reads as a swing)
 #include "boneblend.h"
 #include "controllers.h"
@@ -15,11 +17,18 @@
 #include "rtticam.h"
 #include "swing_logic.h"
 #include "swingshadow_logic.h"   // diag_swing_shadow - the shadow span and the per-swing classification
+#include "swinglog_logic.h"      // WEAPONS WP3 - the per-swing detail that is news, the minute summary of the rest
 #include "bladeline_logic.h"     // the blade-length hit line - the drawn weapon's segment (spec 2026-10-26-blade-length-hit-line)
 #include "twohand_logic.h"       // twohand::NormMesh - the mesh-name normalisation the blade table is keyed by
 #include "throwable.h"      // ThrowableBusy - ruling R24
 #include "lidhand.h"        // LidHandCarrying - no hit while the right hand carries a lid item (trace 20261120_1815)
+#include "fistswap.h"       // TwoHandedOneHandDamage - a two-handed weapon swung one-handed
+#include "twohand.h"        // TwoHandGripping - the left hand on the right weapon
+#include "cheats_game.h"
+#include "offhand.h"
+#include "vest.h"   // VestHandBusy - a hand holding a vest item is no fist         // OffHandFeed / OffHandGripping - the right hand on a left-held two-handed weapon    // VarSlot - the TwoHandedDamageMul skill variable
 #include "climbing.h"       // ClimbOwnsArms - no hit while climbing owns the arms (trace 20261204_1740)
+#include "physdmg.h"        // PhysDmgTrack / BeginHit / EndHit - physical damage (PD-1)
 #include "weaponcatch.h"    // WeaponHandLeft - the left-hand wield's controller (step 2, trace 20261211_1530)
 
 #include <windows.h>
@@ -30,6 +39,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "../common/buildrva.h"   // the melee family's EGL rvas on the Epic build (tier 2)
 #include "../common/log.h"
@@ -242,6 +252,9 @@ int        g_wrHead = -1;        // index of the NEWEST entry (this frame's, onc
 int        g_wrN = 0;
 double     g_candStartMs = 0.0;  // this swing's candidate start (detector clock), latched at FIRE
 bool       g_backfillPending = false;   // set at FIRE; B1Build's first run this swing consumes it
+bool       g_leftSwingLive = false;     // two-hand plan: a left swing hit last frame (the right's arming keeps its hit list)
+constexpr float kFistReachM = 0.12f;    // the fists' sweep line past the grip (test two-hand-1: the game's 1.27 m was an invisible bat)
+constexpr float kFistRayM = 0.30f;      // and their world-geometry ray
 
 // Counters. Per 1 s window (reset at each [SWING STATS]) unless named g_tot*.
 long g_calls = 0, g_idle = 0, g_notIdleFrames = 0, g_samples = 0, g_repeats = 0;
@@ -496,6 +509,10 @@ constexpr int kMaxBuilderTries = 10;
 // when all three match - every other call (every R2 attack) goes to the original untouched.
 volatile bool  g_b1Active = false;
 volatile DWORD g_b1Tid = 0;
+// WEAPONS WP3: the per-swing detail that is no news goes into one [SWING] SUMMARY a minute (swinglog_logic.h). DriverFrame's thread only
+// (LogPath, B1Frame and the END block all run inside it). diag_melee_swing_probe = every line as before.
+swinglog::Minute g_swMinute;
+swinglog::Armed g_swArmed;
 void* volatile g_b1Self = nullptr;   // m2: the WeaponMeleeController B1 called the hit on
 
 // This swing's constants, resolved once at FIRE on the game thread (spec §2.3).
@@ -2165,6 +2182,14 @@ void LogPath(const char* what, long idx)
         if (g_pathSeg[i].lenM > g_pathSeg[big].lenM) { big = i; }
         if (g_pathSeg[i].flags < 0 || !(g_pathSeg[i].flags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT)) { ++notTracked; }
     }
+#if !defined(DLVR_SWING_PROBE)
+    // WEAPONS WP3: a whole, tracked path is no news - the minute summary counts it (diag_melee_swing_probe = every path, as before)
+    if (!DiagMeleeSwingProbe && !swinglog::PathNews(g_pathSegTotal, notTracked)) {
+        g_swMinute.Path(g_pathSegTotal, sum > 0.0f ? g_pathSeg[big].lenM / sum : 0.0f);
+        g_pathOpen = false;
+        return;
+    }
+#endif
 #if defined(DLVR_SWING_PROBE)
     static char segs[8192];   // static: game thread only; 512 segments x ~14 chars
 #else
@@ -2213,6 +2238,8 @@ void ResetAttackState(void* self)
 namespace {
 
 void B1Frame(void* self, const swing::Step& st, int state);   // Task 4 fills this; mode 1 never reaches it
+bool RightHoldsGun(void* self);   // F1: the right hand holds something that is no melee weapon and no fist
+void LeftSwingFrame(void* self, int state, bool allowHit);   // two-hand plan 2026-12-11 - the LEFT hand's own swing (beside B1Frame)
 
 // This frame's grip, in both spaces the feature needs: app space for the detector (stick locomotion and turning do
 // not move it), game world for the sweep (the rig's publish - the numbers the drawn arm was solved to, F16).
@@ -2366,6 +2393,10 @@ void BlFrame(void* self)
                           static_cast<double>(MeleeMinReachM), boxes);
             BlSayMesh(nm, what);
         }
+    }
+    if (g_blHold >= 0) {   // physical damage: the weapon's Holder each frame (its profile is built on the first)
+        const float* hm = g_getWorld(wm, g_blHold);
+        if (hm) { PhysDmgTrack(0, wm, g_blRow >= 0 ? &kBladeRows[g_blRow] : nullptr, kBladeBoxes, hm, g_cur.pos); }
     }
     if (g_blRow < 0 || g_blHold < 0) { ++g_blNoRow; return; }
     const float* m = g_getWorld(wm, g_blHold);
@@ -3006,11 +3037,15 @@ void DriverFrame(void* self)
     }
     if (st.ended || holdAllows) { s_holdSaid = false; }
     if (MeleeSwingMode == 2 && !throwMute && !throwableBusy && holdAllows) {   // g_disabled is already refused by SwingUpdateThunk
+        // F1: not with a gun in the right hand (the left fist is fed then, SwingInactiveThunk)
+        const bool gun = RightHoldsGun(self);
         // The Drop Attack (trace 20261206_2106): a downward FIRE in the air over a target starts the game's jump attack - then no B1 hit
         // for this swing (from the next frame the state is 16 and B1Frame would refuse "notidle" anyway).
-        if (st.fired && DropAttackOnFire(self, st, state)) { g_swDropAttack = true; }
+        if (st.fired && !gun && DropAttackOnFire(self, st, state)) { g_swDropAttack = true; }
         if (!g_swDropAttack) { B1Frame(self, st, state); }
     }
+    // The LEFT hand (two-hand plan 2026-12-11): its own detector every frame; a hit only under the right hand's own conditions.
+    LeftSwingFrame(self, state, MeleeSwingMode == 2 && !throwMute && !throwableBusy && holdAllows);
     if (st.ended) {
         ++g_ends;
         // I4: hits only when THIS swing called the hit - otherwise +1924 belongs to someone else (a native attack).
@@ -3067,7 +3102,10 @@ void DriverFrame(void* self)
             if (std::isfinite(s.tMs)) { g_lastEndMs = s.tMs; }
             g_candStartOk = false;
         }
-        if (g_udN > 0) {
+        if (!DiagMeleeSwingProbe) {
+            // WEAPONS WP3: a convention check (median 51 deg in test 15), not a per-swing finding - the minute summary has it
+            g_swMinute.Ud(g_udN, g_udN > 0 ? g_udSum / static_cast<double>(g_udN) : 0.0, static_cast<float>(g_udMax));
+        } else if (g_udN > 0) {
             // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=yes
             LOG("swing: [SWING] END #%ld U-d blade/velocity angle agreement: n %d mean |dXR-dWorld| %.1f deg max "
                 "%.1f deg (small = cWorld consistent with the position mapping; large = convention mismatch)",
@@ -3076,6 +3114,15 @@ void DriverFrame(void* self)
             // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=yes
             LOG("swing: [SWING] END #%ld U-d blade/velocity angle agreement: NOT MEASURED (no valid frames)",
                 g_totFires);
+        }
+        {
+            const ULONGLONG nowMs = GetTickCount64();
+            if (g_swMinute.Due(nowMs)) {
+                char sum[480];
+                g_swMinute.Take(nowMs, sum, sizeof(sum));
+                // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=yes
+                LOG("swing: [SWING] %s", sum);
+            }
         }
         ShadowEndSwing(madeB1);   // diag_swing_shadow - the SUMMARY (only for a swing it opened)
     }
@@ -3197,6 +3244,371 @@ float RayLenOf(void* self, void* player)
     return 1.2f * std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
 
+// ===== THE LEFT HAND (two-hand plan 2026-12-11) =====================================================================================
+// The engine already hits with hand 1 when akimbo is allowed: sub_180DB4410(self, record, hand) and the sweep builder +DC2000 take the
+// hand. The left hand gets its OWN detector (app-space left grip), its OWN world ring (RigGripWorldRead side 1) and its OWN blade-line
+// cache (the holder's +4128 + 8 model). On a left swing's Active frames its ring / frames / reach are swapped into the globals B1Build
+// reads, the game's hit runs with hand 1, and the right hand's are swapped back - B1Build itself is unchanged. One sweep at a time:
+// both hands swing at once on the one hit list: a hand arming while the other's swing is in flight does not clear it.
+struct LeftSwing {
+    swing::Detector det;
+    WorldFrame wr[kWorldRing] = {};
+    int wrHead = -1, wrN = 0;
+    GripFrame cur, prev;
+    double candStartMs = 0.0;
+    bool backfillPending = false;
+    bool ready = false;          // this swing's reach / ray / attack-state reset done
+    float reachM = 0.0f, rayLen = 0.0f;
+    const void* blModel = nullptr;
+    int blRow = -1, blHold = -1;
+    long fires = 0, hits = 0;
+    bool fist = false;           // this swing is the empty left hand's fist
+};
+LeftSwing g_left;
+
+void SwapLeftIn()
+{
+    for (int i = 0; i < kWorldRing; ++i) { std::swap(g_wr[i], g_left.wr[i]); }
+    std::swap(g_wrHead, g_left.wrHead);
+    std::swap(g_wrN, g_left.wrN);
+    std::swap(g_cur, g_left.cur);
+    std::swap(g_prev, g_left.prev);
+    std::swap(g_candStartMs, g_left.candStartMs);
+    std::swap(g_backfillPending, g_left.backfillPending);
+    std::swap(g_reachM, g_left.reachM);
+    std::swap(g_rayLen, g_left.rayLen);
+}
+
+// ---- WHICH ITEM A HIT USES, AND ONE-HANDED TWO-HANDED DAMAGE (two-hand test 3, 2026-12-11) ----
+// The hit (+DB4410) takes its item from the player's vfunc +0x798 (= +1944, the per-hand item) with the SLOT the attack state
+// gives (+DC2D50), not the hand passed in: every left swing in tests 2 / 3 logged "controller slot 0", so a left hammer struck
+// with the RIGHT hand's item (the fists). During our own hand-1 call the two instructions at +0x35 (mov r9,[rax]; call
+// [r9+0x798] - 10 bytes) become `mov rax, <item>`: the left weapon, or the fists for an empty, closed left hand.
+constexpr size_t kHitItemOff = 0x35;
+constexpr unsigned char kHitItemBytes[10] = { 0x4C, 0x8B, 0x08, 0x41, 0xFF, 0x91, 0x98, 0x07, 0x00, 0x00 };
+// MeeleDamageMul (the skill table's switch, index 575 at +0x11F8). Test two-hand-4 read TwoHandedDamageMul (65) as 0.000 - the
+// "...DamageMul" skill variables are ADDITIVE bonuses (default_levels.xml: MeeleDamageMul / FistsDamageMul v="0", while the
+// "...BaseDamageMul" ones are 1): damage x (1 + v). So x mul is written as v' = (1 + v) * mul - 1, for the one hit call.
+constexpr int kVarMeleeDamageMul = 575;
+uintptr_t g_hitItemAt = 0;                   // 0 = not checked, 1 = refused (bytes differ)
+long g_hitItemCalls = 0;
+
+bool HitItemSite()
+{
+    if (g_hitItemAt == 0) {
+        g_hitItemAt = 1;
+        const uintptr_t at = reinterpret_cast<uintptr_t>(g_hit) + kHitItemOff;
+        DWORD old = 0;
+        __try {
+            if (g_hit && std::memcmp(reinterpret_cast<const void*>(at), kHitItemBytes, 10) == 0 &&
+                VirtualProtect(reinterpret_cast<void*>(at), 10, PAGE_EXECUTE_READWRITE, &old)) {
+                g_hitItemAt = at;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        LOG("swing: [HIT-ITEM] the hit's item load at %p %s", reinterpret_cast<void*>(at),
+            g_hitItemAt > 1 ? "can be set per call (left hand: its own item / the fists)" : "*** bytes differ - left hits use slot 0 ***");
+    }
+    return g_hitItemAt > 1;
+}
+
+void HitItemSet(uintptr_t item)
+{
+    unsigned char b[10];
+    if (item) {
+        b[0] = 0x48; b[1] = 0xB8;
+        std::memcpy(b + 2, &item, 8);
+    } else {
+        std::memcpy(b, kHitItemBytes, 10);
+    }
+    std::memcpy(reinterpret_cast<void*>(g_hitItemAt), b, 10);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(g_hitItemAt), 10);
+}
+
+bool DescTwoHanded(void* desc)
+{
+    if (!desc) { return false; }
+    __try {
+        const auto vt = *reinterpret_cast<const uintptr_t* const*>(desc);
+        return reinterpret_cast<bool(__fastcall*)(void*)>(vt[0x580 / 8])(desc);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// The hit with TwoHandedDamageMul scaled for this call only (mul < 1), and the item forced (item != 0, hand-1 calls).
+void HitScaled(void* self, void* player, int hand, uintptr_t forceItem, float mul, const char* who)
+{
+    float* slot = nullptr;
+    float orig = 0.0f;
+    // PHYSICAL DAMAGE (physdmg.cpp, PD-1): this hit's multiplier = the caller's x physical / the item's calibrated game damage
+    const float total = ::dlvr::PhysDmgBeginHit(hand, forceItem, mul);
+    if (total < 0.0f) { return; }   // W2: the weapon touches nobody now - its contacts decide the hits (physdmg.h)
+    if (std::fabs(total - 1.0f) > 0.001f && player) {
+        slot = ::dlvr::cheatgame::VarSlot(reinterpret_cast<uintptr_t>(player), kVarMeleeDamageMul);
+        if (slot && ::dlvr::cheatgame::ReadF32(reinterpret_cast<uintptr_t>(slot), orig)) {
+            ::dlvr::cheatgame::WriteF32(reinterpret_cast<uintptr_t>(slot), (1.0f + orig) * total - 1.0f);
+        } else {
+            slot = nullptr;
+        }
+        static long said = 0;
+        if (mul < 0.999f && said++ < 20) {
+            LOG("swing: [TWO-HANDED] %s: a two-handed weapon swung ONE-handed -> MeeleDamageMul %.3f -> %.3f (damage x %.2f) for this hit%s",
+                who, static_cast<double>(orig), static_cast<double>((1.0f + orig) * mul - 1.0f), static_cast<double>(mul), slot ? "" : " (*** variable unresolved - full damage ***)");
+        }
+    }
+    const bool force = forceItem && HitItemSite();
+    if (force) { HitItemSet(forceItem); ++g_hitItemCalls; }
+    __try {
+        g_hit(self, static_cast<char*>(self) + 0x6F0, hand);
+    } __finally {   // a fault still restores the code and the variable (the caller's __except reports it)
+        if (force) { HitItemSet(0); }
+        if (slot) { ::dlvr::cheatgame::WriteF32(reinterpret_cast<uintptr_t>(slot), orig); }
+    }
+    ::dlvr::PhysDmgEndHit(hand);
+}
+
+// The fists inventory item ([player+10672], fistswap's kFistsOff). 0 = unreadable.
+uintptr_t FistsOf(void* player)
+{
+    __try { return player ? *reinterpret_cast<const uintptr_t*>(static_cast<char*>(player) + 10672) : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+void* LeftItemOf(void* player)
+{
+    void* base = VCall<void*>(player, 1944, 1u);
+    return base ? static_cast<char*>(base) + 88 : nullptr;
+}
+
+// The item desc's type (vfunc +448), -1 = unreadable. Melee = 10..17 (10 = the fists).
+int DescType(void* desc)
+{
+    if (!desc) { return -1; }
+    __try {
+        const auto vt = *reinterpret_cast<const uintptr_t* const*>(desc);
+        if (!vt || !vt[448 / 8]) { return -1; }
+        return reinterpret_cast<int(__fastcall*)(void*)>(vt[448 / 8])(desc);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+bool RightHoldsGun(void* self)
+{
+    __try {
+        void* player = VCall<void*>(self, 32);
+        void* item = player && !FistSwapHandEmpty(reinterpret_cast<uintptr_t>(player), 0) ? ItemOf(self, player) : nullptr;
+        return DescType(item) >= 18;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+float LeftRayLen(void* self, void* player)
+{
+    const unsigned elem = g_handElem(self, 1);
+    const float* hh = g_getWorld(player, static_cast<int>(elem));
+    float v[3] = { hh[1], hh[5], hh[9] };
+    void* holder = VCall<void*>(static_cast<char*>(player) + 816, 8);
+    void* wmodel = holder ? *reinterpret_cast<void**>(static_cast<char*>(holder) + 8 + 4128) : nullptr;
+    const int trail = (wmodel && g_getId) ? g_getId(wmodel, "DTrailStart1") : -1;
+    if (trail != -1) {
+        const float* tm = g_getWorld(wmodel, trail);
+        v[0] = tm[3] - hh[3]; v[1] = tm[7] - hh[7]; v[2] = tm[11] - hh[11];
+    }
+    return 1.2f * std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+// M1 (2026-12-16): the left weapon's Holder as it is drawn, whenever in the update this is asked (the engine's own left hold is 90 deg off it).
+const float* LeftHolderDrawn(const void* wm)
+{
+    static float s_w[12];   // game thread
+    return ItemPlacedHolderRead(wm, s_w, nullptr) ? s_w : g_getWorld(wm, g_left.blHold);
+}
+
+// The left world grip + the drawn left weapon's blade segment into g_left.cur, one ring entry per frame (as ReadWorldGrip).
+void LeftReadWorld(void* self, double tMs)
+{
+    g_left.prev = g_left.cur;
+    g_left.cur = GripFrame{};
+    GripFrame& c = g_left.cur;
+    float cWorld[9];
+    long long qpc = 0;
+    if (RigGripWorldRead(1, c.pos, cWorld, &qpc)) {
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        c.ageMs = static_cast<float>(static_cast<double>(now.QuadPart - qpc) * g_qpcToMs);
+        if (!(MeleePoseMaxAgeMs > 0.0f && c.ageMs > MeleePoseMaxAgeMs)) {
+            c.blade = swing::BladeDirWorld(cWorld, MeleeBladePitchDeg);
+            c.ok = swing::Finite(c.blade) && swing::Finite({ c.pos[0], c.pos[1], c.pos[2] });
+        }
+    }
+    // The blade line for the left weapon (today's line - the grip + reach - when no row / no model).
+    void* player = c.ok && g_getId && g_getWorld ? VCall<void*>(self, 32) : nullptr;
+    void* holder = player && LeftItemOf(player) ? VCall<void*>(static_cast<char*>(player) + 816, 8) : nullptr;
+    const void* wm = holder ? *reinterpret_cast<void**>(static_cast<char*>(holder) + 8 + 4128) : nullptr;
+    if (!wm) {
+        g_left.blModel = nullptr;
+    } else {
+        if (wm != g_left.blModel) {
+            g_left.blModel = wm;
+            char raw[96] = {}, nm[96] = {};
+            const bool named = ItemMeshName(reinterpret_cast<uintptr_t>(wm), raw, sizeof(raw)) && twohand::NormMesh(raw, nm, sizeof(nm));
+            g_left.blRow = named ? bladeline::FindRow(nm, kBladeRows, kBladeRowsN) : -1;
+            g_left.blHold = g_getId(wm, "Holder");
+            LOG("swing: [SWING-L] left weapon model %p mesh '%s' -> blade row %d, Holder %d%s", wm, named ? nm : "(unreadable)",
+                g_left.blRow, g_left.blHold, g_left.blRow < 0 || g_left.blHold < 0 ? " (today's line: grip + game reach)" : "");
+        }
+        if (g_left.blHold >= 0) {   // physical damage: the left weapon's Holder each frame
+            const float* hm = LeftHolderDrawn(wm);
+            if (hm) { PhysDmgTrack(1, wm, g_left.blRow >= 0 ? &kBladeRows[g_left.blRow] : nullptr, kBladeBoxes, hm, c.pos); }
+        }
+        if (g_left.blRow >= 0 && g_left.blHold >= 0) {
+            const float* m = LeftHolderDrawn(wm);
+            float along = 0.0f;
+            if (m && bladeline::Segment(m, kBladeRows[g_left.blRow], c.pos, MeleeHitMarginM, MeleeMinReachM, c.seg.s, c.seg.e,
+                                        &along)) {
+                c.seg.blade = true;
+                c.box.ok = true;
+                c.box.row = g_left.blRow;
+                for (int i = 0; i < 12; ++i) { c.box.m[i] = m[i]; }
+            }
+        }
+    }
+    // The off-hand shaft grip (offhand.cpp): a two-handed melee weapon in the LEFT hand with the right hand empty - its Holder world and
+    // the right grip point, every frame.
+    {
+        void* pl = g_getId && g_getWorld ? VCall<void*>(self, 32) : nullptr;
+        void* ld = pl ? LeftItemOf(pl) : nullptr;
+        const int lt = DescType(ld);
+        // Test 32 plan P2.3: the same two-handed rule boneblend's ItemCtlPlace uses for a left weapon (C.leftTwo: the flag, or types
+        // 15..17, which are two-handed whatever the flag reads) - the flag alone refused a two-hander whose flag did not read.
+        const bool leftMelee = wm && lt >= 11 && lt <= 17;
+        const bool two = leftMelee && (DescTwoHanded(ld) || (lt >= 15 && lt <= 17));
+        const bool rEmpty = leftMelee && FistSwapHandEmpty(reinterpret_cast<uintptr_t>(pl), 0);
+        const char* why = !leftMelee ? "no melee weapon in the left hand"
+                        : !two ? "a ONE-handed melee weapon (the shaft grip is for two-handed ones)"
+                        : g_left.blHold < 0 ? "its model has no Holder element"
+                        : !rEmpty ? "the right hand is not empty"
+                                  : nullptr;
+        bool elig = OffHandGrip && !why;
+        float h[12] = {}, rg[3] = {}, rc[9];
+        if (elig) {
+            const float* m = LeftHolderDrawn(wm);
+            if (m) { std::memcpy(h, m, sizeof(h)); } else { elig = false; why = "the Holder world did not read"; }
+        }
+        long long rq = 0;
+        const bool haveR = elig && RigGripWorldRead(0, rg, rc, &rq);
+        OffHandFeed(elig, h, haveR, rg, leftMelee, why, g_left.blRow >= 0 ? kBladeRows[g_left.blRow].mesh : nullptr,
+                    g_left.blRow >= 0 ? kBladeRows[g_left.blRow].dir : nullptr);
+    }
+    g_left.wrHead = (g_left.wrHead + 1) % kWorldRing;
+    WorldFrame& w = g_left.wr[g_left.wrHead];
+    w.ok = c.ok;
+    w.pos[0] = c.pos[0]; w.pos[1] = c.pos[1]; w.pos[2] = c.pos[2];
+    w.blade = c.blade;
+    w.qpc = qpc;
+    w.tMs = tMs;
+    w.seg = c.seg;
+    w.box = c.box;
+    if (g_left.wrN < kWorldRing) { ++g_left.wrN; }
+}
+
+void LeftSwingFrame(void* self, int state, bool allowHit)
+{
+    g_leftSwingLive = false;
+    XrPosef grip{}, head{};
+    swing::Sample s{};
+    s.tMs = NowMs();
+    const bool gripOk = GetControllerGripPose(kLeftHand, grip);
+    const bool headOk = GetHeadPose(head);
+    s.poseOk = gripOk && headOk;
+    s.p = { grip.position.x, grip.position.y, grip.position.z };
+    float squeeze = 0.0f;
+    s.gripKnown = GetControllerSqueeze(kLeftHand, squeeze) && std::isfinite(squeeze);
+    s.gripDown = s.gripKnown && squeeze >= holster::kGripThreshold;
+    if (s.poseOk) {
+        s.back = swing::BackInApp(head.orientation.x, head.orientation.y, head.orientation.z, head.orientation.w);
+    }
+    LeftReadWorld(self, s.tMs);
+    const swing::Params p{ MeleeSwingArmSpeed, MeleeSwingFireSpeed, MeleeSwingEndSpeed, MeleeSwingWindowMs,
+                           MeleeSwingMaxMs, MeleeSwingMinTravelM, MeleeSwingReturnMs,
+                           std::cos(MeleeSwingReturnDeg * 0.017453292519943f), MeleeSwingRefuseTowardBody,
+                           MeleeSwingReturnFastMps, std::cos(MeleeSwingReversalDeg * 0.017453292519943f),
+                           MeleeSwingReversalMs };
+    const swing::Step st = g_left.det.Update(s, p);
+    void* player = VCall<void*>(self, 32);
+    void* held = player ? LeftItemOf(player) : nullptr;
+    // An EMPTY left hand closed into a fist (the grip held - fist mode) punches with the fists (Jay, test 3: "both hands act as a
+    // damaging fist at all times when empty").
+    // (not while the left hand holds a vest item - vest.cpp: a medkit / snack in the hand is not a fist)
+    // F1: closed and bare, whatever the right hand does (bodycombat.cpp FistState: no prop, magazine, body or shaft in it)
+    const uintptr_t fists = !held && player && FistState(reinterpret_cast<uintptr_t>(player), 1) == 2 ? FistsOf(player) : 0;
+    void* item = held ? held : fists ? reinterpret_cast<void*>(fists + 88) : nullptr;
+    const int type = DescType(item);
+    const bool fist = !held && fists && type == 10;
+    const bool melee = (type >= 11 && type <= 17) || fist;   // a left melee weapon, or the left fist
+    if (st.fired) {
+        g_left.ready = false;
+        g_left.candStartMs = st.candStartMs;
+        g_left.backfillPending = true;
+        ++g_left.fires;
+        // One sweep at a time: a left FIRE during a right swing is dropped (the right one owns the hit lists).
+        const bool drop = !melee;   // both hands swing at once (one hit list: a target is struck once per overlapping pair)
+        if (drop) { g_left.det.Abandon(s.tMs); }
+        static int said = 0;
+        if (said++ < 200) {
+            LOG("swing: [SWING-L] FIRE #%ld | speed %.2f m/s travel %.2f m | left item %p type %d -> %s", g_left.fires, st.speed,
+                static_cast<double>(st.travelM), item, type,
+                !melee ? (held ? "NO HIT (not a melee weapon)" : "NO HIT (empty hand, not closed into a fist)")
+                       : fist ? "LEFT FIST hit armed"
+                       : g_det.state() == swing::State::Active ? "hit armed (with the right swing in flight)" : "hit armed");
+        }
+        if (drop) { return; }
+    }
+    if (st.ended && g_left.ready) {
+        LOG("swing: [SWING-L] END #%ld | hit calls %ld | targets hit this swing (this+1924, shared) %d", g_left.fires, g_left.hits,
+            *I(self, 1924));
+        g_left.hits = 0;
+    }
+    if (st.state != swing::State::Active || !allowHit || !melee) { return; }
+    if (state != -1 || !g_builderLive || !g_getWorld || !g_getId || !g_handElem || !g_left.cur.ok) { return; }
+    if (g_lastWindowSelves != 1) { return; }
+    g_leftSwingLive = true;
+    if (!g_left.ready) {
+        g_left.reachM = g_reach(self, item);
+        g_left.rayLen = LeftRayLen(self, player);
+        if (fist) {   // as the right fists: the hand itself, not the game's 1.27 m fist reach
+            if (g_left.reachM > kFistReachM) { g_left.reachM = kFistReachM; }
+            if (g_left.rayLen > kFistRayM) { g_left.rayLen = kFistRayM; }
+        }
+        g_left.fist = fist;
+        if (!(g_swingReady && g_det.state() == swing::State::Active)) { ResetAttackState(self); }
+        g_left.ready = true;
+        void* r0 = VCall<void*>(player, 1944, 0u);
+        void* r1 = VCall<void*>(player, 1944, 1u);
+        LOG("swing: [SWING-L] swing #%ld armed in the game with hand 1 | reach %.3f m | geometry ray %.3f m | controller slot %d | "
+            "player items: hand0 %p hand1 %p | right swing %s", g_left.fires, g_left.reachM, g_left.rayLen, g_slotSel(self) ? 1 : 0, r0,
+            r1, g_det.state() == swing::State::Active ? "IN FLIGHT (shared hit list)" : "idle");
+    }
+    F(self, 0x29C)[0] = 0.0f;
+    F(self, 0x29C)[1] = 0.0f;
+    F(self, 0x29C)[2] = 0.0f;
+    SwapLeftIn();
+    g_b1Tid = GetCurrentThreadId();
+    g_b1Self = self;
+    g_b1Active = true;
+    __try {
+        const uintptr_t hitItem = g_left.fist ? FistsOf(player) : reinterpret_cast<uintptr_t>(VCall<void*>(player, 1944, 1u));
+        // the right hand on its shaft = full. Round D (Jay): the falloff is for MELEE only (types 10..17) - never a gun or a bow
+        const int lt = g_left.fist ? -1 : DescType(item);
+        const bool twoHanded = !g_left.fist && lt >= 10 && lt <= 17 && DescTwoHanded(item) && !OffHandGripping();
+        HitScaled(self, player, 1, hitItem, twoHanded ? TwoHandedOneHandDamage : 1.0f, "LEFT hand");
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        static bool saidFault = false;
+        if (!saidFault) { saidFault = true; LOG("swing: [SWING-L] *** the game's hand-1 hit FAULTED - left hits stay on, next swing retried ***"); }
+    }
+    g_b1Active = false;
+    g_b1Self = nullptr;
+    SwapLeftIn();   // the right hand's ring / frames / reach back
+    ++g_left.hits;
+    if (*B(self, 772)) { g_left.det.Block(); }   // a wall strike ends the left swing as it does the right
+}
+
 void B1Frame(void* self, const swing::Step& st, int state)
 {
     if (st.state != swing::State::Active) { return; }   // g_swingReady was cleared on FIRE by DriverFrame
@@ -3210,17 +3622,38 @@ void B1Frame(void* self, const swing::Step& st, int state)
     if (!g_cur.ok) { g_swRefusal = "nogrip/stalegrip"; return; }   // counted as stalegrip/nogrip in ReadWorldGrip
     void* player = VCall<void*>(self, 32);
     void* item = player ? ItemOf(self, player) : nullptr;
+    // F1: an empty right hand is a fist only when it is closed and bare; where the game has no fist item in it (a two-hander in the left), the
+    // hit is sent with the fists, as the left hand's is.
+    uintptr_t forceFists = 0;
+    if (player && FistSwapHandEmpty(reinterpret_cast<uintptr_t>(player), 0)) {
+        if (FistState(reinterpret_cast<uintptr_t>(player), 0) != 2) { g_swRefusal = "openhand"; return; }
+        if (!item && (forceFists = FistsOf(player)) != 0) { item = reinterpret_cast<void*>(forceFists + 88); }
+    }
     if (!item) { ++g_refNoItem; g_swRefusal = "noitem"; return; }
+    const int itemType = DescType(item);
+    if (itemType >= 18) { g_swRefusal = "notmelee"; return; }   // a gun: its swings are contacts (weaponbody.cpp), never the game's melee hit
+    if (OffHandGripping()) { g_swRefusal = "offhand"; return; }   // the right hand is on the left weapon's shaft - the left swing hits
 
     if (!g_swingReady) {
         g_reachM = g_reach(self, item);
         g_rayLen = RayLenOf(self, player);
-        ResetAttackState(self);   // g_builderLive (checked above) means the clears resolved
+        // The FISTS (type 10) have no blade model, so the sweep is "today's line": grip + the game's fist reach (1.27 m in test
+        // two-hand-1) - an invisible bat that struck walls after a weapon was holstered. A fist is the hand: a short line and ray.
+        if (DescType(item) == 10) {
+            if (g_reachM > kFistReachM) { g_reachM = kFistReachM; }
+            if (g_rayLen > kFistRayM) { g_rayLen = kFistRayM; }
+        }
+        if (!g_leftSwingLive) { ResetAttackState(self); }   // a left swing in flight keeps its hit list (one list, both hands)
         g_swingReady = true;
-        // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=yes
-        LOG("swing: [SWING] B1 swing #%ld armed in the game | reach %.3f m (sub_180DBEC70) | geometry ray %.3f m | "
-            "hit lists cleared, +1924 +2000 +2016 +1625 +808 zeroed",
-            g_totFires, g_reachM, g_rayLen);
+        // WEAPONS WP3: written when the reach changes (another weapon, the fists); the same reach again is counted in the minute summary
+        if (g_swArmed.News(g_reachM) || DiagMeleeSwingProbe) {
+            // [PROBE: SWING] gate=melee_swing_mode  site=HEADSET  log-only=yes
+            LOG("swing: [SWING] B1 swing #%ld armed in the game | reach %.3f m (sub_180DBEC70) | geometry ray %.3f m | "
+                "hit lists cleared, +1924 +2000 +2016 +1625 +808 zeroed",
+                g_totFires, g_reachM, g_rayLen);
+        } else {
+            g_swMinute.Arm(g_rayLen);
+        }
     }
     F(self, 0x29C)[0] = 0.0f;                                // F5: never inherit an attack-type hit direction
     F(self, 0x29C)[1] = 0.0f;
@@ -3228,7 +3661,11 @@ void B1Frame(void* self, const swing::Step& st, int state)
     g_b1Tid = GetCurrentThreadId();
     g_b1Self = self;
     g_b1Active = true;
-    g_hit(self, static_cast<char*>(self) + 0x6F0, 0);
+    // A two-handed weapon in the right hand without the left hand on it: one-handed damage (Jay, test 3).
+    // Round D (Jay): "We will keep the two handed weapon damage fall off ... This will not apply to guns or bows" - melee types only
+    const int rt = DescType(item);
+    const bool oneHanded2H = rt >= 10 && rt <= 17 && DescTwoHanded(item) && !::dlvr::TwoHandGripping();
+    HitScaled(self, player, 0, forceFists, oneHanded2H ? TwoHandedOneHandDamage : 1.0f, "RIGHT hand");
     g_b1Active = false;
     g_b1Self = nullptr;
     ++g_b1Calls;
@@ -3413,7 +3850,15 @@ void __fastcall SwingInactiveThunk(void* self, float dt)
         }
         return;
     }
-    if (!swing::FeedFromInactive(group)) { return; }
+    // F1 (Jay: "a closed fist is a fist whatever the other hand does"): with a gun in the right hand the melee controller is off and only this
+    // runs (test 45: swing #133 stood still for 8 s while a pistol was out). On foot it is fed from here, for the left fist.
+    if (!swing::FeedFromInactive(group)) {
+        if (!RoomscaleOnFoot(group) || !RightHoldsGun(self)) { return; }
+        static bool said = false;
+        if (!said) { said = true; LOG("swing: [SWING] fed while a gun is in the right hand (controller group %d, said once): the left hand can punch", group); }
+        SwingFeed(self);
+        return;
+    }
     if (g_staggerSelf != self) {
         g_staggerSelf = self;
         g_staggerT0 = GetTickCount64();

@@ -27,7 +27,7 @@ namespace dlvr {
 //      ovr_GetTrackingState reports a still, level head (loadscreen::HoldHead). Replaces comfort_cutscene_pitch (retired).
 //      (CutsceneScreen) tree=Tick's cutscene input -> VoidInput / Decide / Render / HoldHead. LIVE (read per submit).
 //      DEFAULT OFF: new, Tier C - Jay decides the shipped default after the run. OFF = today's cutscenes (comfort_cutscene_pitch 0).
-bool CutsceneScreen = false;
+bool CutsceneScreen = true;   // fork: ON (Jay plays with it on since local test 10; upstream 1.2.6 ships it off)
 namespace loadscreen {
 namespace {
 
@@ -221,7 +221,8 @@ void Tick()
                             : "are submitted as before (the flag cannot be read)");
     }
     // The cutscene screen's input: the setting AND a cutscene owning the camera (CinematicController; dialogues never set it).
-    const bool cut = CutsceneScreen && CamHookCutsceneActive();
+    static ShotBridge s_bridge;
+    const bool cut = s_bridge.Step(CutsceneScreen, CamHookCutsceneActive(), GetTickCount64());
     if (!g_saidCutFirst) {
         g_saidCutFirst = true;
         // [PROBE: CUTSCREEN] gate=none (always on)  site=HEADSET  log-only=no
@@ -248,8 +249,8 @@ void Tick()
             }
         } else {
             // [PROBE: CUTSCREEN] gate=cutscene_screen  site=HEADSET  log-only=no
-            LOG("[CUTSCREEN] END cutscene #%ld after %llu ms - %s", g_cutStarts,
-                static_cast<unsigned long long>(GetTickCount64() - g_cutStartMs),
+            LOG("[CUTSCREEN] END cutscene #%ld after %llu ms, %d short gaps bridged so far - %s", g_cutStarts,
+                static_cast<unsigned long long>(GetTickCount64() - g_cutStartMs), s_bridge.bridged,
                 CutsceneScreen ? "the cutscene handed the camera back" : "cutscene_screen was switched off");
         }
     }

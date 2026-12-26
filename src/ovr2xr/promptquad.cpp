@@ -311,7 +311,7 @@ bool SafeLocale(void* game, char out[4])
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 // the game's own recipe (+623F40); returns the IGSObject (model = obj - 40) or nullptr
-bool SafeCreate(void* level, void** objOut, int* idOut, bool* idOk)
+bool SafeCreate(void* level, void** objOut, int* idOut, bool* idOk, const char* meshName = kMesh)
 {
     __try {
         void* parent = static_cast<char*>(level) + kLevelGsoOff;
@@ -319,7 +319,7 @@ bool SafeCreate(void* level, void** objOut, int* idOut, bool* idOk)
         *objOut = obj;
         if (!obj) { return true; }
         char* model = static_cast<char*>(obj) - kGsoOff;
-        NStr mesh{ kMesh, static_cast<uint32_t>(std::strlen(kMesh)), static_cast<uint32_t>(std::strlen(kMesh)) };
+        NStr mesh{ meshName, static_cast<uint32_t>(std::strlen(meshName)), static_cast<uint32_t>(std::strlen(meshName)) };
         g_setMesh(model, &mesh);
         g_clearFlag(model + kCtlOff, kFlagClear);
         g_setFlag(model + kCtlOff, kFlagSet);
@@ -934,6 +934,54 @@ bool PromptQuadRouteWanted()
 bool PromptQuadLive()
 {
     return PromptQuadOnThisLaunch() && InworldPrompts && g_liveReady != 0;
+}
+
+bool PromptModelPlayerLevel(void* player, void** level)
+{
+    *level = nullptr;
+    return player && TickReady() && SafeLevelOf(player, level) && *level;
+}
+
+bool PromptModelCreate(void* player, const char* mesh, PromptModel& out)
+{
+    if (!mesh || !*mesh) { return false; }
+    void* level = nullptr;
+    if (!PromptModelPlayerLevel(player, &level)) { return false; }
+    PromptModel next{};
+    next.level = level;
+    bool idOk = false;
+    if (!SafeCreate(level, &next.object, &next.id, &idOk, mesh) || !next.object || !idOk) {
+        LOG("promptquad: [WEAPON-HOLSTER] model creation failed for %s", mesh);
+        return false;
+    }
+    out = next;
+    return true;
+}
+
+bool PromptModelAlive(const PromptModel& model)
+{
+    bool alive = false;
+    return model.level && model.object && SafeAlive(model.level, model.object, model.id, &alive) && alive;
+}
+
+bool PromptModelPlace(const PromptModel& model, const float m[12])
+{
+    return PromptModelAlive(model) && SafePlace(model.object, m);
+}
+
+bool PromptModelSetVisible(const PromptModel& model, bool visible)
+{
+    return PromptModelAlive(model) && SafeEnable(model.object, visible);
+}
+
+bool PromptModelSetMesh(const PromptModel& model, const char* mesh)
+{
+    if (!mesh || !*mesh || !PromptModelAlive(model)) { return false; }
+    __try {
+        NStr name{ mesh, static_cast<uint32_t>(std::strlen(mesh)), static_cast<uint32_t>(std::strlen(mesh)) };
+        g_setMesh(static_cast<char*>(model.object) - kGsoOff, &name);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 }  // namespace dlvr

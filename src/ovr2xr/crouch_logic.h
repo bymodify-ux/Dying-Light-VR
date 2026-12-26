@@ -58,6 +58,42 @@ inline bool HystStep(Hyst& H, float h, float standM, float onDropM, float offDro
     return H.on;
 }
 
+// A BEND IS NOT A CROUCH (Jay 2026-12-16: "bending over sometimes forces the crouch interaction. And this is just a motion to pick up a tool
+// or weapon from a crate"). Test 43's log: most crouches began at a drop of 0.35-0.37 m and ended within a second. Told apart by the head:
+// bending over to pick something up tips it down and carries the neck forward; a crouch lowers it with the eyes up. So a low head counts when
+//  - the player sprints (a slide: at once, as before), or
+//  - it is very low (kDeepM: nobody only bends that far), or
+//  - it is not a bend, for kDwellS.
+const float kBendPitchDeg  = 45.0f;   // looking this far down alone = a bend
+const float kLeanPitchDeg  = 25.0f;   // looking this far down ...
+const float kLeanMoveM     = 0.15f;   // ... with the neck this far from where it stood = a bend
+const float kDeepM         = 0.70f;
+const float kUprightM      = 0.10f;   // within this of standing height: here is where the player stands
+const float kDwellS        = 0.15f;
+
+struct Bend {
+    bool  has = false;
+    float x = 0.0f, z = 0.0f;   // the neck, last time the player stood upright
+    float okS = 0.0f;           // how long the low head has counted as a crouch
+    float movedM = 0.0f;
+    bool  bent = false;
+};
+
+// pitchDownDeg: how far the head looks down (0 = level). x, z: the neck. True = this low head may start a crouch now. Only asked to START one:
+// a crouch that is on stays on, wherever the player looks.
+inline bool MayCrouch(Bend& B, float dropM, float onDropM, float pitchDownDeg, float x, float z, float dtS, bool sprinting)
+{
+    if (!std::isfinite(pitchDownDeg) || !std::isfinite(x) || !std::isfinite(z)) { return true; }   // no reading: the height alone, as before
+    if (!B.has || dropM < kUprightM) { B.has = true; B.x = x; B.z = z; }
+    B.movedM = std::sqrt((x - B.x) * (x - B.x) + (z - B.z) * (z - B.z));
+    B.bent = pitchDownDeg >= kBendPitchDeg || (pitchDownDeg >= kLeanPitchDeg && B.movedM >= kLeanMoveM);
+    if (dropM <= onDropM) { B.okS = 0.0f; return false; }
+    if (sprinting || dropM >= kDeepM) { return true; }
+    if (B.bent) { B.okS = 0.0f; return false; }
+    B.okS += dtS > 0.0f && dtS < 0.1f ? dtS : 0.0f;
+    return B.okS >= kDwellS;
+}
+
 // The OFF point must sit above the ON point (a smaller drop) and above the standing level's own noise.
 inline bool ValidDrops(float onDropM, float offDropM) { return onDropM > offDropM && offDropM > 0.0f; }
 

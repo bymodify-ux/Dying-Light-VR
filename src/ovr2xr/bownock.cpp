@@ -23,6 +23,8 @@
 #include "handcarry.h"      // the carried arrow rides the rendered r_hand (spec 2026-10-22-hand-carried-model-design)
 #include "handcarry_logic.h"
 #include "nock_logic.h"
+#include "fistswap.h"         // FistSwapQuiverSlot - which shoulder the quiver is on (test vest-22)
+#include "vest.h"             // WeaponSlotDistances - the quiver on the right-shoulder body slot (test vest-21)
 #include "boltwheel_logic.h"   // BoltHoldStep / WantFresh - the arrow wheel's quiver hold (same rule as the bolt holster)
 
 #include <windows.h>
@@ -388,6 +390,10 @@ bool HandInShoulder()
     const float exitR = HolsterRadius * holster::kExitScale;
     if (g_inShoulder) { if (d2 > exitR * exitR) { g_inShoulder = false; } }
     else if (d2 < HolsterRadius * HolsterRadius) { g_inShoulder = true; }
+    // Test vest-21 (Jay: "having a quiver to access is the new part"): the QUIVER is the right-shoulder body slot (the one drawn and
+    // moved in holster edit, its arrow model shown while a bow / crossbow is held) - a hand within 0.15 m of it also takes an arrow.
+    float d[4];
+    if (FistSwapQuiverSlot() == 1 && WeaponSlotDistances(0, d) && d[1] >= 0.0f && d[1] < 0.15f) { return true; }
     return g_inShoulder;
 }
 

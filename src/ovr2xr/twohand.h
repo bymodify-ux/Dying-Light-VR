@@ -32,6 +32,7 @@ extern float RigTwoHandMeleeButtCm;  // rig_two_hand_melee_butt_cm  - the strip'
 extern float RigTwoHandMeleeStackCm; // rig_two_hand_melee_stack_cm - the left palm below holder along the shaft, cm
 extern float RigTwoHandMeleeCurlDeg; // rig_two_hand_melee_curl_deg - the gripping left fingers' added curl, degrees
 extern bool  RigTwoHandMeleePose;    // rig_two_hand_melee_pose     - 1 = the standard left rotation, 0 = capture (INV-510)
+extern bool  RigTwoHandMeleeAutoRoll; // rig_two_hand_melee_auto_roll - the gripping left hand follows the controller's roll about the shaft
 extern float RigTwoHandMeleeRollDeg; // rig_two_hand_melee_roll_deg - the left hand rolled about the shaft, degrees (INV-514)
 extern float RigTwoHandMeleeWristCm; // rig_two_hand_melee_wrist_cm - the left hand toward its wrist: handle on the finger bases, cm
 // run R6: live tuning of a gripped melee weapon in the right hand - offset along the right hand-bone x / y / z (cm), turn about them (deg)
@@ -133,4 +134,13 @@ bool TwoHandPistolClaimsLeft();
 // and pass it as TwoHandFeedPlaced's holder34. One bool test + one interlocked read.
 bool TwoHandWantsPistolFrame();
 
+// MAIN, test 31 (WEAPONS P2 item 2 request): fistswap.cpp asks this before its "anywhere else = drop" let-go (holster / satchel / quiver
+// keep priority). True = the OTHER hand keeps the item - the let-go is skipped (no drop, no throw, no stab). hand: 0 right, 1 left.
+// WEAPONS owns the body (twohand.cpp); MAIN's stub returns false.
+bool TwoHandKeepsOnLetGo(int hand);
+// MAIN, test 32 (WEAPONS P2 item 2): move the item held in fromHand into toHand's slot - the game's own selection, no world drop.
+// 0 right, 1 left. Right -> left lifts the two-handed refusals (SelectLeftAnyPair, as a left pickup); left -> right empties the left
+// first. On a refusal the item is put back where it was. Game thread (fistswap.cpp defines it). Logs [HANDOVER] MOVE with the reason.
+bool HeldItemMoveHand(int fromHand, int toHand);
+#define DLVR_HAVE_HELD_ITEM_MOVE 1
 }  // namespace dlvr

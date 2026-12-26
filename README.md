@@ -1,25 +1,86 @@
+*Install**
+1. Back up your saves.
+2. Unpack the whole zip into its own folder (not the game folder, not Program Files).
+3. Run DyingLightVR_Launcher.exe and press Install or Update. Windows may warn you, because it is not signed.
+4. Put on your headset and press Launch in VR.
+
+The Physics Fork - Test me please! Nearly there.
+My goal here was to provide realism with props, weapons, and bodies. But, I still wanted to keep the fast paced arcade style action. It's still a dangerous world. And because of all the additional interactions, there are so many more opportunities to have fun, or die.
+
+Both hands are...hands. No more dominant left or right. You choose in game, naturally. This means dual wielding...anything.
+
+You should be able to block human enemies attacks. Some attacks may get through your bock depending on how you hold the weapon, but will do less damage, and some may drain your stamina and do no damage.
+
+Additional holsters were developed with the intention for the game to be controller agnostic. The UV lamp now sits on the collarbone holster as a usable item. This will be easier in DL2 because it already has a handheld UV lamp. Here, we had to create a new one. 
+Current use in this update, on the Steam Frame controls - Grapple fires from the left bumper. Grab the UV lamp from your left collarbone and pull the trigger to light it. The trigger at your temple turns on the flashlight.
+
+**Needs testing on Quest and other controllers!** I have only tested this on the Steam Frame, which has extra bumpers and buttons. Controllers without bumpers fire the grapple from the left trigger instead, except when your hand is at the flashlight or the UV lamp. If you play on one of these, please let me know what works and what doesn't.
+
+Grip to hold ~ optionable toggle. But I highly recommend you leave it on, so you more easily use the other fun interactions, like kicking live grenades at enemies. Comes with gravity gloves because you will be losing weapons, alot! 
+
+Weapons no longer clip through zombies or objects. They react to their bodies. Some in world props do the same. You can now place a bucket on top of a zombies head, or a tire. I am working on reducing zombies vision based reactions when a bucket is on their head, but they will still react to noise...should make for hilarious clips.
+
+You can pick up and throw props at zombies. WWE smackdown style, pick up that chair and smash some heads. It will do real damage and can kill.
+
+Zombies bodies still have weight, and inertia, even when they are dead. Chop off a leg, or an arm, use it as a weapon. 
+
+Props have weight and inertia. Roll a barrel down the hill and it will knock zombies down. Drop something heavy off a ledge and it can crush and kill enemies. Think...The most creative kill award from Zombieland.
+
+Your weapons, grenades, and throwables are props. Activate a grenade in either hand, drop it, and kick it to fling it towards enemies. Providing a very, very nice xray explosion. Same for your melee weapons. Throw or drop and kick. 
+
+Explosives - Click to activate. In either hand, you will activate the explosive before throwing or dropping it, if you want it to explode. Because the gripping can get a bit..wonky, I thought this was a safer handling. And it turned out more fun! When I have the right setup of room and zombies, I can grab the grenade off my chest holster, activate it, and drop it to kick with my foot. Launching it into the pile of zombies for a very satisfying xray slowmo explosion. 
+
+Accidently drop a weapon on the ground? Kick it towards the enemies and it should still impale and damage them. 
+
+Throw hands b***ch. Your fist are weapons. Both of em. Drop or holster your weapons and get personal with the zombie who looked at you sideways, or with half his face missing. I had fun knocking a zombie in the head, and when the slow-mo xray activated, shooting that same zombie in the head with my pistol in the other hand. 
+
+Armory - a cheats menu option to spawn all the weapons, matrix style in front of you. This was mainly for testing purposes. But I decided to leave it in. Toggleable on/off in the VR menu if you want to avoid that ingame itch to open the armory and grab whatever you want.
+
+Holsters updates ~ Drag items to your stomach to drop into inventory. Chest, belt, leg, and shoulder holsters are a bit easier to use and more consistent. Configurable holster options. Toggle the option within the ingame VR menu to grab and hold, and move your holsters around your body however you wish. 4 Chest holster, that can hold utilities, throwables, health, boosters, and pistols. A Pistol takes up two chest slots though. There are two belt holsters, just above the leg holsters, that also hold pistols or other throwables only. This keeps the holsters from getting too confused. 
+
+Parkour - in VR this is actually hard. In the original game, your body would naturally swing or jump from pole to pole/ledge while in a heated chase. In VR, this was basically gone. We tried to bring this back in a slight manner. On poles, or ledges, that your 2 version would naturally cling to, so long as you jumped towards it, we are now magnetizing towards in VR. This should make parkour feel better in VR.
+
+Steam Frame compatibility - All buttons have use now, no buttons overlap, and because it is a controller, it opened up alot of accessibility options. Quest and other controller schemes still need testing with these updates and likely will need changes by other modders.
+
+This should be co-op friendly....but, be warned, even claude is unsure how the props and new physics will work in the world with multiple players. If everything begins to multiply, you will likely see screen stutters and freezing before a crash. We tried to set it up so that a heavier prop can be carried be two players. I highly doubt this will work right now, but it's a fun idea. You could try tossing live grenades at each other like baseball practice though. 
+
+Notes - props has been the most difficult to implement, along with true body physics. I implemented an in game screenshot feature and video feature, within the VR menu. This designates a button to automatically screenshot or record a 10 second clip, instead of having to go back to your keyboard or open a menu. If you run into any issues you can replicate, please switch the screenshot or video option on within the VR menu, and provide them with the log so we can try to make adjustments. Claude spent easily over 24 hours building out the props meshes and physics so far. And I have not been able to run through a full game yet. So please do send in details on where you are, and what props you think should be "alive", moveable, and able to damage enemies. After gaming, within the launcher, go to the "support" tab, click collect logs, and it will provide a file you can send over. Keep in mind, some props are stuck in the ground or in the world somehow. While they may move from the current deployment, I want to put them back in the ground and keep them fixed. These props popping in and out of the world can begin to cause lots of instability, because there is a TON of them. I simply want a prop you see in the open world, to be a real prop. Grab it to move it, knock it over, etc.. Nothing crazy...right? 
+
 ![Dying Light VR](assets/branding/banner.png)
 # Dying Light VR
 
 A native 6DoF OpenXR VR mod for Dying Light (Enhanced Edition): true stereo, motion controls, no helper program.
 
+## The Physics Fork V1.3
+
+**This is an unofficial fork of [Dying Light VR by bymodify](https://github.com/bymodify-ux/Dying-Light-VR) (version 1.2.7). It is not made or supported by the
+original author: please report problems with it here, not there.** It is an early test version. For the stable mod, use the original.
+
+The fork makes weapons, props and bodies physical: they have weight, they stop on what they hit, and almost everything you can pick up can be thrown, kicked or
+used as a weapon, with either hand.
+
+## Support
+
+If you enjoy the Physics Fork, you can support my work on it here: **[V-Don on Ko-fi](https://ko-fi.com/vdon404836)**
+
+**Please also support bymodify, the original author.** This fork would not exist without their mod: **[bymodify on Ko-fi](https://ko-fi.com/sadbxi_/tip)**
+
 ## Download
 
-**[Download the launcher (DyingLightVR_Launcher.exe)](https://github.com/bymodify-ux/Dying-Light-VR/releases/latest/download/DyingLightVR_Launcher.exe)**
-- always the newest version. Run it, press **Check for updates**, then **Install**.
-
-The launcher installs, updates and removes the mod, switches between VR and flatscreen, and lets you change the settings before
-you launch. Every release is also listed under [Releases](https://github.com/bymodify-ux/Dying-Light-VR/releases).
+Get the newest zip from [this fork's Releases page](https://github.com/V-Don/Dying-Light-VR/releases), unpack all of it into one folder, run **DyingLightVR_Launcher.exe** from there and press **Install** (or
+**Update**). The launcher also removes the mod, switches between VR and flatscreen, and changes the settings. **Check for updates** looks at this fork only; pre-releases have to be downloaded by hand.
 
 ## Instructions
 **DO NOT INSTALL IN C:/PROGRAM FILES OR C:/PROGRAM FILES(X86)**
 
 **THIS MOD IS CURRENTLY ONLY SUPPORTED FOR STEAM AND EPIC GAMES - GOG ENGINE ADDRESSES HAVE NOT BEEN TRANSLATED AT THIS POINT IN TIME - PIRATED VERSIONS ARE NOT SUPPORTED**
-1. Download the latest Launcher from the releases
-2. Run the Launcher & hit install
+1. Download the zip from the releases and unpack all of it into one folder
+2. Run the Launcher from that folder & hit install
 3. Put on your headset, then hit Launch in VR.
 
 ## Credits
+
+Dying Light VR is made by **bymodify**. Everything below is the original author's own text.
 
 I'd like to thank the following people for their assistance & contributions to the mod, you're all loved:
 - **Timguin**
@@ -38,7 +99,7 @@ I'd like to thank the following people for their assistance & contributions to t
 - **OpenXR SDK** by the Khronos Group (Apache 2.0).
 - **All of my beta testers** (Sorry, there's so many of you <3)
 
-## Support me
+## Support the original author
 
 If you enjoy the mod and want to support further updates, here's my Ko-fi
 
@@ -143,6 +204,8 @@ Quest / Touch layout, default buttons, Dominant Hand set to Right. Valve Index: 
 
 **Both stick clicks, hold 2 seconds:** open the mod menu.
 
+Steam Frame's native OpenXR profile is requested when the runtime advertises `XR_VALVE_frame_controller_interaction`. Its left D-pad is passed through as the matching gamepad D-pad direction, and the left View button retains the existing menu-button behavior. The Controls tab can capture Steam Frame D-pad directions and View. The button layout follows the controllers in your hands (launcher > Controls, or VR Comfort > Controllers; it can be set by hand). Steam Frame: the left bumper is the grappling hook and UV lamp, D-pad left reloads a left-hand gun or lights a left-hand grenade. Quest, Pico, Pimax and Index: the left trigger with no weapon in the left hand, and a short press of Y. Only the Steam Frame has been tried in a headset.
+
 ### Holsters and gestures
 
 | Where | Action |
@@ -163,9 +226,55 @@ Quest / Touch layout, default buttons, Dominant Hand set to Right. Valve Index: 
 - **Climbing (when turned on):** grip a ledge, pipe, ladder or cable. Pull down with both hands to climb up, let go mid-push to jump off. The left stick turns you around a pipe or pole.
 - **Zombies:** grab them with the grips, and shove them with an open hand. Shove hard with both hands to break free from a grab.
 
+### Experimental chest stow test
+
+The default-off `vest_stow_probe` adds four adjustable chest stow zones. Enable it in the launcher's VR Comfort settings,
+then adjust the zones under Controls > Holsters. With Show holsters enabled, nearby zones show as rings; their positions
+follow headset yaw. Release physically held loot inside a zone to use the existing shoulder-stow operation. The item
+goes into the game's ordinary inventory, not a retained vest slot. The log records the zone and pickup observations.
+
+This is a placement and diagnostic test, **not a working consumable vest**: there is no attached item, drawing, item
+selection, rarity tracking, healing or booster lock, or trigger activation. Use a backed-up save.
+
+### Weapon pickup diagnostic
+
+The optional `diag_pickup_equip` setting logs inventory and quick-slot state around an existing over-the-shoulder pickup from
+supported dropped, container, and placed items on the verified Steam build. It does not equip the item or change pickup behavior.
+Enable it in VR Comfort, stow an item over the shoulder, and inspect the `[PICKUP-EQUIP]` lines in `dlvr_ovr2xr.log`. It is off by default.
+When the chest stow test accepts an item, `[VEST-STACK]` also reports the item types and modifier identifiers of matching inventory
+entries before and after pickup. These observations do not establish rarity or exact variant identity.
+It also records `[SHOULDER-TRACE]` snapshots around right-shoulder presses, including the selected hands and the first four
+weapon quick slots. Use the existing weapon wheel and its fists badge to observe stowing and drawing. The trace is read-only;
+the pointers it logs are valid only as observations in that session, not persistent weapon identifiers. This does not add a
+persistent holster, visible holstered weapon, or automatic equip.
+When a container or placed item is released away from the shoulder, the existing take-and-drop path now skips the drop if its inventory
+snapshot is incomplete or multiple matching entries changed. A single matching inventory delta is still not proof of exact weapon
+identity.
+
+### Experimental four-slot weapon holsters
+
+`weapon_holster_experimental` is off by default. This is an unverified, crash-prone test for the verified Steam build in single player;
+back up saves before using it. In VR Comfort, enable **Experimental: four weapon holsters** and use the right grip at either shoulder or
+approximately 18 cm below either hip by default. With a weapon selected, grip an empty slot to store it; with fists selected, grip an occupied slot
+to draw it. A slot will not replace another weapon. The feature uses the existing shoulder/hip calibration and requires VR grip; the
+legacy right-side holsters can be disabled. Empty slots have no visible marker in this prototype. It refuses when the game's other hand is occupied.
+
+In the in-game menu, open **Controls > Holsters** and expand an experimental weapon slot to adjust its reach offsets, radius, and
+bone-relative model position and rotation. Reach and model adjustments are independent; the displayed weapon may not line up with the
+grab zone until both are tuned. Changes are saved and model adjustments apply live. The shoulder models default to a 180-degree roll as
+an experimental downward orientation; individual meshes and body-bone axes vary. Use the existing **Place** controls on that page to
+move the belt and healing chest interactions. The thigh reach centres are offsets from the corresponding belt centres, so moving a belt
+also moves its thigh reach zone. Overlapping weapon and belt zones can compete for the grip; move them apart.
+
+The weapon remains in the game's inventory; the slot references and mesh copies last only for the current player session, not across
+player or level changes or game restarts. While a stored weapon is reselected outside its slot, the prototype attempts to restore fists
+after throwable activity finishes and retains the slot; it does not prevent automatic draws of unslotted weapons. This prototype does not implement auto-equip from the world, grip-release dropping, or
+independently usable left-hand weapons. Use disposable test weapons and check the `[WEAPON-HOLSTER]` log for refusals and failures.
+
 ## Building from source
 
-Requirements: Windows, Visual Studio 2022 Build Tools (C++), CMake, and vcpkg (for OpenXR and Dear ImGui, see `vcpkg.json`).
+Requirements: Windows, Visual Studio 2026 Build Tools (C++), CMake, and vcpkg (for OpenXR and Dear ImGui, see `vcpkg.json`).
+The `github-projects` preset uses the Visual Studio 2026 generator.
 
 1. Put the Oculus PC SDK headers in place: see `third_party/OVR/README.md`.
 2. Download the NVIDIA DLSS SDK (it holds `include/nvsdk_ngx.h` and `lib/Windows_x86_64/x64/nvsdk_ngx_d.lib`) and the AMD
@@ -174,15 +283,19 @@ Requirements: Windows, Visual Studio 2022 Build Tools (C++), CMake, and vcpkg (f
 3. Configure and build:
 
    ```
-   cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake ^
+   cmake --preset github-projects -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake ^
          -DDLVR_NGX_SDK=<DLSS SDK folder> -DDLVR_FFX_SDK=<FidelityFX SDK>/Kits/FidelityFX
-   cmake --build build --config Release
-   cmake --build build --config Release --target DyingLightVR_Launcher
+   cmake --build --preset github-projects-release
+   cmake --build --preset github-projects-release --target DyingLightVR_Launcher
    ```
 
-The two mod DLLs (`LibOVRRT64_1.dll`, `xinput1_3.dll`) and the launcher land in `build/Release/`.
+The two mod DLLs, the plugin (`dlx_physics.dll`) and the launcher land in `build/Release`.
 
-## Code signing policy
+## Code signing and privacy (the original author's own text)
+
+The signing below covers the original mod's releases. **The Physics Fork's launcher is not signed.** Its **Check for updates** button contacts this fork's GitHub page.
+
+### Code signing policy
 
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
@@ -192,7 +305,7 @@ release is approved by hand before it is signed. Releases up to and including 1.
 - Committer and reviewer: [bymodify-ux](https://github.com/bymodify-ux)
 - Approver: [bymodify-ux](https://github.com/bymodify-ux)
 
-## Privacy
+### Privacy
 
 Dying Light VR has no analytics or telemetry of its own, and nothing is sent to the mod's author.
 

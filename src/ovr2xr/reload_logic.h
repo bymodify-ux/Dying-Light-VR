@@ -35,7 +35,7 @@ inline bool IsTableGun(Family f) { return f == Family::Smg || f == Family::Rifle
 inline bool ReloadOwnsLeftPress(bool stepLive, bool inReloadGrabZone) { return stepLive || inReloadGrabZone; }
 inline bool TwoHandPressRefused(bool holsterOwnsPress, bool reloadOwnsPress) { return holsterOwnsPress || reloadOwnsPress; }
 enum class Step { Idle, Pulling, MagInHand, Empty, FreshInHand, NeedsRack, Racking };
-enum class Event { None, Grab, PullOut, Drop, PouchTake, PouchEmpty, SnapBack, Seat, RackPull, RackDone, Done };
+enum class Event { None, Grab, PullOut, Drop, PouchTake, PouchEmpty, SnapBack, Seat, RackPull, RackDone, Done, Catch };
 // What the player just DID this update - the sound and the haptic pulse hang off it (solid guns plan Task 3 / 5).
 // Cock (2026-11-10): the revolver fan-cock's hammer sound - only the revolver driver plays it (RvCock maps CMachine's RackDone to it).
 enum class Fx { None, MagGrab, MagOut, PouchTake, Seat, RackGrab, RackDone, Cock };
@@ -62,6 +62,19 @@ struct Input {
     float  handToSlideM = 1e9f;     // left grip -> bone_chamber
     float  slideBackM = 0;          // hand travel back along the slide axis since the rack grab (+ = back)
     int    rounds = 0, maxRounds = 0, spare = 0;
+    bool   ejectPress = false;      // test vest-21 (Jay: "Click the stick ... drops the mag"): the gun hand's mag-release press, edge
+    bool   autoRack = false;        // test vest-21 ("subsequently racks the slide when a new mag is loaded"): no manual rack step
+    bool   rackPress = false;       // test vest-23b (Jay: "rack the slide upon button press instead of dropping the mag again ... Y ... lock
+                                    // the slide"): the rack button, edge - racks a gun waiting for its rack (NeedsRack / Racking)
+    bool   rackAfterSeat = false;   // test vest-23b: EVERY fresh mag seated waits for its rack (the button or the hand's pull)
+    // Tier 2 guns (test vest-26, the Cyberpunk VR port's catchable mags / physical wells, our own rules):
+    bool   catchMags = false;       // a dropped mag stays in the world (the driver flies it) and the left grip can catch it back
+    bool   looseMag = false;        // the driver has a dropped mag in the world now
+    float  handToLooseMagM = 1e9f;  // left grip -> that mag
+    float  catchM = 0.15f;          // the catch radius
+    bool   looseCatchNow = false;   // public test 2 W2: the gravity gloves brought it to the hand and the hand closed on it - caught
+                                    // this update as a grip press would be (the driver has checked it is within the glove's reach)
+    float  wellLetGoM = 0.0f;       // a mag let go this close to the well (on its line) is SEATED - it rests in the well, not dropped
 };
 
 struct Out {
@@ -79,6 +92,11 @@ struct Out {
     // The bolt after a rack (kSettleUpdates updates; the driver acts on these for an Smg only - the pistol's slide is never written):
     bool  slideAtRest = false;        // after RackDone: draw bone_chamber at its rest (the bolt has gone forward)
     bool  slideAtGrab = false;        // after a rack let go short: draw it where it was when grabbed
+    // Tier 2 (test vest-26):
+    bool  spawnLoose = false;         // a mag left the hand / the gun this update: the driver puts it in the world (looseFresh = which)
+    bool  looseFresh = false;
+    bool  clearLoose = false;         // the world mag is gone (caught, or the pouch took the bone)
+    bool  ownMag = false;             // the mag in the hand is the gun's OWN (pulled / caught) - its rounds are kept, no refill
 };
 
 class Machine {
@@ -107,6 +125,13 @@ public:
         switch (step_) {
         case Step::Idle:
             if (edge && in.handToMagM <= p.grabM) { step_ = Step::Pulling; o.ev = Event::Grab; }
+            else if (in.ejectPress) {   // the mag-release button: the mag drops out at once (no hand pull)
+                step_ = Step::Empty;
+                o.ev = Event::Drop;
+                o.fx = Fx::MagOut;
+                firedEmpty_ = in.rounds == 0;
+                if (in.catchMags) { o.spawnLoose = true; looseFresh_ = false; }
+            }
             break;
         case Step::Pulling:
             if (!in.gripDown) {
@@ -116,30 +141,58 @@ public:
                 step_ = Step::MagInHand;
                 o.ev = Event::PullOut;
                 firedEmpty_ = in.rounds == 0;
+                ownMag_ = true;
+                ownAway_ = false;
             }
             break;
-        case Step::MagInHand:
-            if (!in.gripDown) { step_ = Step::Empty; o.ev = Event::Drop; }
+        case Step::MagInHand: {
+            // Tier 2 (test vest-26): the gun's OWN mag back in (pulled, or caught after a drop) - its rounds were never taken from the
+            // gun's count, so it seats with NO refill (exact rounds; an empty one stays empty). Let go on the well's line = seated too.
+            // it must have been taken clear of the well first (2.4 x the snap) - a fresh pull-out never snaps straight back in
+            if (in.handToWellM > p.snapM * 2.4f) { ownAway_ = true; }
+            const bool atWell = ownAway_ && in.handToWellM <= p.snapM && in.alignDeg <= p.alignDeg;
+            const bool letGoAtWell = ownAway_ && !in.gripDown && in.wellLetGoM > 0.0f && in.handToWellM <= in.wellLetGoM && in.alignDeg <= p.alignDeg;
+            if (in.catchMags && (atWell || letGoAtWell)) {
+                o.haptic = true;
+                ownMag_ = false;
+                if (in.rounds == 0 || in.rackAfterSeat) { step_ = Step::NeedsRack; o.ev = Event::Seat; }
+                else { step_ = Step::Idle; o.ev = Event::Done; firedEmpty_ = false; }
+            } else if (!in.gripDown) {
+                step_ = Step::Empty;
+                o.ev = Event::Drop;
+                if (in.catchMags) { o.spawnLoose = true; looseFresh_ = false; }
+            }
             break;
+        }
         case Step::Empty:
-            if (pouchEdge) {
+            if (in.catchMags && in.looseMag && ((edge && in.handToLooseMagM <= in.catchM) || (in.looseCatchNow && in.gripDown))) {
+                // Tier 2: caught - mid-air, off the floor or off the palm - the same mag it was (own / fresh)
+                step_ = looseFresh_ ? Step::FreshInHand : Step::MagInHand;
+                ownMag_ = !looseFresh_;
+                ownAway_ = true;
+                o.ev = Event::Catch;
+                o.clearLoose = true;
+                o.haptic = true;
+            } else if (pouchEdge) {
                 o.haptic = true;
                 // Jay (RL2B, "Give back if rounds left"): the game still counts the rounds left in the gun, so a pulled mag with
                 // rounds in it comes back even with 0 spare (test TacticalNoSpareGivesTheMagBack). Only 0 rounds AND 0 spare = nothing.
-                if (in.spare > 0 || in.rounds > 0) { step_ = Step::FreshInHand; o.ev = Event::PouchTake; }
+                if (in.spare > 0 || in.rounds > 0) { step_ = Step::FreshInHand; o.ev = Event::PouchTake; o.clearLoose = in.looseMag; ownMag_ = false; }
                 else { o.ev = Event::PouchEmpty; }
             }
             break;
         case Step::FreshInHand:
-            if (!in.gripDown) {
+            if (!in.gripDown && !(in.catchMags && in.wellLetGoM > 0.0f && in.handToWellM <= in.wellLetGoM && in.alignDeg <= p.alignDeg)) {
                 step_ = Step::Empty;
                 o.ev = Event::Drop;
-            } else if (in.handToWellM <= p.snapM && in.alignDeg <= p.alignDeg) {
+                if (in.catchMags) { o.spawnLoose = true; looseFresh_ = true; }
+            } else if (!in.gripDown || (in.handToWellM <= p.snapM && in.alignDeg <= p.alignDeg)) {   // Tier 2: let go on the well's line = seated
                 o.haptic = true;
                 // Fired empty: the SMG needs its rack; the PISTOL does not - the slide goes forward on its own at the seat (Jay
                 // 2026-11-02, video e5xA-XflXmw 2:33-2:37: "Slide is automatic on modern pistols" -> "Yes, no pistol rack"), so its
                 // rounds go in here and the game draws the slide forward after the add-bullet.
-                if (firedEmpty_ && in.racks) {
+                // Test vest-23b: rackAfterSeat - EVERY fresh mag waits for its rack (the button B / Y, or the hand's pull on the slide).
+                if (in.rackAfterSeat || (firedEmpty_ && in.racks && !in.autoRack)) {
                     step_ = Step::NeedsRack;
                     o.ev = Event::Seat;
                 } else {
@@ -151,13 +204,20 @@ public:
             }
             break;
         case Step::NeedsRack:
-            if (edge && in.handToSlideM <= p.rackGrabM) { step_ = Step::Racking; o.ev = Event::RackPull; rackMax_ = 0; }
+            if (in.rackPress || in.ejectPress) {
+                // the button rack: a fresh mag is in - B racks instead of dropping it again, and Y racks (test vest-23b)
+                step_ = Step::Idle;
+                o.ev = Event::RackDone;
+                o.callAddBullet = true;
+                o.haptic = true;
+                firedEmpty_ = false;
+            } else if (edge && in.handToSlideM <= p.rackGrabM) { step_ = Step::Racking; o.ev = Event::RackPull; rackMax_ = 0; }
             break;
         case Step::Racking:
             // Jay after RUN HP2 ("Lets just try it with the free release on the rack first"): done as soon as the pull reaches the
             // rack-done distance, the grip still held - the hand is free at once. Let go short = back to NeedsRack, as before.
             if (in.slideBackM > rackMax_) { rackMax_ = in.slideBackM; }
-            if (rackMax_ >= p.rackPullM) {
+            if (rackMax_ >= p.rackPullM || in.rackPress || in.ejectPress) {
                 step_ = Step::Idle;
                 o.ev = Event::RackDone;
                 o.callAddBullet = true;
@@ -170,6 +230,7 @@ public:
         }
         o.step = step_;
         switch (o.ev) {
+        case Event::Drop: if (before == Step::Idle) { o.fx = Fx::MagOut; } break;
         case Event::Grab: o.fx = Fx::MagGrab; break;
         case Event::PullOut: o.fx = Fx::MagOut; break;
         case Event::PouchTake: o.fx = Fx::PouchTake; break;
@@ -177,9 +238,12 @@ public:
         case Event::Done: o.fx = Fx::Seat; break;
         case Event::RackPull: o.fx = Fx::RackGrab; break;
         case Event::RackDone: o.fx = Fx::RackDone; break;
+        case Event::Catch: o.fx = Fx::MagGrab; break;
         default: break;
         }
         o.withholdR2 = step_ != Step::Idle;
+        o.ownMag = ownMag_ && step_ == Step::MagInHand;
+        o.looseFresh = looseFresh_;
         o.magFollowsHand = step_ == Step::Pulling || step_ == Step::MagInHand || step_ == Step::FreshInHand;
         o.magHidden = step_ == Step::Empty;
         o.slideFollowsHand = step_ == Step::Racking;
@@ -196,6 +260,18 @@ public:
         if (slideSettle_ > 0) { --slideSettle_; }
         return o;
     }
+    // WEAPONS HP5: the gun goes to the hand that has closed on its magazine, which is still in: that hold ends as if it had never begun. No event, no
+    // refill, no rack asked for; the closed grip is not a new grab. The mag is drawn at its seat for a moment, as after a SnapBack. False = out already.
+    bool CancelPull()
+    {
+        if (step_ != Step::Pulling) { return false; }
+        step_ = Step::Idle;
+        settle_ = kSettleUpdates;
+        gripWas_ = true;
+        return true;
+    }
+    // ... and a gun that comes into the hand: a grip closed before it came grabs nothing on it.
+    void Arrive(bool gripDown) { CancelPull(); gripWas_ = gripDown; }
     Step step() const { return step_; }
     bool firedEmpty() const { return firedEmpty_; }
 
@@ -204,6 +280,9 @@ private:
     bool  gripWas_ = false;
     bool  pouchWas_ = false;
     bool  firedEmpty_ = false;
+    bool  ownMag_ = false;
+    bool  ownAway_ = false;
+    bool  looseFresh_ = false;
     float rackMax_ = 0;
     int   settle_ = 0;
     int   slideSettle_ = 0;

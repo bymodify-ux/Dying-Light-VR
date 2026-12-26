@@ -113,6 +113,29 @@ void ReloadPadPoll(bool vrGripOn, bool& withholdL1, bool& withholdR1);
 // Pad thread, after the throwable / loot rules: true while the held manual pistol must not fire (a reload step is live). Then the
 // R2 byte is zeroed. COST: one bool test + two volatile reads. The crossbow: true in every step but Idle (xbow_logic.h withholdR2).
 bool ReloadWithholdsR2();
+// Test vest-22: while the right hand holds a manual-reload pistol / SMG / rifle, B is the MAG RELEASE.
+extern bool ReloadMagButton;
+extern bool ReloadAutoRack;
+extern bool  ReloadCatchMags;    // reload_catch_mags (Tier 2, test vest-26)
+// Public test 2 W2 (Jay: "Gravity gloves should extend to dropped magazines from gun"): the dropped mag for the gravity gloves.
+//   ReloadLooseMagWorld: where it is (game world), while one is out and the reload has looked at it within 250 ms. Any thread.
+//   ReloadLooseMagPull:  its velocity from now (m/s, game world) - it wakes from rest; gravity and the world's ray still act. Any thread.
+//   ReloadLooseMagCatch: the reloading hand closed on it as it arrived - the reload's next update catches it (within 0.38 m), as a
+//                        grip press within reach would. Any thread. Each one takes a small lock (an event / one per glove update).
+bool ReloadLooseMagWorld(float p[3]);
+void ReloadLooseMagPull(const float v[3]);
+void ReloadLooseMagCatch();
+extern float ReloadWellLetGoM;   // reload_well_letgo_m
+extern bool  ReloadBoltLock;     // reload_bolt_lock
+// WEAPONS HP5 (handpass.cpp): the left hand has closed on the right gun's magazine and that is not out yet. Any thread.
+bool ReloadPullHeld();
+bool ReloadCancelPull(uintptr_t inv);   // game thread: that gun has gone to the other hand: the hold on its magazine is over. True = there was one.
+int  ReloadClipOf(uintptr_t inv);       // the rounds in a gun (InventoryItem +0x40, what the game's own count reads), -1 = not read
+bool ReloadMagButtonOwnsB();    // pad thread
+void ReloadMagButtonPress();    // pad thread: one press
+extern bool ReloadRackAfterSeat;   // reload_rack_after_seat
+bool ReloadRackOwnsY();         // pad thread: the right gun waits for its rack - Y racks it (and is not sent to the game)
+void ReloadRackPress();         // pad thread: one rack press
 // WRIST HUD stage B (trace docs/traces/20261113_1420_wrist_stageB_gun.md): the right hand's gun family name ("None", "Pistol", "Smg",
 // "Rifle", "Crossbow", "Pump", "DBarrel", "Break6", "Gate", "Fuel" ...) as read for the held model *model (0 = nothing held), whatever
 // manual_reload is. Read only while the wrist HUD is on this launch. *type = the item type read with it (18 Pistol, 21 Rifle, 24 Shotgun,
@@ -121,5 +144,7 @@ const char* ReloadWristFamily(uintptr_t* model, int* type);
 // Jay after RUN XB1: true while a manual crossbow is held and not loaded - the left grip is not sent as L1 (pad thread; it does not
 // claim the press from loot / push-grab). False with manual_reload off or no fresh crossbow update.
 bool ReloadWithholdsL1();
+// A2: the held guns' reserve set to `mags` magazines of each (raiseOnly: only if below). The changed count, -1 = not ready. Game thread.
+int ReloadAmmoReserve(int mags, bool raiseOnly, const char* why);
 
 }  // namespace dlvr

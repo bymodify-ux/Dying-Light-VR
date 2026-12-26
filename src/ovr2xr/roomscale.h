@@ -26,6 +26,11 @@ int  RoomscaleGroup();                         // the player's controller group 
 bool RoomscaleOnFoot(int group);               // Jay's ruling 5: 0-6 and 25 move the character, everything else stands down
 void RoomscaleTakeMoved(float* wx, float* wz); // world x/z the body moved BECAUSE of roomscale since the last call (consumed)
 void RoomscaleSetCommand(float vx, float vz);  // world x/z velocity (m/s) roomscale adds to the body; 0, 0 = none
+// X1b (stab_drag): a second, separate world x/z velocity (m/s) added to the walk body - a weapon gripped with both hands in a body that pulls
+// away drags the player. Not roomscale's share (it is never re-centred). Lapses by itself 150 ms after the last call; off while climbing or guarded.
+void RoomscaleSetDrag(float vx, float vz);
+bool RoomscaleDragReady();                     // the walk pre-step detour is live for the player (else a drag moves nothing)
+long RoomscaleTakeDragSteps();                 // physics steps a drag was added in since the last call (consumed)
 // Physics-side totals since the last call (consumed), for the [ROOMSCALE] window line.
 void RoomscaleTakeStepStats(long* steps, long* commanded, long* guarded, long* gameChanged);
 // Fix 1 (trace docs/traces/20261117_1316_rscam_fix1.md; BETA port 20261117_1600): ovr_GetTrackingState records each head position it

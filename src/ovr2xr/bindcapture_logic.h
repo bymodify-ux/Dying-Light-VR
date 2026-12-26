@@ -23,6 +23,7 @@ struct Ctl {
     float lgrip = 0.0f, rgrip = 0.0f, lt = 0.0f, rt = 0.0f;
     float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;   // OpenXR convention: +y = stick pushed forward (up)
     bool a = false, b = false, x = false, y = false, l3 = false, r3 = false, menu = false;
+    bool frameView = false, dpadUp = false, dpadDown = false, dpadLeft = false, dpadRight = false;
 };
 
 enum class Result { Waiting, Captured, Cancelled };
@@ -34,7 +35,8 @@ constexpr float kStickThreshold = 0.7f;   // a deliberate push, not drift
 enum : unsigned {
     kLGrip = 1u << 0, kRGrip = 1u << 1, kLT = 1u << 2, kRT = 1u << 3, kA = 1u << 4, kB = 1u << 5, kX = 1u << 6, kY = 1u << 7,
     kL3 = 1u << 8, kR3 = 1u << 9, kLUp = 1u << 10, kLDown = 1u << 11, kLLeft = 1u << 12, kLRight = 1u << 13,
-    kRUp = 1u << 14, kRDown = 1u << 15, kRLeft = 1u << 16, kRRight = 1u << 17, kCount = 18,
+    kRUp = 1u << 14, kRDown = 1u << 15, kRLeft = 1u << 16, kRRight = 1u << 17, kFrameView = 1u << 18,
+    kDpadUp = 1u << 19, kDpadDown = 1u << 20, kDpadLeft = 1u << 21, kDpadRight = 1u << 22, kCount = 23,
 };
 
 struct State {
@@ -62,6 +64,11 @@ inline unsigned Down(const Ctl& c)
     if (c.ry <= -kStickThreshold) { m |= kRDown; }
     if (c.rx <= -kStickThreshold) { m |= kRLeft; }
     if (c.rx >= kStickThreshold) { m |= kRRight; }
+    if (c.frameView) { m |= kFrameView; }
+    if (c.dpadUp) { m |= kDpadUp; }
+    if (c.dpadDown) { m |= kDpadDown; }
+    if (c.dpadLeft) { m |= kDpadLeft; }
+    if (c.dpadRight) { m |= kDpadRight; }
     return m;
 }
 
@@ -88,7 +95,7 @@ inline void ActionFlags(int action, bool* analog, bool* half)
 // Poll once per frame while capturing. On Captured, *out is the new slot (bound, or unbound for Backspace).
 inline Result Poll(State* st, int action, const Ctl& now, bool backspace, binds::Slot* out)
 {
-    if (now.menu) { return Result::Cancelled; }
+    if (now.menu && !now.frameView) { return Result::Cancelled; }
     if (backspace) {
         *out = binds::Slot{ false, 0, false, false, false };
         return Result::Captured;
@@ -110,6 +117,9 @@ inline Result Poll(State* st, int action, const Ctl& now, bool backspace, binds:
         { kLLeft, "EJoy__AXIS_X", true, true },                { kLRight, "EJoy__AXIS_X", true, false },
         { kRUp, "EJoy__AXIS_RY", true, false },                { kRDown, "EJoy__AXIS_RY", true, true },
         { kRLeft, "EJoy__AXIS_RX", true, true },               { kRRight, "EJoy__AXIS_RX", true, false },
+        { kFrameView, "EJoy__BUTTON_BACK", false, false },
+        { kDpadUp, "EJoy__BUTTON_DPADUP", false, false },      { kDpadDown, "EJoy__BUTTON_DPADDOWN", false, false },
+        { kDpadLeft, "EJoy__BUTTON_DPADLEFT", false, false },  { kDpadRight, "EJoy__BUTTON_DPADRIGHT", false, false },
     };
     for (const Map& m : kMap) {
         if ((fresh & m.bit) == 0) { continue; }

@@ -53,12 +53,16 @@
 // 10-31: "Drive + Start"): a press and every held update first ask the engine's id lookup for the body - a destroyed one is
 // refused / dropped without reading its memory (an SEH guard does not catch freed-but-mapped memory).
 #include "bodygrab.h"
+#include "heavyprop.h"   // HeavyPropHeldLimb - H2
 #include "boneblend.h"      // AfwNpcCollect ([AFWNPC])
 #include "camhook.h"        // DiagAfwHeldMap ([AFWNPC])
 #include "rtticam.h"        // RttiClassNameOf ([AFWNPC])
 
 #include "bodygrab_logic.h"
+#include "ctlobj_logic.h"   // O1
+#include "costw.h"
 #include "looting.h"        // LootByHand - body grab rides loot by hand's gather and machine
+#include "physattach.h"     // PhysAttachHandPoint - test 36: the hand pin on the skin (the physics plugin; stub = false)
 
 #include <windows.h>
 
@@ -137,6 +141,8 @@ float BodyGrabHitboxMarginM = 0.12f;
 //      joint types are not ball / hinge / angular motor with one motor per ball REFUSES, named, before any write.
 //      tree=INERT at 0 (and at enemy_push_grab=0 - no live grab starts). HEADSET: a live grab (hand collision contact + squeeze).
 //      Was compiled default 0 - a spike, Tier C until Jay verifies it in the headset.
+// [DEP: body_grab_hand_on_mesh] required-for=test 34 - the drawn hand rides the grabbed point on the body (PinHand). DEFAULT ON.
+bool  BodyGrabHandOnMesh = true;
 bool  EnemyGrabStiffHold = true;    // SHIPS ON since 2026-11-03 (Jay: "Ship ON", the tester package; = his disk)
 // [DEP: enemy_grab_stiff_force] required-for=the max force each locked joint motor may use (EnemyGrabStiffForce; ODE FMax, param 3
 //      per axis - engine +37C7F0). Start value 10 = the Mac ApplyStiffness's stiffness-1 term (1000 x 0.01) - Claude's call, Tier D.
@@ -1638,9 +1644,34 @@ void StiffWeight(int h)
     }
 }
 
+// test 34 (Jay after test 33: "my hands would be very far away on an invisible grab. It's important the grab points are as close to the
+// mesh as possible"): the DRAWN hand rides the grabbed point on the body (boneblend's HandPinAny, kPinGrip), as heavy props do - the
+// body lags the controller with its weight, the hand stays on it. Indexed by RIG side (0 right, 1 left; bodygrab's h is 0 left).
+// Game thread writes, the rig reads. Past kPinMaxM from the controller the hand goes back to the controller (the grab is stretched).
+SRWLOCK   g_pinLock = SRWLOCK_INIT;
+bool      g_pinOn[2] = {};
+float     g_pinPos[2][3] = {}, g_pinRot[2][9] = {};
+ULONGLONG g_pinMs[2] = {};
+long long g_pinN[2] = {}, g_pinFar[2] = {}, g_pinSkin[2] = {}, g_physDrv[2] = {};
+constexpr float kPinMaxM = 0.60f;
+constexpr float kPinOutM = 0.03f;   // the fist's centre sits this far out of the surface, along centre -> point
+void PinHand(int h, bool on, const float p[3] = nullptr, const float r[9] = nullptr)
+{
+    const int side = h == 0 ? 1 : 0;
+    AcquireSRWLockExclusive(&g_pinLock);
+    g_pinOn[side] = on;
+    if (on) {
+        for (int i = 0; i < 3; ++i) { g_pinPos[side][i] = p[i]; }
+        for (int i = 0; i < 9; ++i) { g_pinRot[side][i] = r[i]; }
+        g_pinMs[side] = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&g_pinLock);
+}
+
 void Finish(int h, const char* why, bool bodyGone = false)
 {
     Grab& g = g_g[h];
+    PinHand(h, false);
     InterlockedExchange(&g_active[h], 0);
     if (!g.active) { return; }
     g.active = false;
@@ -2001,6 +2032,7 @@ bool LevelOf(void* player, void** level)
     __try { *level = g_getLevel(static_cast<char*>(player) + kGsoOff); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool PlausibleObj(uintptr_t p) { return p >= 0x10000 && p < 0x00007FFFFFFFFFF0ull && (p & 7) == 0; }
 bool QueryRadius(void* level, const float c[3], float r)
 {
     __try { return g_findRadius(level, &g_relVec, c, r, nullptr, false, nullptr); }
@@ -2093,7 +2125,7 @@ void* RelictQuery(int h, const float hand[3], float* distOut)
     int nRel = 0;
     for (int i = 0; i < n; ++i) {
         uintptr_t e = 0;
-        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !e) { continue; }
+        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }   // test 7 19:54:54: the list held 0x13F / 0x140 - no object
         void* obj = reinterpret_cast<void*>(e - kCtlObjOff);   // the entry is the object's IControlObject (+24 in an AIRelict)
         if (!IsRelictObj(obj)) { continue; }
         ++nRel;
@@ -2189,7 +2221,7 @@ void NpcTick()
     int nAi = 0, read = 0, none = 0, most = 0;
     for (int i = 0; i < n; ++i) {
         uintptr_t e = 0, vt = 0, s37 = 0;
-        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !e) { continue; }
+        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }   // test 7 19:54:54: the list held 0x13F / 0x140 - no object
         const uintptr_t a = e - kCtlObjOff;
         if (!ReadPtr(a, &vt) || !ReadPtr(vt + 8 * kIsDeadSlot, &s37) || s37 != g_gd + g_rIsDead) { continue; }
         ++nAi;
@@ -2266,7 +2298,7 @@ void AnimLodNpcTick()
     const int lim = hits < kAnimLodHits ? hits : kAnimLodHits;
     for (int i = 0; i < lim; ++i) {
         uintptr_t e = 0, vt = 0, s37 = 0, m = 0;
-        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !e) { continue; }
+        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }   // test 7 19:54:54: the list held 0x13F / 0x140 - no object
         const uintptr_t a = e - kCtlObjOff;
         if (!ReadPtr(a, &vt) || !ReadPtr(vt + 8 * kIsDeadSlot, &s37) || s37 != g_gd + g_rIsDead) { continue; }
         ++nAi;
@@ -2283,11 +2315,16 @@ void WindowLine(int h, double now)
     // [PROBE: BODYGRAB] gate=body_grab  site=HEADSET  log-only=yes
     LOG("bodygrab: [BODYGRAB] 1 s %s | updates %ld, forces %ld (stale hand %ld) | error mean %.3f max %.3f m | force mean %.1f max "
         "%.1f N (cap %.1f) | capped %.0f%% | dropped while resting %ld | mass %.2f kg | rotation hold %s: angle error mean %.1f max "
-        "%.1f deg, spin mean %.2f rad/s, torque capped %.0f%% | pushes %ld, skipped %ld (no physics step since the last push)",
+        "%.1f deg, spin mean %.2f rad/s, torque capped %.0f%% | pushes %ld, skipped %ld (no physics step since the last push) | "
+        "hand DRAWN ON THE BODY %lld updates (on the SKIN point %lld), too far (> %.2f m, on the controller) %lld | spring STOOD DOWN for "
+        "the physics drag (B4) %lld updates",
         HandName(h), g.ticks, g.forces, g.stale, g.forces ? g.errSum / g.forces : 0.0, g.errMax, g.forces ? g.fSum / g.forces : 0.0,
         g.fMax, g.mass * CapAccel(g.relict), g.forces ? 100.0 * g.capped / g.forces : 0.0, g.wakeDropped, g.mass,
         g.hold ? "on" : "off", g.forces ? 57.29578 * g.angSum / g.forces : 0.0, 57.29578 * g.angMax,
-        g.forces ? g.wSum / g.forces : 0.0, g.forces ? 100.0 * g.angCapped / g.forces : 0.0, g.pushes, g.skips);
+        g.forces ? g.wSum / g.forces : 0.0, g.forces ? 100.0 * g.angCapped / g.forces : 0.0, g.pushes, g.skips,
+        g_pinN[h == 0 ? 1 : 0], g_pinSkin[h == 0 ? 1 : 0], static_cast<double>(kPinMaxM), g_pinFar[h == 0 ? 1 : 0],
+        g_physDrv[h == 0 ? 1 : 0]);
+    g_pinN[h == 0 ? 1 : 0] = g_pinFar[h == 0 ? 1 : 0] = g_pinSkin[h == 0 ? 1 : 0] = g_physDrv[h == 0 ? 1 : 0] = 0;
     g.winS = now;
     g.ticks = g.forces = g.capped = g.stale = g.wakeDropped = g.angCapped = g.pushes = g.skips = 0;
     g.errSum = g.fSum = g.angSum = g.wSum = 0.0;
@@ -2428,6 +2465,33 @@ void Drive(int h, double now)
         Finish(h, "body gone (point reads faulted)");
         return;
     }
+    // the drawn hand on the grabbed point (see PinHand). The point: the grab point on the body (both modes), pushed kPinOutM out of the
+    // surface along the body centre -> point line so the fist sits on the skin, not in it.
+    if (BodyGrabHandOnMesh) {
+        const int side = h == 0 ? 1 : 0;
+        float pp[3] = {}, c[3] = {}, gp[3] = {}, gc[9] = {};
+        // test 36 (PHYSICS B2): the point ON THE SKIN under the palm, followed with its bone (PhysAttachHandPoint; the hitbox is 3-6 cm
+        // fatter than the flesh) - the fist sits kPinOutM out along the skin's normal. No record (a live hold, a limb, the plugin off):
+        // the grab's own point as before.
+        float sp[3] = {}, sn[3] = {};
+        int sbone = -1;
+        const bool skin = PhysAttachHandPoint(side, sp, sn, &sbone) && Finite3(sp) && Finite3(sn);
+        if (skin && RigGripWorldRead(side, gp, gc, nullptr)) {
+            const float nl = Len3(sn);
+            for (int k = 0; k < 3; ++k) { pp[k] = sp[k] + (nl > 1e-4f ? sn[k] / nl * kPinOutM : 0.0f); }
+            ++g_pinSkin[side];
+            const float d[3] = { pp[0] - gp[0], pp[1] - gp[1], pp[2] - gp[2] };
+            if (Len3(d) <= kPinMaxM) { PinHand(h, true, pp, gc); ++g_pinN[side]; }
+            else { PinHand(h, false); ++g_pinFar[side]; }
+        } else if (BodyVec(g_localToWorld, g.body, g.local, pp) && Finite3(pp) && BodyPos(g.body, c) && RigGripWorldRead(side, gp, gc, nullptr)) {
+            float out[3] = { pp[0] - c[0], pp[1] - c[1], pp[2] - c[2] };
+            const float ol = Len3(out);
+            if (ol > 1e-4f) { for (int k = 0; k < 3; ++k) { pp[k] += out[k] / ol * kPinOutM; } }
+            const float d[3] = { pp[0] - gp[0], pp[1] - gp[1], pp[2] - gp[2] };
+            if (Len3(d) <= kPinMaxM) { PinHand(h, true, pp, gc); ++g_pinN[side]; }
+            else { PinHand(h, false); ++g_pinFar[side]; }
+        }
+    }
     bodygrab::SpringParams sp;
     sp.hz = BodyGrabHz;
     sp.damping = BodyGrabDamping;
@@ -2438,7 +2502,11 @@ void Drive(int h, double now)
     float thr = -1.0f;
     WakeState(g.body, g.mass, &resting, &thr);
     const float fl = Len3(o.force);
-    if (!AddForce(g.body, o.force, wp)) { Finish(h, "body gone (AddForceAtPos faulted)"); return; }
+    // test 38 (PHYSICS B4): while the physics plugin drags the WHOLE ragdoll from the skin point (PhysAttachDrives, rig side), this
+    // hand's spring force stands down - one pull, not two. The grab, the pin, the rotation hold and the let-go stay here.
+    if (PhysAttachDrives(h == 0 ? 1 : 0)) {
+        ++g_physDrv[h == 0 ? 1 : 0];
+    } else if (!AddForce(g.body, o.force, wp)) { Finish(h, "body gone (AddForceAtPos faulted)"); return; }
     if (g.hold) {
         const bodygrab::AngularOut ao = bodygrab::AngularSpring(g.inertia, bq, bw, qT, BodyGrabLimbTurnHz, BodyGrabLimbTurnDamping,
                                                                 kHoldMaxAngAccel);
@@ -2527,6 +2595,20 @@ int NpcRanges(unsigned* out, int maxTriples, long* gen)
     return n;
 }
 
+bool BodyGrabHandPin(int side, float pos[3], float rot[9], int* mode)
+{
+    if (side < 0 || side > 1 || !BodyGrab || !BodyGrabHandOnMesh) { return false; }
+    AcquireSRWLockShared(&g_pinLock);
+    const bool ok = g_pinOn[side] && GetTickCount64() - g_pinMs[side] < 150;
+    if (ok) {
+        for (int i = 0; i < 3; ++i) { pos[i] = g_pinPos[side][i]; }
+        for (int i = 0; i < 9; ++i) { rot[i] = g_pinRot[side][i]; }
+    }
+    ReleaseSRWLockShared(&g_pinLock);
+    if (ok && mode) { *mode = 1; }   // kPinGrip
+    return ok;
+}
+
 bool BodyGrabHandActive(int hand)
 {
     return hand >= 0 && hand <= 1 && g_active[hand] != 0;
@@ -2534,13 +2616,290 @@ bool BodyGrabHandActive(int hand)
 
 // handcoll.cpp SHAPECHECK (plan 2026-10-30-live-enemy-hand-collision Task 3): the AI's ragdoll hitboxes exactly as body grab measures
 // them (NearestHitbox's walk, every geom it could measure). Read-only. Game thread. COST: one ragdoll body list + ~12 reads per geom.
-int BodyGrabRagdollHitboxes(void* ai, BodyGrabHitbox* out, int cap)
+// Stab-and-stick (test vest-23). Game thread.
+void* BodyGrabCandidate(int hand) { return (hand == 0 || hand == 1) ? g_cand[hand] : nullptr; }
+float BodyGrabSqueezeOf(int hand)
+{
+    if (hand < 0 || hand > 1) { return 0.0f; }
+    const LONG bits = InterlockedCompareExchange(&g_squeezeBits[hand], 0, 0);
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+int BodyGrabStabPick(void* b, const float p[3], int* elem, float* boneD, float* hitD, char* name, size_t n)
+{
+    if (!b || !p || !elem) { return -4; }
+    if (!BodyGrab) { return -1; }
+    if (!Resolve()) { return -2; }
+    uintptr_t vt = 0, fn = 0;
+    if (!ReadPtr(reinterpret_cast<uintptr_t>(b), &vt) || !ReadPtr(vt + 8 * kTrigActSlot, &fn) || fn != g_gd + g_rAiTrigAct) { return -5; }
+    SkelPick sk = {};
+    sk.limb = sk.child = sk.bodyIdx = -1;
+    if (!SkelLimb(b, p, &sk) || sk.ok != 1) { return -3; }
+    // the segment's parent end is the bone the segment belongs to (the upper arm owns the shoulder -> elbow line)
+    *elem = sk.limb;
+    if (boneD) { *boneD = sk.d; }
+    if (name && n) { strncpy_s(name, n, sk.name, _TRUNCATE); }
+    float hit = -1.0f;
+    void* tp = nullptr;
+    if (RagdollOf(b, &tp, false) && tp) {
+        static HitPick s_hp;   // game thread only
+        NearestHitbox(tp, p, &s_hp);
+        if (s_hp.shapes > 0 && s_hp.body) { hit = s_hp.d; }
+    }
+    if (hitD) { *hitD = hit; }
+    return 1;
+}
+// O1: the level query also gives lights, areas, sound emitters, the terrain: their control object is not at +24, "entry - 24" is foreign memory. They
+// are left out here, for every caller. Nobody loses one: the classes the callers look for (DroppedItem, the eight thrown charges, the AIs, Spikes, doors,
+// every IModelObject but the terrain) all keep it at +24 (gamedll's RTTI, 2026-12-20), and the base handed out for the others was never theirs.
+namespace {
+ctlobj::Memo g_layMemo;      // game thread, as the query
+ctlobj::Drops g_layDrops, g_layAi;   // O2: the enemy search apart
+ctlobj::Is EntryLayout(uintptr_t entry, uint32_t* offset)
+{
+    static const auto hiOf = [](uintptr_t base) {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        return base + reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<uintptr_t>(dos->e_lfanew))->OptionalHeader.SizeOfImage;
+    };
+    static const uintptr_t lo[2] = { g_gd, g_en }, hi[2] = { hiOf(g_gd), hiOf(g_en) };   // after Resolve: both set
+    const auto imageOf = [](uintptr_t a, size_t n) { return a >= lo[0] && a + n <= hi[0] ? 0 : a >= lo[1] && a + n <= hi[1] ? 1 : -1; };
+    uintptr_t vt = 0, loc = 0;
+    if (!ReadPtr(entry, &vt) || imageOf(vt, 8) < 0) { return ctlobj::Is::NoObject; }
+    ctlobj::Is is = ctlobj::Is::Unknown;
+    if (g_layMemo.Find(vt, &is, offset)) { return is; }
+    ctlobj::Locator l{};
+    const int m = ReadPtr(vt - 8, &loc) ? imageOf(loc, sizeof(l)) : -1;
+    if (m >= 0) { std::memcpy(&l, reinterpret_cast<const void*>(loc), sizeof(l)); }   // inside the image: mapped
+    is = ctlobj::Judge(true, m >= 0, l, m >= 0 ? static_cast<uint32_t>(loc - lo[m]) : 0);
+    *offset = l.offset;
+    g_layMemo.Put(vt, is, l.offset);
+    return is;
+}
+void LayoutLine()
+{
+    static ULONGLONG s_at = 0;
+    static int s_lines = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (s_at && now - s_at < 60000) { return; }
+    const ctlobj::Drops &d = g_layDrops, &a = g_layAi;
+    if (s_at && (d.Sum() || a.Sum() || a.missed) && s_lines < 30) {
+        ++s_lines;
+        LOG("bodygrab: [OBJLIST] %u lists in %.0f s: %u of %u entries left out, no objects with their control object at +24 - %u at +0 (areas, sounds, effects), %u at +16 "
+            "(lights), %u at +32 (terrain), %u further in (markers), %u no object at all | ENEMY SEARCH: %u searches, %u of %u entries left out unread (%u / %u / %u / %u / %u); "
+            "%u lists were too short, %u bodies did not fit (%d of 30 lines)", d.lists, (now - s_at) / 1000.0, d.Sum(), d.entries, d.at0, d.at16, d.at32,
+            d.far_, d.none, a.lists, a.Sum(), a.entries, a.at0, a.at16, a.at32, a.far_, a.none, a.full, a.missed, s_lines);
+    }
+    s_at = now;
+    g_layDrops = g_layAi = ctlobj::Drops{};
+}
+}  // namespace
+// test 35 (PHYSICS b1.1 report): 3 caught faults at level start came from this loop reading a level-query hit that was not an object yet.
+// Only a plausible heap pointer is read, and only a vftable inside the game DLL is followed to its IsDead slot.
+uintptr_t GdImageHi()
+{
+    static uintptr_t s_hi = 0;
+    if (!s_hi && g_gd) {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_gd);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(g_gd + static_cast<uintptr_t>(dos->e_lfanew));
+        s_hi = g_gd + nt->OptionalHeader.SizeOfImage;
+    }
+    return s_hi;
+}
+int BodyGrabAisNear(const float c[3], float r, void** out, int max)
+{
+    COSTW("AiList");   // PO4 (round 17): how often the level is asked for AIs, as ObjectList for objects
+    if (!BodyGrab || !c || !out || max <= 0 || !g_findRadius || !g_getLevel || !g_player || !Resolve()) { return 0; }
+    void* level = nullptr;
+    if (!LevelOf(g_player, &level) || !level || !QueryRadius(level, c, r)) { return 0; }
+    const int hits = static_cast<int>(g_relVec.count);
+    int n = 0;
+    unsigned missed = 0;
+    for (int i = 0; i < hits && i < 512 && (n < max || max > 2); ++i) {   // 1 or 2 asked for: only "is there one"; 64 -> 512: in a full street the first 64 were walls and lights, and an enemy was missed
+        uintptr_t e = 0, vt = 0, s37 = 0;
+        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }
+        uint32_t offset = 0;
+        const ctlobj::Is is = EntryLayout(e, &offset);   // O2: first what it is, then "entry - 24" (every AI class keeps its control object at +24)
+        ++g_layAi.entries;
+        if (!ctlobj::Keep(is)) { g_layAi.Note(is, offset); continue; }
+        const uintptr_t a = e - kCtlObjOff;
+        if (!PlausibleObj(a) || !ReadPtr(a, &vt) || vt < g_gd || vt >= GdImageHi() || !ReadPtr(vt + 8 * kIsDeadSlot, &s37) ||
+            s37 != g_gd + g_rIsDead) { continue; }
+        if (n >= max) { ++missed; continue; }
+        out[n++] = reinterpret_cast<void*>(a);
+    }
+    ++g_layAi.lists;
+    if (missed) { ++g_layAi.full; g_layAi.missed += missed; }
+    LayoutLine();
+    return n;
+}
+int BodyGrabObjectsNear(const float c[3], float r, uintptr_t* out, int max)
+{
+    COSTW("ObjectList");
+    if (!BodyGrab || !c || !out || max <= 0 || !g_findRadius || !g_getLevel || !g_player || !Resolve()) { return 0; }
+    void* level = nullptr;
+    if (!LevelOf(g_player, &level) || !level || !QueryRadius(level, c, r)) { return 0; }
+    const int hits = static_cast<int>(g_relVec.count);
+    int n = 0;
+    for (int i = 0; i < hits && i < 512 && n < max; ++i) {   // test 28: 128 -> 512 (a street holds hundreds of geometry pieces)
+        uintptr_t e = 0;
+        if (!ReadPtr(reinterpret_cast<uintptr_t>(g_relVec.data) + 8 * static_cast<uintptr_t>(i), &e) || !PlausibleObj(e)) { continue; }   // test 7 19:54:54: the list held 0x13F / 0x140 - no object
+        uint32_t offset = 0;
+        const ctlobj::Is is = EntryLayout(e, &offset);
+        ++g_layDrops.entries;
+        if (!ctlobj::Keep(is)) { g_layDrops.Note(is, offset); continue; }
+        out[n++] = e - kCtlObjOff;
+    }
+    ++g_layDrops.lists;
+    LayoutLine();
+    return n;
+}
+// The HIGGS layer (physworld.cpp, test vest-25): the movable physics body of `obj` - a corpse's / a fallen enemy's ragdoll, a severed
+// limb or a single-body prop (PhysicsBind's ragdoll, else its single body - the grab's own chain) - nearest pt. 1 = found (its index,
+// world centre, mass); 0 = nothing movable (a standing enemy, static); -1 = not ready / a fault. Game thread.
+namespace {
+bool BodyAt(void* p, int i, void** out)
+{
+    __try {
+        const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(p);
+        const int n = reinterpret_cast<CountFn>(*reinterpret_cast<const uintptr_t*>(vt + kPCountOff))(p);
+        if (i < 0 || i >= n || n > kMaxBodies) { *out = nullptr; return true; }
+        *out = reinterpret_cast<VFnI>(*reinterpret_cast<const uintptr_t*>(vt + kPBodyOff))(p, static_cast<unsigned>(i));
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+}  // namespace
+bool BodyGrabIsAi(void* obj)
+{
+    uintptr_t vt = 0, s37 = 0;
+    // test 7 (dlvr_crash.log 19:54:54): an impact scan handed in 0x128 (a field of a null object) - caught, but not to be read at all
+    return reinterpret_cast<uintptr_t>(obj) >= 0x10000 && Resolve() && ReadPtr(reinterpret_cast<uintptr_t>(obj), &vt) && ReadPtr(vt + 8 * kIsDeadSlot, &s37) && s37 == g_gd + g_rIsDead;
+}
+int BodyGrabBodyNear(void* obj, const float pt[3], int* bodyIndex, float pos[3], float* mass)
+{
+    if (!obj || !pt || !BodyGrab || !Resolve()) { return -1; }
+    void* p = nullptr;
+    if (!RagdollOf(obj, &p, true)) { return -1; }
+    if (!p) { return 0; }
+    void* body = nullptr;
+    if (!NearestBody(p, pt, &body)) { return -1; }
+    if (!body) { return 0; }
+    int idx = -1, cnt = 0;
+    float m = 0.0f, bp[3] = {};
+    if (!BodyIndex(p, body, &idx, &cnt) || idx < 0 || !BodyMass(body, &m) || !(m > 0.0f) || !BodyPos(body, bp) || !Finite3(bp)) { return 0; }
+    if (bodyIndex) { *bodyIndex = idx; }
+    if (pos) { pos[0] = bp[0]; pos[1] = bp[1]; pos[2] = bp[2]; }
+    if (mass) { *mass = m; }
+    return 1;
+}
+// Push body `bodyIndex` of obj's physics (as BodyGrabBodyNear found it) with `force` (N) at world point pt, for the next step. A resting
+// body drops weak forces (rg12): the force is raised to its wake threshold. False = refused / a fault.
+bool BodyGrabPushBody(void* obj, int bodyIndex, const float pt[3], const float force[3])
+{
+    if (!obj || !pt || !force || !BodyGrab || !Resolve() || !Finite3(force) || !Finite3(pt)) { return false; }
+    void* p = nullptr;
+    void* body = nullptr;
+    if (!RagdollOf(obj, &p, true) || !p || !BodyAt(p, bodyIndex, &body) || !body) { return false; }
+    float m = 0.0f;
+    if (!BodyMass(body, &m) || !(m > 0.0f)) { return false; }
+    bool resting = false;
+    float thr = -1.0f;
+    WakeState(body, m, &resting, &thr);
+    float f[3] = { force[0], force[1], force[2] };
+    const float fl = Len3(f);
+    if (resting && thr > 0.0f && fl > 1e-4f && fl < thr * 1.1f) {
+        const float k = thr * 1.1f / fl;
+        for (float& x : f) { x *= k; }
+    }
+    return AddForce(body, f, pt);
+}
+// Round A (impact.cpp): the velocity (m/s, world) and centre of body `bodyIndex` of obj's physics - IPhBody::GetPointVel at its centre.
+bool BodyGrabBodyVel(void* obj, int bodyIndex, float pos[3], float vel[3])
+{
+    if (!obj || !pos || !vel || !BodyGrab || !Resolve()) { return false; }
+    void* p = nullptr;
+    void* body = nullptr;
+    if (!RagdollOf(obj, &p, true) || !p || !BodyAt(p, bodyIndex, &body) || !body) { return false; }
+    float c[3], v[3];
+    if (!BodyPos(body, c) || !Finite3(c) || !BodyVec(g_getPointVel, body, c, v) || !Finite3(v)) { return false; }
+    for (int k = 0; k < 3; ++k) { pos[k] = c[k]; vel[k] = v[k]; }
+    return true;
+}
+// Round C (heavyprop.cpp): the IPhBody* of body `bodyIndex` of obj's physics (null = none / a fault). Game thread.
+void* BodyGrabBodyPtr(void* obj, int bodyIndex)
+{
+    if (!obj || !BodyGrab || !Resolve()) { return nullptr; }
+    void* p = nullptr;
+    void* body = nullptr;
+    if (!RagdollOf(obj, &p, true) || !p || !BodyAt(p, bodyIndex, &body)) { return nullptr; }
+    return body;
+}
+// Round C: the object's main physics config (PhysicsBind vfunc +208, the game's idiom) - its pending EPhysics type and whether a
+// physics object runs on it. 1 = a config read, 0 = no config (level geometry / no physics at all), -1 = a fault.
+int BodyGrabPhysProbe(void* obj, unsigned* pending, bool* running)
+{
+    if (pending) { *pending = 0; }
+    if (running) { *running = false; }
+    if (!obj || !BodyGrab || !Resolve() || !g_physicsBind) { return -1; }
+    void* cfg = nullptr;
+    if (!ConfigOf(obj, &cfg)) { return -1; }
+    if (!cfg) { return 0; }
+    uint32_t pend = 0;
+    uintptr_t phys = 0;
+    if (!ReadU32(reinterpret_cast<uintptr_t>(cfg) + kCfgPendingOff, &pend) || !ReadPtr(reinterpret_cast<uintptr_t>(cfg) + kCfgPhysOff, &phys)) {
+        return -1;
+    }
+    if (pending) { *pending = pend; }
+    if (running) { *running = phys != 0; }
+    return 1;
+}
+// Round C: the game's own wake for an object whose physics is not running - IPhysicsConfig::StartPhysics on its main config, exactly
+// what a physics object does when it appears with m_EnableOnAppear (gamedll +119D0B8: PhysicsBind -> vfunc +0xD0 -> StartPhysics).
+// Only a single-body (4) or ragdoll (2) config. 1 = started (a physics object now runs), 0 = not applicable (*why), -1 = a fault.
+int BodyGrabWakePhysics(void* obj, const char** why)
+{
+    const char* w = nullptr;
+    int r = 0;
+    unsigned pend = 0;
+    bool running = false;
+    const int pr = BodyGrabPhysProbe(obj, &pend, &running);
+    if (pr < 0) { w = "the config read faulted"; r = -1; }
+    else if (pr == 0) { w = "no physics config - level geometry, nothing to free"; }
+    else if (running) { w = "its physics already runs"; }
+    else if (pend != kSingleType && pend != kRagdollType) { w = "its config is neither a single body nor a ragdoll"; }
+    else if (!g_startPhysics) { w = "StartPhysics unresolved"; r = -1; }
+    else {
+        void* cfg = nullptr;
+        void* ret = nullptr;
+        if (!ConfigOf(obj, &cfg) || !cfg || !CallStartPhysics(cfg, &ret)) { w = "StartPhysics faulted"; r = -1; }
+        else {
+            bool now = false;
+            BodyGrabPhysProbe(obj, nullptr, &now);
+            w = now ? "started from its own config" : "StartPhysics returned but no physics object yet (queued)";
+            r = now ? 1 : 0;
+        }
+    }
+    if (why) { *why = w; }
+    return r;
+}
+// 1 = a dead AI, 0 = alive, -1 = not an AI / unreadable.
+int BodyGrabAiDead(void* obj)
+{
+    if (!BodyGrabIsAi(obj)) { return -1; }
+    bool dead = false;
+    return CallIsDead(obj, &dead) ? (dead ? 1 : 0) : -1;
+}
+bool BodyGrabBodyId(void* b, int* id) { return b && id && CallGetId(static_cast<char*>(b) + kGsoOff, id); }
+bool BodyGrabBodyAlive(void* b, int id) { return StillInEngine(static_cast<char*>(b) + kGsoOff, id); }
+
+static int HitboxesOf(void* ai, BodyGrabHitbox* out, int cap, bool single)
 {
     if (!ai || !out || cap <= 0) { return -4; }
     if (!BodyGrab) { return -1; }
     if (!Resolve()) { return -2; }
     void* p = nullptr;
-    if (!RagdollOf(ai, &p, false) || !p) { return -3; }
+    if (!RagdollOf(ai, &p, single) || !p) { return -3; }
     static HitPick s_hp;   // game thread only (its recs are ~2.5 KB)
     const float farPt[3] = { 1.0e6f, 1.0e6f, 1.0e6f };
     NearestHitbox(p, farPt, &s_hp);
@@ -2555,6 +2914,53 @@ int BodyGrabRagdollHitboxes(void* ai, BodyGrabHitbox* out, int cap)
         for (int k = 0; k < 4; ++k) { o.q[k] = r.q[k]; }
     }
     return n;
+}
+
+int BodyGrabRagdollHitboxes(void* ai, BodyGrabHitbox* out, int cap) { return HitboxesOf(ai, out, cap, false); }
+int BodyGrabObjectHitboxes(void* obj, BodyGrabHitbox* out, int cap) { return HitboxesOf(obj, out, cap, true); }
+
+// What a prop really collides as - the class names of its body's geoms (RTTI), once per mesh. Test 43's question: bucket_a / bucket_b have a
+// second shape in their mesh file that is ONE solid cylinder; if that is the one a loose bucket gets, nothing can lie in it.
+static bool GeomClassName(unsigned vtRva, char* out, size_t n)
+{
+    out[0] = 0;
+    if (!vtRva || !g_en) { return false; }
+    __try {
+        const uintptr_t col = *reinterpret_cast<const uintptr_t*>(g_en + vtRva - 8);
+        const unsigned* c = reinterpret_cast<const unsigned*>(col);   // x64: signature 1, offset, cdOffset, type, hierarchy, self (RVAs)
+        if (!col || c[0] != 1 || g_en + c[5] != col) { return false; }
+        const char* nm = reinterpret_cast<const char*>(g_en + c[3] + 16);
+        size_t k = 0;
+        for (; k + 1 < n && nm[k] > ' ' && nm[k] <= '~'; ++k) { out[k] = nm[k]; }
+        out[k] = 0;
+        return k > 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return false; }
+}
+void BodyGrabLogShapes(void* obj, const char* mesh)
+{
+    static char s_said[64][64];
+    static int s_n = 0;
+    if (!obj || !mesh || !mesh[0] || !BodyGrab || s_n >= 64) { return; }
+    for (int i = 0; i < s_n; ++i) { if (!std::strncmp(s_said[i], mesh, 63)) { return; } }
+    if (!Resolve()) { return; }
+    void* p = nullptr;
+    if (!RagdollOf(obj, &p, true) || !p) { return; }
+    strncpy_s(s_said[s_n++], mesh, _TRUNCATE);
+    static HitPick s_hp;   // game thread only
+    const float farPt[3] = { 1.0e6f, 1.0e6f, 1.0e6f };
+    NearestHitbox(p, farPt, &s_hp);
+    char t[700] = {};
+    int at = 0;
+    for (int i = 0; i < s_hp.nrec && i < 6; ++i) {
+        const HitPick::Rec& r = s_hp.recs[i];
+        char nm[80];
+        if (!GeomClassName(r.vtRva, nm, sizeof(nm))) { std::snprintf(nm, sizeof(nm), "class at +%X", r.vtRva); }
+        const int k = std::snprintf(t + at, sizeof(t) - at, "%s%s", at ? ", " : "", nm);
+        if (k < 0 || at + k >= static_cast<int>(sizeof(t))) { break; }
+        at += k;
+    }
+    LOG("[PROP-SHAPE] '%s': %d bodies, %d collision shape(s): %s", mesh, s_hp.bodies, s_hp.nrec, at ? t : "none read");
 }
 
 void BodyGrabPublishSqueeze(int hand, float squeeze)
@@ -2599,10 +3005,25 @@ bool BodyGrabIsRelict(void* obj)
 // The camouflage gesture (camogesture.cpp). Game thread: what hand `hand` holds now - the corpse AI or the severed limb (relict) the
 // held grab started on (re-validated by Drive every update, before CamoGestureTick runs in the same tail). A LIVE knocked-down enemy
 // (BodyGrabBeginLive) is not a corpse: nullptr. COST: three reads.
+// test 38 (PHYSICS B5): the LIVE enemy a hand holds (a knocked-down enemy pushgrab handed to the grab), or null. side 0 RIGHT / 1 LEFT
+// (the rig's order, as BodyGrabHandPin / PhysAttachHandPoint). Any thread; a plain read of the grab state.
+void* BodyGrabHeldLiveAi(int side)
+{
+    if (side < 0 || side > 1) { return nullptr; }
+    const int h = side == 0 ? 1 : 0;
+    if (!g_g[h].active || !g_g[h].live) { return nullptr; }
+    return g_g[h].ai;
+}
 void* BodyGrabHeldObject(int hand, bool* relict)
 {
     if (relict) { *relict = false; }
-    if (hand < 0 || hand > 1 || !g_g[hand].active || g_g[hand].live) { return nullptr; }
+    if (hand < 0 || hand > 1) { return nullptr; }
+    if (!g_g[hand].active) {   // H2 (PHYSICS, 2026-12-15): a limb in the prop hold is held too
+        void* const limb = HeavyPropHeldLimb(hand == 0 ? 1 : 0);
+        if (limb && relict) { *relict = true; }
+        return limb;
+    }
+    if (g_g[hand].live) { return nullptr; }
     if (relict) { *relict = g_g[hand].relict; }
     return g_g[hand].ai;
 }

@@ -1,6 +1,7 @@
 // Standalone unit test for src/src/ovr2xr/holster_logic.h - NOT part of the DLL build.
 // docs/superpowers/plans/2026-09-29-shoulder-holster.md Task 1. Exit code = number of failures.
 #include "holster_logic.h"
+#include "weaponholster_logic.h"
 
 #include <cmath>
 #include <cstdio>
@@ -1062,8 +1063,127 @@ static void posture_lines_implausible()
     CHECK(b.source == 0 && Near(b.seatEyeM, 1.33f, 1e-6f));
 }
 
+static void weapon_holster_interactions()
+{
+    namespace wh = dlvr::weaponholster;
+    {
+        const float centre[3] = { -0.15f, -0.15f, 0.1f };
+        const float hand[3] = { -0.20f, -0.05f, 0.15f };
+        const float offset[3] = { -0.05f, 0.10f, 0.05f };
+        CHECK(wh::DistanceSquared(hand, centre, offset) < 0.000001f);
+        const float noOffset[3] = {};
+        CHECK(wh::DistanceSquared(hand, centre, noOffset) > 0.01f);
+        const float radii[4] = { 0.15f, 0.15f, 0.12f, 0.12f };
+        const float left[4] = { 0.0025f, 0.0625f, 1.0f, 1.0f };
+        const float right[4] = { 0.0625f, 0.0025f, 1.0f, 1.0f };
+        const float outside[4] = { 0.04f, 0.04f, 0.04f, 0.04f };
+        CHECK(wh::NearestZone(left, radii) == 0);
+        CHECK(wh::NearestZone(right, radii) == 1);
+        CHECK(wh::NearestZone(outside, radii) == -1);
+    }
+    {
+        const float position[3] = { 0.1f, -0.2f, 0.3f };
+        const float angles[3] = { 0.0f, 0.0f, 180.0f };
+        float m[12];
+        wh::ModelTransform(position, angles, m);
+        CHECK(std::fabs(m[0] + 1.0f) < 0.0001f && std::fabs(m[5] + 1.0f) < 0.0001f);
+        CHECK(std::fabs(m[10] - 1.0f) < 0.0001f);
+        CHECK(m[3] == position[0] && m[7] == position[1] && m[11] == position[2]);
+    }
+    wh::GripState grip;
+    CHECK(wh::StepGrip(grip, true, true, 1).request == -1);
+    CHECK(!wh::StepGrip(grip, true, true, 1).owned);
+    wh::StepGrip(grip, true, false, -1);
+    for (int i = 0; i < 4; ++i) {
+        const wh::GripResult press = wh::StepGrip(grip, true, true, i);
+        CHECK(press.owned && press.request == i);
+        CHECK(wh::StepGrip(grip, false, false, -1).owned);
+        CHECK(wh::StepGrip(grip, true, true, i).request == -1);
+        CHECK(wh::StepGrip(grip, true, true, -1).owned);
+        CHECK(!wh::StepGrip(grip, true, false, -1).owned);
+    }
+    CHECK(wh::DecideHand(false, false, true) == wh::Action::Store);
+    CHECK(wh::DecideHand(true, true, true) == wh::Action::Draw);
+    CHECK(wh::DecideHand(true, true, false) == wh::Action::Draw);          // the left hand: empty = nothing selected
+    CHECK(wh::DecideHand(true, false, true) == wh::Action::RefuseOccupied);
+    CHECK(wh::DecideHand(false, true, true) == wh::Action::RefuseEmpty);
+    CHECK(wh::DecideHand(false, true, false) == wh::Action::RefuseEmpty);
+    CHECK(wh::ResolveExternalSelection(false, false, true, false) == wh::ExternalSelection::None);
+    CHECK(wh::ResolveExternalSelection(true, false, true, false) == wh::ExternalSelection::RestoreRight);
+    CHECK(wh::ResolveExternalSelection(true, false, false, false) == wh::ExternalSelection::Wait);
+    CHECK(wh::ResolveExternalSelection(true, false, true, true) == wh::ExternalSelection::Wait);
+    CHECK(wh::ResolveExternalSelection(false, true, true, false) == wh::ExternalSelection::ClearLeft);
+    for (int slot = 0; slot < wh::kTargets; ++slot) {
+        for (int hand = 0; hand < 2; ++hand) {
+            int s2 = -1, h2 = -1;
+            CHECK(wh::DecodeRequest(wh::EncodeRequest(slot, hand), &s2, &h2) && s2 == slot && h2 == hand);
+        }
+    }
+    {
+        int s2 = 0, h2 = 0;
+        CHECK(!wh::DecodeRequest(0, &s2, &h2) && !wh::DecodeRequest(2 * wh::kTargets + 1, &s2, &h2));
+    }
+    // test 33: the chest pistol (4 / 5) and the belts (6 / 7)
+    {
+        int a = -1, b = -1;
+        CHECK(wh::VestSlotsOf(wh::kChestLeft, &a, &b) && a == 0 && b == 2);
+        CHECK(wh::VestSlotsOf(wh::kChestRight, &a, &b) && a == 1 && b == 3);
+        CHECK(wh::VestSlotsOf(wh::kBeltLeft, &a, &b) && a == 5 && b == -1);
+        CHECK(wh::VestSlotsOf(wh::kBeltRight, &a, &b) && a == 6 && b == -1);
+        CHECK(!wh::VestSlotsOf(0, &a, &b) && !wh::VestSlotsOf(3, &a, &b) && !wh::VestSlotsOf(wh::kSatchel, &a, &b));
+        for (int v = 0; v < 7; ++v) {   // every vest slot maps back to the pistol slot that covers it (the pouch to none)
+            const int w = wh::PistolSlotOfVest(v);
+            if (v == 4) { CHECK(w == -1); continue; }
+            CHECK(wh::VestSlotsOf(w, &a, &b) && (a == v || b == v));
+        }
+        CHECK(wh::SlotEligible(0, false, -1, false));                        // a shoulder: always
+        CHECK(wh::SlotEligible(wh::kChestLeft, true, -1, false));            // occupied: a draw
+        CHECK(!wh::SlotEligible(wh::kChestLeft, false, -1, true));           // empty hand at a free chest column: the vest's
+        CHECK(!wh::SlotEligible(wh::kBeltRight, false, 21, true));           // a rifle: refused
+        CHECK(wh::SlotEligible(wh::kBeltRight, false, wh::kPistolType, true));
+        CHECK(!wh::SlotEligible(wh::kChestRight, false, wh::kPistolType, false));   // a vest item sits there
+        const float dsq[8] = { 1e9f, 1e9f, 1e9f, 1e9f, 1e9f, 1e9f, 0.0001f, 1e9f };
+        const float r[8] = { 0.15f, 0.15f, 0.15f, 0.15f, 0.12f, 0.12f, 0.13f, 0.13f };
+        CHECK(wh::NearestZone(dsq, r, wh::kSlots) == wh::kBeltLeft);
+        CHECK(wh::NearestZone(dsq, r) == -1);                                // the old 4-slot call never sees the belts
+    }
+    {   // WEAPONS HO1: a press that can do something reaches further (distances of test 16)
+        const float r[8] = { 0.15f, 0.20f, 0.15f, 0.15f, 0.12f, 0.12f, 0.13f, 0.13f };
+        bool full[8] = { false, true, false, true, false, false, false, true };
+        auto pick = [&](int slot, float m, int slot2, float m2, bool holds) {
+            float d[8];
+            for (float& x : d) { x = 1e9f; }
+            d[slot] = m * m;
+            if (slot2 >= 0) { d[slot2] = m2 * m2; }
+            return wh::PickForPress(d, r, full, holds, wh::kSlots);
+        };
+        CHECK(pick(1, 0.19f, -1, 0, false).slot == 1 && !pick(1, 0.19f, -1, 0, false).reach);   // inside: as before
+        CHECK(pick(1, 0.242f, -1, 0, false).slot == 1 && pick(1, 0.242f, -1, 0, false).reach);  // 16:22:52
+        CHECK(pick(3, 0.196f, -1, 0, false).slot == 3);                                          // 16:46:27
+        CHECK(pick(1, 0.311f, -1, 0, false).slot == -1);                                         // 16:23:42, a climb
+        CHECK(pick(1, 0.242f, -1, 0, true).slot == -1);                                          // a full hand at a full slot: no further
+        CHECK(pick(0, 0.190f, -1, 0, true).slot == 0);                                           // 16:44:41: a weapon in the hand, a free slot
+        CHECK(pick(0, 0.190f, -1, 0, false).slot == -1);                                         // an empty hand at a free slot: no further
+        CHECK(pick(0, 0.14f, 1, 0.24f, false).slot == 1);                                        // the free slot leaves it to the full one in reach
+        CHECK(pick(0, 0.14f, -1, 0, false).slot == 0 && !pick(0, 0.14f, -1, 0, false).reach);    // none in reach: as before
+        CHECK(pick(1, 0.15f, 0, 0.20f, true).slot == 0);                                         // a weapon in the hand: the free one
+        CHECK(pick(7, 0.147f, -1, 0, false).slot == 7 && pick(7, 0.18f, -1, 0, false).slot == -1);   // 16:45:03: the belt's smaller step
+    }
+    CHECK(wh::StepHold(false, true, false, true) == wh::HoldStep::None);
+    CHECK(wh::StepHold(true, true, true, true) == wh::HoldStep::None);
+    CHECK(wh::StepHold(true, true, false, true) == wh::HoldStep::Drop);
+    CHECK(wh::StepHold(true, false, false, true) == wh::HoldStep::None);   // grip unknown: never a drop
+    CHECK(wh::StepHold(true, true, false, false) == wh::HoldStep::Disarm);
+    {
+        wh::GripState g;
+        wh::StepGrip(g, true, false, -1);
+        CHECK(wh::StepGrip(g, true, true, wh::kSatchel).request == wh::kSatchel);
+    }
+}
+
 int main()
 {
+    weapon_holster_interactions();
     align_hand_on_ring_any_bearing();
     align_near_axis_uses_fallback();
     shoulder_front_of_face_excluded();

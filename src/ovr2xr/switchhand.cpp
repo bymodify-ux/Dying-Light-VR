@@ -41,6 +41,8 @@
 
 namespace dlvr {
 
+bool SwitchUseByHand = true;   // switch_use_by_hand (test 7 BLOCKER: the school keys): a grip inside a plain switch runs its use
+
 namespace {
 
 namespace sh = switchhand;
@@ -1515,6 +1517,73 @@ void SwitchHandTick(const bool padOwned[2], const bool owns[2])
             }
         } else {
             SetPin(side, nullptr, 0);
+        }
+    }
+    // USE BY HAND (test 7 BLOCKER, Jay: "the keys not being grabbable, vital to the mission ... ensure the fix applies to other
+    // controller schemes"): the school keys are a PhysicalSwitchDI ('wardrobe_opened_a', "TriggerUse") with no handle to swing - the
+    // game offers X only while the camera ray picks it (3 s from afar in test 7, never with the hand at the shelf). Any gathered switch
+    // that is no table row: a grip closing INSIDE its world box (+kUseMarginM) runs the game's own execute with the game's own action,
+    // once, if the game's CanExecute agrees. The grip is on every controller. The hand only buzzes lightly on entering such a box.
+    if (SwitchUseByHand) {
+        constexpr float kUseMarginM = 0.10f;
+        static bool s_prev[2] = {}, s_inside[2] = {};
+        static void* s_last = nullptr;
+        static ULONGLONG s_lastMs = 0;
+        for (int side = 0; side < 2; ++side) {
+            float sq = 0.0f;
+            const bool down = GetControllerSqueeze(side == 0 ? kRightHand : kLeftHand, sq) && sq >= kGrip;
+            const bool edge = down && !s_prev[side];
+            s_prev[side] = down;
+            if (!haveHw[side] || g_h[side].sw >= 0 || g_h[side].trap >= 0) { s_inside[side] = false; continue; }
+            void* best = nullptr;
+            float bestD = 1e9f;
+            for (int k = 0; k < np; ++k) {
+                void* o = pub[k];
+                if (!o || CachedSlot(o) >= 0 || !IsSwitchVt(o)) { continue; }
+                float b[6];
+                if (!LidObjWorldBox(o, b)) { continue; }
+                const float* p = hw[side];
+                float d2 = 0.0f;
+                for (int a = 0; a < 3; ++a) {
+                    const float lo = b[a] - kUseMarginM, hi = b[a + 3] + kUseMarginM;
+                    const float e = p[a] < lo ? lo - p[a] : p[a] > hi ? p[a] - hi : 0.0f;
+                    d2 += e * e;
+                }
+                if (d2 == 0.0f) {
+                    const float c[3] = { (b[0] + b[3]) * 0.5f, (b[1] + b[4]) * 0.5f, (b[2] + b[5]) * 0.5f };
+                    const float dc = Dist3(c, p);
+                    if (dc < bestD) { bestD = dc; best = o; }
+                }
+            }
+            if (best && !s_inside[side] && RigTwoHandHaptic > 0.0f) { PulseController(side == 0 ? kRightHand : kLeftHand, RigTwoHandHaptic * 0.5f, 20); }
+            s_inside[side] = best != nullptr;
+            if (!best || !edge) { continue; }
+            if (padOwned[side] || owns[side]) { continue; }
+            if (best == s_last && now - s_lastMs < 1000) { continue; }
+            void* const player = g_player;
+            UseInfo info;
+            FillInfo(&info, player);
+            int act = -1;
+            const bool actOk = player && SafeAction(best, &info, &act);
+            bool ce = false;
+            FillInfo(&info, player);
+            const bool ceOk = actOk && SafeCanExecute(best, &info, act, &ce);
+            const int s0 = State(best);
+            bool called = false;
+            if (ceOk && ce) { FillInfo(&info, player); called = SafeExecute(player, best, &info); }
+            s_last = best;
+            s_lastMs = now;
+            if (called && RigTwoHandHaptic > 0.0f) { PulseController(side == 0 ? kRightHand : kLeftHand, RigTwoHandHaptic, 40); }
+            char mesh[96] = {};
+            SafeMeshName(best, mesh, sizeof(mesh));
+            static LONG s_useN = 0;
+            if (InterlockedIncrement(&s_useN) <= 40) {
+                // [PROBE: SWITCHHAND] gate=switch_use_by_hand  site=HEADSET  log-only=no
+                LOG("switchhand: [SWITCHHAND] USE BY HAND %s hand: switch %p mesh '%s' (the grip inside its box, %.2f m from its centre): action %d%s, "
+                    "CanExecute %s, execute %s, state %d -> %d", kSideName[side], best, mesh, bestD, act, actOk ? "" : " (*** NOT READ ***)",
+                    !ceOk ? "*** NOT READ ***" : ce ? "1" : "0 (the game refuses now)", called ? "called" : (ceOk && ce) ? "*** FAULTED ***" : "not called",
+                    s0, State(best));
+            }
         }
     }
     // a held switch stays in the ready set while the game still offers its press: its pick stays nulled, so X cannot start the game's

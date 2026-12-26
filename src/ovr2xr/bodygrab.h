@@ -7,10 +7,14 @@
 // The kSettings rows are in ovr2xr.cpp beside the loot_* rows (plan Task 5). The bodies come from looting.cpp's gather and the
 // press from its machine; since 2026-12-04 (trace 20261204_1405) those run while loot_by_hand OR body_grab - loot_by_hand is not needed.
 #pragma once
+#include <cstdint>
 
 namespace dlvr {
 
 extern bool  BodyGrab;           // body_grab - master. DEFAULT ON (was OFF, Tier C).
+extern bool  BodyGrabHandOnMesh; // body_grab_hand_on_mesh - the drawn hand rides the grabbed point (test 34)
+// boneblend's hand pin chain (HandPinAny): a hand dragging a body / limb is drawn on the grabbed point. side: 0 right, 1 left.
+bool BodyGrabHandPin(int side, float pos[3], float rot[9], int* mode);
 extern float BodyGrabReachM;     // body_grab_reach_m - hand to the body's box for a grab away from the torso
 extern float BodyGrabHz;         // body_grab_hz - the spring's natural frequency
 extern float BodyGrabDamping;    // body_grab_damping - damping ratio (1 = critical)
@@ -42,6 +46,8 @@ bool BodyGrabHandActive(int hand);
 // The camouflage gesture (camogesture.cpp, plan 2026-11-07-camouflage-gesture). Game thread: the corpse AI or severed limb the hand
 // holds now (nullptr = none, or a LIVE knocked-down enemy - never a corpse); *relict = it is a severed limb.
 void* BodyGrabHeldObject(int hand, bool* relict);
+// test 38 (PHYSICS B5): the live (knocked-down) enemy the hand holds, or null. side 0 RIGHT / 1 LEFT (rig order). Any thread.
+void* BodyGrabHeldLiveAi(int side);
 // Any thread: an object's engine id (IGSObject at +40). False = not resolved yet / fault.
 bool BodyGrabObjectId(void* obj, int* id);
 // Game thread: is `obj` still the engine's live object with `id` (the engine's id lookup; obj's memory is not read)?
@@ -55,6 +61,36 @@ struct BodyGrabHitbox { int body; int shape; float c[3]; float q[4]; float prm[3
 // The AI's ragdoll hitboxes as body grab measures them, up to cap. Returns the count, or -1 body_grab=0, -2 body grab not READY,
 // -3 no ragdoll (or a fault), -4 bad arguments. Game thread only.
 int BodyGrabRagdollHitboxes(void* ai, BodyGrabHitbox* out, int cap);
+// The same for any object, a single body too (H1 / H2, 2026-12-15): a severed limb's boxes. Not a cylinder (a bucket, a barrel): 0 then.
+int BodyGrabObjectHitboxes(void* obj, BodyGrabHitbox* out, int cap);
+// Log [PROP-SHAPE] once per mesh: the collision classes a prop really has. Read-only. Game thread.
+void BodyGrabLogShapes(void* obj, const char* mesh);
+// Stab-and-stick (test vest-23), game thread. The body looting published as nearest the hand (null = none); the hand's grip squeeze;
+// the bone of AI `b` nearest the point p (element, the point's distance to that bone's segment, to the nearest ragdoll hitbox's
+// surface - <= 0 inside, -1 no ragdoll - and the bone's name): 1 ok, -1 body_grab off, -2 not ready, -3 no skeleton, -4 bad args,
+// -5 not an AI. Its engine id and whether it is still alive.
+void* BodyGrabCandidate(int hand);
+float BodyGrabSqueezeOf(int hand);
+int BodyGrabStabPick(void* b, const float p[3], int* elem, float* boneD, float* hitD, char* name, size_t n);
+bool BodyGrabBodyId(void* b, int* id);
+// The HIGGS layer (physworld.cpp): obj's movable physics body nearest pt (ragdoll / severed limb / single-body prop): 1 found, 0 none,
+// -1 not ready. And a force (N) on that body at pt for the next step (a resting body's threshold is met). Game thread.
+bool BodyGrabIsAi(void* obj);
+// Round A (impact.cpp): body `bodyIndex`'s centre and velocity (IPhBody::GetPointVel); an AI's dead flag (1 dead, 0 alive, -1 unknown).
+bool BodyGrabBodyVel(void* obj, int bodyIndex, float pos[3], float vel[3]);
+int BodyGrabAiDead(void* obj);
+// Round C (heavyprop.cpp): a body's IPhBody*, the main physics config's state, and the game's own wake (StartPhysics). Game thread.
+void* BodyGrabBodyPtr(void* obj, int bodyIndex);
+int BodyGrabPhysProbe(void* obj, unsigned* pending, bool* running);   // 1 read, 0 no config, -1 fault
+int BodyGrabWakePhysics(void* obj, const char** why);                  // 1 started, 0 not applicable, -1 fault   // an AI / HumanAI (the IsDead slot test BodyGrabAisNear uses)
+int BodyGrabBodyNear(void* obj, const float pt[3], int* bodyIndex, float pos[3], float* mass);
+bool BodyGrabPushBody(void* obj, int bodyIndex, const float pt[3], const float force[3]);
+// The AIs (alive or dead) within r of c, up to max (the engine's radius query). Game thread.
+int BodyGrabAisNear(const float c[3], float r, void** out, int max);
+// The objects the radius query returns (their base, control object - 24), up to max. Game thread. O1: without the entries whose class keeps its control
+// object elsewhere (lights, areas, sound emitters, the terrain - ctlobj_logic.h): that base is not theirs.
+int BodyGrabObjectsNear(const float c[3], float r, uintptr_t* out, int max);
+bool BodyGrabBodyAlive(void* b, int id);
 // Pad thread, every poll the hand is mapped: the hand's world point and its time (looting.cpp NowS, QPC seconds), seqlocked. Tick
 // drives toward the newest sample and derives the hand's velocity from successive ones.
 // `rot` = the hand's world rotation (x, y, z, w) - the severed-limb rotation hold turns the limb with it.

@@ -61,6 +61,8 @@ bool HandCarryObjectOrigin(const HandCarry& c, float out[3]);
 // onModel / onElem and set its local = `drawn`. False = refused / faulted, nothing changed (the reason is logged, first per reason).
 // COST: 6 export calls, once per take.
 bool HandCarryTakeWorld(HandCarry& c, void* obj, void* onModel, int onElem, const float drawn[12]);
+// Changes the local transform of a world carry without composing a home transform.
+bool HandCarrySetWorldLocal(HandCarry& c, const float drawn[12]);
 // Detach to the world keeping its world matrix (DetachFromParent(true) - a DroppedItem's own OnDetached restarts its physics), then,
 // when `world` is given, SetWorldXform(world). c.active = false. False = a fault (the carry is forgotten). COST: 1-2 export calls, once.
 // A faulted detach is tried once more at once (trace 20261126_1800). `detached` (optional): true once the detach returned - the object is
@@ -71,5 +73,21 @@ bool HandCarryWorldTakeReady();
 // True = the carried world object is no longer the live object the engine knows by its id (FindObjectByID on the player's IGSObject),
 // or it left onElem: forget it, call nothing on it. COST: 2 export calls - per tick while carried (replaces HandCarryStillOn's one).
 bool HandCarryObjectGone(const HandCarry& c, void* player);
+// Test vest-23 (stage 4, airborne items): an object's engine id, and whether it is still the live object for that id (no read of
+// obj's own memory). Game thread.
+bool HandCarryObjIdOf(void* obj, int* id);
+bool HandCarryObjLive(void* player, void* obj, int id);
+// Stab pull-out (blend-1.2, 2026-12-13): the mesh element obj hangs off (-1 = none), its world matrix (3x4 row-major), and ADOPT an
+// object the GAME already attached to onModel / onElem (a weapon the game's own throw lodged in a body) as a world carry - nothing is
+// called on it but the id read; HandCarryReleaseWorld detaches it later. Game thread. COST: one export call each.
+bool HandCarryParentElemOf(void* obj, int* elem);
+bool HandCarryObjWorld(void* obj, float m[12]);
+// U0b (the UV lamp probe): set any engine object's world xform (SEH-guarded). false = not ready / a fault.
+bool HandCarryObjSetWorld(void* obj, const float m[12]);
+// U2 (the UV lamp's light): the engine's object tree, on RAW IControlObject pointers (not the carry's obj - 24 convention).
+// Children: up to max into out, the count (-1 = not ready / a fault). Parent: nullptr = none / a fault. Game thread.
+int HandCarryCtlChildren(void* ctl, void** out, int max);
+void* HandCarryCtlParent(void* ctl);
+bool HandCarryAdoptAttached(HandCarry& c, void* obj, void* onModel, int onElem);
 
 }  // namespace dlvr

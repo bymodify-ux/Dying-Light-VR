@@ -7,6 +7,7 @@ namespace dlvr {
 
 extern int CheatKickMult;   // cheat_kick_mult: 0..3 = 1x / 10x / 100x / 1000x (cheats_logic.h KickMultiplier)
 extern bool CheatGodMode;              // cheat_god_mode
+extern bool CheatBottomlessMag;        // cheat_bottomless_mag (Jay 2026-12-18): the magazine never empties, no reload
 extern bool CheatUnlimitedAmmo;        // cheat_unlimited_ammo
 extern bool CheatInfiniteDurability;   // cheat_infinite_durability
 extern bool CheatUnlimitedFuel;        // cheat_unlimited_fuel
@@ -28,5 +29,18 @@ void CheatsTick();
 // The infinite grapple range row is APPLIED (ON, single player, the variable written) - grapplerope's long-catch auto-pull
 // (trace 20261205_1300). Not the raw menu value: in co-op the row is greyed and this stays false.
 bool CheatGrappleRangeActive();
+
+// PHYSICS S3 (plan 7.3): the player hurt by a sharp tip met too fast - health lowered by `amount` through the game's own SetHealth (the
+// god-mode row's call, same vtable checks), never below 1 (a tip hurts; it does not kill through this path). Game thread. False + *why
+// when refused (no player / the vtables not as verified / a fault / god mode on). before / after: health around the call.
+bool CheatsHurtPlayer(float amount, float* before, float* after, const char** why);
+
+// PHYSICS N3: this AI sees no player (a bucket over its head) until blind = false, through the invisible cheat's question (PlayerDI slot 289).
+// Single player only. False = not possible (co-op, the hook was refused, 8 are blind already). The caller ends it when the AI is gone. Game thread.
+bool CheatBlindAi(void* ai, bool blind);
+// PHYSICS B1 probe (log only): the counts of who asked the question (PlayerDI slot 289) since the last call, keys as blindprobe_logic.h
+// makes them; probe = also count the AIs without a bucket while one is blind. Returns how many were written (up to max); *lost = the
+// questions that found no slot. Game thread.
+long CheatHiddenCallers(bool probe, unsigned long long* key, long* n, long max, long* lost);
 
 }  // namespace dlvr

@@ -344,8 +344,20 @@ static_assert(kDistanceM == 1.8f, "panel distance");
 static_assert(kHeightM == -0.25f, "panel height");
 static_assert(kScale == 1.0f, "panel scale");
 
+static void a_short_gap_between_shots_is_bridged()
+{
+    ShotBridge b;
+    if (b.Step(true, false, 1000)) { std::printf("FAIL: up without a cutscene\n"); ++g_fail; }
+    if (!b.Step(true, true, 2000) || !b.Step(true, false, 2100) || !b.Step(true, true, 2200) || b.bridged != 1) { std::printf("FAIL: the gap was not bridged\n"); ++g_fail; }
+    if (!b.Step(true, false, 2449) || b.Step(true, false, 2450) || b.Step(true, false, 2451)) { std::printf("FAIL: the end\n"); ++g_fail; }
+    b.Step(true, true, 5000);
+    if (b.bridged != 1) { std::printf("FAIL: a new cutscene is no gap\n"); ++g_fail; }
+    if (b.Step(false, true, 5010)) { std::printf("FAIL: the setting off closes at once\n"); ++g_fail; }
+}
+
 int main()
 {
+    a_short_gap_between_shots_is_bridged();
     edges();
     start_clears_pictures();
     restart_relatches();

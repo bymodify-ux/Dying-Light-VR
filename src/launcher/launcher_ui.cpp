@@ -1,6 +1,7 @@
 // See launcher_ui.h. Plan docs/superpowers/plans/2026-11-15-launcher.md Tasks 1 and 10: the window, its size rule, the drag
 // area, close / minimise, the five tabs drawn from LauncherApp's snapshot, a worker thread for the long actions, Jay's art
 // (art\*.png beside the exe, drawn scaled, code-drawn fallback + a log line when a file is missing) and --shot.
+#include "launcher_headset.h"
 #include "launcher_ui.h"
 
 #include <windows.h>
@@ -346,7 +347,7 @@ void DrawTitleBar(App& a)
     dl->AddRectFilled(o, ImVec2(o.x + w, o.y + S(kBarH)), kBarBg);
     ImGui::PushFont(a.fontBold, S(16));
     ImGui::SetCursorPos(ImVec2(S(16), (S(kBarH) - ImGui::GetTextLineHeight()) * 0.5f));
-    ImGui::TextUnformatted("DYING LIGHT VR");
+    ImGui::TextUnformatted("DYING LIGHT VR - THE PHYSICS FORK V1.3 (TEST VERSION)");
     ImGui::PopFont();
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     ImGui::SetCursorPos(ImVec2(w - S(kBtnW) * 2, 0));
@@ -584,8 +585,38 @@ void DrawConfig(App& a)
     ImGui::EndDisabled();
 }
 
+// Jay 2026-12-17: the headset and the controllers are found by themselves; the player can still choose. "Automatic" stays the saved value, so other
+// controllers work the next time without coming back here.
+void DrawControllers(App& a)
+{
+    const Snapshot& s = a.snap;
+    Heading(a, "Your headset");
+    std::string line = !s.headsetName.empty() ? s.headsetName : !s.runtimeName.empty() ? std::string("Connected through ") + s.runtimeName : std::string("Not found yet");
+    if (!s.headsetName.empty() && !s.runtimeName.empty()) { line += " (" + s.runtimeName + ")"; }
+    ImGui::TextUnformatted(line.c_str());
+    const SchemaRow* row = FindRow(s.schema, "controller_layout");
+    if (!s.schemaOk || !row) { Colored(kDim, "Install or update the mod to choose the controllers."); return; }
+    const int chosen = std::atoi(CurrentValue(*row, s.ovr2xr).c_str());
+    const padlayout::Layout l = chosen > 0 && chosen < padlayout::kCount ? static_cast<padlayout::Layout>(chosen) : AutomaticLayout(s.seenLayout, s.headsetGuess);
+    ImGui::BeginDisabled(!CanWrite(s.view) || a.busy);
+    SettingRow(a, *row);
+    if (const SchemaRow* c = FindRow(a.snap.schema, "capture_button")) { SettingRow(a, *c); }
+    ImGui::EndDisabled();
+    if (chosen == 0) {
+        Colored(kDim, std::string("Automatic: ") + LayoutName(l) + (s.seenLayout != padlayout::kAuto ? " controllers, as seen in the game." :
+                      " controllers, going by your headset. The game checks what you really hold."));
+    }
+    const bool frame = l == padlayout::kFrame;
+    ImGui::TextUnformatted(frame ? "Grappling hook, UV lamp: left bumper" : "Grappling hook, UV lamp: left trigger, with no weapon in the left hand");
+    ImGui::TextUnformatted(frame ? "Reload a left-hand gun, light a left-hand grenade: D-pad left" : "Reload a left-hand gun, light a left-hand grenade: short press of Y");
+    ImGui::TextUnformatted(frame ? "Inventory: View button" : l == padlayout::kIndex ? "Inventory: press down on the left trackpad. X and Y are the left A and B" :
+                                                                                       "Inventory: menu button. In SteamVR: X and Y together");
+}
+
 void DrawControls(App& a)
 {
+    DrawControllers(a);
+    ImGui::Spacing();
     if (!a.controls.srv) {
         Colored(kWarn, "The controls picture was not found: " + W2U(a.controlsPath));
         return;

@@ -59,4 +59,42 @@ void* HandCollisionPlayer();
 // Any thread: IGSObject::GetID of an object whose IGSObject is at +40 (PlayerDI / HumanAI). False = not resolved yet or a fault.
 bool HandCollisionObjectId(void* obj, int* out);
 
+// The physical parry (parry.cpp, Jay after test vest-14): a tracked HUMAN enemy's arms as posed at the last tick - up to 6 shapes
+// (upper arms, forearms, hands; a sphere has a == b) plus each hand's forearm direction (elbow -> hand, unit; zero = not posed), for
+// the parry's guess of the enemy's weapon beyond the hand. Game thread only (the tick's own data). Returns how many enemies were written.
+struct EnemyArms {
+    void* ai;
+    int id;
+    int n;
+    float a[6][3];
+    float b[6][3];
+    float r[6];
+    float hand[2][3];      // 0 = right, 1 = left: the hand's centre
+    float foreDir[2][3];   // elbow -> hand, unit (zero = not posed)
+};
+int HandCollisionHumanArms(EnemyArms* out, int max);
+// Round B (physics combat plan): every tracked enemy's posed body (game thread, this update's tick): its shapes (capsule a-b radius r;
+// a sphere has a == b) and which kBones entry each is (HandCollisionBoneName: pelvis, spine1, spine3, head, l/r_upperarm, l/r_forearm,
+// l/r_hand, l/r_thigh, l/r_calf). heavy = the game does not let the player grapple it (demolisher, brute, volatile...).
+extern bool HandCollisionHeavy;   // hand_collision_heavy - track the non-grapple-able (large) enemies too
+constexpr int kEnemyBodyShapes = 14;
+struct EnemyBody {
+    void* ai;
+    int id;
+    bool heavy;
+    int n;
+    float a[kEnemyBodyShapes][3];
+    float b[kEnemyBodyShapes][3];
+    float r[kEnemyBodyShapes];
+    int bone[kEnemyBodyShapes];
+};
+int HandCollisionEnemyBodies(EnemyBody* out, int max);
+const char* HandCollisionBoneName(int bone);
+// A tracked enemy's bone world matrix now (mtx34 rows; game thread). False = not tracked / not that id / no such bone.
+bool HandCollisionBoneWorld(void* ai, int id, int bone, float m12[12]);
+// 1 = tracked and heavy, 0 = tracked and grapple-able, -1 = not tracked (game thread).
+int HandCollisionHeavyOf(void* ai);
+// Any object's world position (IControlObject::GetWorldPosition, else its element 0). False = not ready / a fault.
+bool HandCollisionWorldPos(void* obj, float out[3]);
+
 }  // namespace dlvr

@@ -400,6 +400,12 @@ static void case10_release_timeout()
     Step s = m.Update(i, p);
     CHECK(s.ev == Event::Release);
     const double t0 = t;
+    {
+        Machine m3 = m;   // the game is through with the throw: over at once, not after the timeout
+        CHECK(m3.Update(Sel(t0 + 20.0, 0.0f, false, 0), p).state == State::Releasing);
+        CHECK(m3.Update(Sel(t0 + 120.0, 0.0f, false, 3), p).state == State::Releasing);
+        CHECK(m3.Update(Sel(t0 + 170.0, 0.0f, false, 0), p).ev == Event::Released && !m3.busy());
+    }
     s = m.Update(Sel(t0 + p.releaseTimeoutMs - 1.0, 0.0f, false, 2), p);
     CHECK(s.state == State::Releasing);
     CHECK(s.ev == Event::None);

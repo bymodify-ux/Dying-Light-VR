@@ -79,6 +79,23 @@ private:
     bool on_ = false;
 };
 
+// M5: a held gun's body against an enemy, by the open hand's speeds. into = how fast the touching point goes into the body, handInto = the
+// part of it that is the hand moving through the world: only what the ARM itself does of that counts (walking into somebody is no shove), the
+// gun's own turn counts whole. Its weight stands behind the blow: the energy of arm + gun over the arm's, at most x1.5. speed = after that.
+struct Bash { PushTier tier; bool hard; float speed, own; };
+inline Bash ClassifyBash(float into, float handInto, float armMps, float kg, float armKg, float minMps, float hardMps, float knockdownMps)
+{
+    Bash b{ PushTier::None, false, 0.0f, 0.0f };
+    if (!std::isfinite(into) || !std::isfinite(handInto) || !std::isfinite(armMps)) { return b; }
+    b.own = handInto > armMps ? into - handInto + armMps : into;
+    const float k = armKg > 0.1f && kg > 0.0f ? std::sqrt((armKg + kg) / armKg) : 1.0f;
+    b.speed = b.own * (k > 1.5f ? 1.5f : k);
+    if (!(b.own >= minMps)) { return b; }
+    b.tier = b.speed >= knockdownMps ? PushTier::KnockDown : PushTier::Shove;
+    b.hard = b.speed >= hardMps;
+    return b;
+}
+
 // The origin the game's hit (+DC7190: dir = normalise(target - origin)) needs so that its direction is `dir`.
 inline void OriginForDirection(const float target[3], const float dir[3], float back, float outOrigin[3])
 {

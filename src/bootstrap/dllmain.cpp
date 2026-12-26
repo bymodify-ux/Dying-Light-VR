@@ -3538,6 +3538,8 @@ void InstallEarlyEyeSizeHook();
 // skillpatch.cpp - skill_unlock (trace 20261202_1145): the game's common_skills.xml with five skills free at any rank, written to DW\ and
 // opened in its place through the same open hooks. Reads ovr2xr.txt as text (absent = ON); 0 = nothing read or written.
 void PrepareSkillPatch(const char* gameDir);
+void PrepareDlxOverlay(const char* gameDir);
+void InstallCrashLog();
 
 BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID)
 {
@@ -3547,6 +3549,7 @@ BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID)
         char host[MAX_PATH] = {};
         GetModuleFileNameA(nullptr, host, MAX_PATH);
         LOG("--- dlvr bootstrap attached to %s ---", host);
+        InstallCrashLog();   // crashlog.cpp: where a crash happened (dlvr_crash.log + a minidump), log-only
         LogSystemInfo(host);
 
         // >>> FIRST, BEFORE ANYTHING ELSE TOUCHES THE GAME. <<< The engine
@@ -3563,6 +3566,7 @@ BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID)
                 _snprintf_s(ddir, sizeof(ddir), _TRUNCATE, "%s/dlvr", gdir);
                 GenerateRenderLoopPak(ddir, gdir);
                 PrepareSkillPatch(gdir);   // before the hooks: they go in for it too
+                PrepareDlxOverlay(gdir);   // DLX layer 3 (dlxoverlay.cpp): DW\dlx\overlay files, before the hooks too
                 InstallEarlyEyeSizeHook();
             }
         }

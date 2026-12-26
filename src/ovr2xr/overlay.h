@@ -59,6 +59,10 @@ void OverlaySetDeclaredViews(bool valid, const XrPosef& left, const XrPosef& rig
 // grapple_reticle_3d: the grapple's icon on its own quad (world-locked at the grapple target). False = nothing to submit.
 // Call after OverlayRender, same frame. Not drawn while the settings panel is open.
 bool OverlayRenderGrapple(XrSpace appSpace, XrCompositionLayerQuad* out);
+// gravity_glove_arc (Jay 2026-12-18): an arc of light from each open palm to the weapon the gravity gloves point at. Up to 2 quads, at most room.
+int OverlayRenderGloveArcs(XrSpace appSpace, int room, XrCompositionLayerQuad* out);
+// The capture pop-up (Jay 2026-12-18): "Screenshot taken" / "REC 7" / "Saving video..." head-locked above the view while it applies.
+bool OverlayRenderCaptureHud(XrSpace viewSpace, XrCompositionLayerQuad* out);
 
 // Calibration screen (build A): renders `draw` into a THIRD quad swapchain (created on first use, kPanelW x kPanelH) and
 // fills `out` as a head-locked quad in `viewSpace` at `pose`, `sizeM` wide. ImGui is the 2D rasteriser only - no window.
@@ -90,6 +94,8 @@ extern int g_holsterShowZone;
 // (ruling R11: the panel draws on top); it starts no ImGui frame, so its order against OverlayRender / OverlayRenderToMirror
 // does not matter to them. Same frame. False = nothing to submit. COST when no zone is selected: one int test.
 bool OverlayRenderHolsterSphere(XrSpace appSpace, XrCompositionLayerQuad* out);
+// PHYSICS N3: a bucket over the player's head (headwear.h HeadWearDark): a dark sheet before the eyes, lighter at the bottom, where the opening is.
+bool OverlayRenderHeadDark(XrSpace viewSpace, XrCompositionLayerQuad* out);
 // The visible holster rings (plan 2026-11-20-holster-pivot-posture-rings Task 5): up to maxOut (<= 3) quads in `appSpace` - each
 // holster its hand comes near, option B, fading in over 0.30 m (holster.cpp HolsterRingTargets). None while holster_rings is off,
 // the panel is open / a placement sphere shows, or in a menu / pause / calibration / vehicle / cutscene. STARTS AN IMGUI FRAME per

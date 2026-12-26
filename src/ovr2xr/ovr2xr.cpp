@@ -45,16 +45,43 @@
 #include "aimhook.h"
 #include "grappleaim.h"
 #include "holster.h"
+#include "offhand.h"
 #include "twohand.h"
 #include "armfit.h"      // RigArmFit - rig_arm_fit (SPEC-ARM-FIT stage 2)
+#include "shot.h"        // ShotButton, ShotButtonPoll
+#include "clip.h"        // VideoButton
+#include "../common/padlayout_logic.h"   // padlayout::Pull
+#include "padlayout.h"   // ControllerLayout, CaptureButton, UtilityBumperOn, LeftJobOnY
+#include "shot_logic.h"  // shot::Pick, shot::Own
 #include "calibscreen.h" // the calibration screen (build A): calib_posture, its input block, its quad
 #include "swing.h"
+#include "stabstick.h"
+#include "physworld.h"
+#include "impact.h"      // impact damage (Round A of the physics combat plan)
+#include "bodycombat.h"  // the body as a weapon (Round B)
+#include "heavyprop.h"   // heavy world objects (Round C)
+#include "handpass.h"    // M4: the kept hold
+#include "gravglove.h"   // GravityGloves
+#include "leapassist.h"  // LeapHelp
+#include "neareyes.h"
+#include "heldkeep.h"
+#include "regrip.h"      // grab the weapon anywhere (Round D)
+#include "propindex.h"   // the prop index (prop_index)
+#include "physdmg.h"     // physical damage (physical_damage)
+#include "dlxhost.h"     // DLX plugin host (dlx_plugins, dlx_native_spike)
+#include "physbridge.h"  // physics_system - the physics plugin switch
+#include "propsound.h"
+#include "xray.h"
+#include "pushgrab.h"
+#include "handcoll.h"
+#include "controllers.h"
 #include "meleethrow.h"
 #include "throwable.h"
 #include "weaponcatch.h"   // WeaponHandLeft - the grip throw's press follows the weapon hand (step 2, trace 20261211_1530)
 #include "grapplerope.h"   // grapple_rope_swing - the setting + the pad chain step (trace 20261202_1330)
 #include "looting.h"    // loot by hand (spec 2026-10-23-loot-by-hand-design): LootPoll / LootPadByte, the loot_* settings
 #include "lidhand.h"    // hand-open lids (spec 2026-11-18-hand-open-lids-design): LidHandPoll, the lid_* settings
+#include "switchhand.h" // switch_use_by_hand (test 7: the school keys)
 #include "gravglove.h"  // gravity gloves (spec 2026-12-21-gravity-gloves-design): the gravity_gloves setting
 #include "promptquad.h" // the in-world prompt (trace 20261123_1356): the inworld_prompts setting
 #include "throwmarks.h" // the Multithrow marks at depth (trace 20261210_1400; always on, 20261210_1440): ui_throwmark_size
@@ -68,9 +95,14 @@
 #include "handcoll.h"   // live-enemy hand collision (plan 2026-10-30-live-enemy-hand-collision): the hand_collision* settings
 #include "pushgrab.h"   // open-hand push and grab (plan 2026-10-31-open-hand-push-and-grab): the enemy_push_grab / push_* settings
 #include "coopnet.h"    // co-op arm-pose channel (plan 2026-11-13-coop-arm-pose-channel): the coop_pose setting
+#include "dlgview.h"    // DlgViewActive - test 37: B skips dialogues
 #include "roomscale.h"  // roomscale (plan 2026-10-27-roomscale-physical-crouch Task 7a): the diag_roomscale_probe setting
 #include "physcrouch.h" // physical crouch (same plan, Task 9): its settings + PhysCrouchPoll in the scePad filter
-#include "fistswap.h"   // FistSwapBadges - the wheels' extras' layer-full line (traces 20261202_1545 / _1640)
+#include "fistswap.h"
+#include "leftfire.h"
+#include "parry.h"  // ParryInstall, the parry_* settings
+#include "holsterkeep.h"
+#include "vest.h"   // FistSwapBadges - the wheels' extras' layer-full line (traces 20261202_1545 / _1640)
 #include "arm_swing.h"
 #include "bownock.h"
 #include "climbing.h"
@@ -95,6 +127,7 @@
 #include "uipanel.h"
 #include "deskmirror.h"   // the desktop window's picture: view 1's (the right eye's) image, one eye (trace 20261114_1030_desktop_mirror_single_eye)
 #include "loadscreen.h"
+#include "pace_logic.h"
 #include "watchwrite.h"   // WatchExecSayOrphans - the U-26 orphan-trap count on the 600-frame line
 #include "settings.h"
 #include "snap_logic.h"
@@ -449,6 +482,13 @@ struct Session {
     // it is a property of the engine and must not change as the player turns.
     // -1 = not yet decided, 0 = view i takes slot i, 1 = swapped.
     int  eyeAssign = -1;
+    // 2026-12-12 (Jay: "Sometimes ... my vision is split between the two eyes, providing a cross eyed like view"): the one-frame latch came
+    // out "slot 1 is the left eye" on tests 14 / 17 / 22 and "slot 0" on 18 / 19 - a wrong latch is exactly that crossed view, and nothing
+    // ever re-checked it. Now: the latch needs kEyeLatchFrames consecutive sane frames agreeing, and a latched answer is CHANGED when
+    // kEyeRelatchFrames consecutive sane frames say the other slot (the engine's slot order changing mid-run is caught the same way).
+    int  eyeVote = -1;       // the slot the current run of sane frames names as the left eye
+    int  eyeVoteRun = 0;     // how many consecutive sane frames have named it
+    int  eyeRelatches = 0;
     bool shouldQuit = false;
     bool shouldRecenter = false;
     bool posesValid = false;
@@ -695,6 +735,8 @@ bool  g_useRenderPose = false;
 // negative) X becomes OpenXR view 0, the left eye. That is correct whatever
 // convention the engine uses, and self-corrects if a future patch changes it.
 bool  g_autoEyeAssign = true;
+constexpr int kEyeLatchFrames = 20;     // consecutive sane frames that must agree before the first latch
+constexpr int kEyeRelatchFrames = 90;   // consecutive sane frames naming the other slot that change a latch (~1 s)
 
 // Investigation, 2026-09-04: purely observational, logs the angular
 // difference between the two eyes' final poses declared to OpenXR every ~2s
@@ -1146,6 +1188,17 @@ bool  g_vrFaceButtons = true;
 // confirmed against the game's real default control scheme.
 bool  g_vrStickClickRight = true;    // R3
 bool  g_vrLeftTrigger = true;        // left trigger -> L2
+// [DEP: vr_utility_bumper] (test vest-18, Jay: "map the UV lamp/grapple to the bumper trigger instead of the normal trigger ... This way,
+//      we can use the lamps, or grapple, with a gun in hand at the same time"): the Frame controller's LEFT BUMPER drives L2 (the game's
+//      quick item: grappling hook / UV lamp / the selected throwable) while held. DEFAULT ON. No effect on controllers without a bumper.
+bool  g_vrUtilityBumper = true;
+// Jay 2026-12-18 (the push): "keep the grapple hook tied to a trigger action" - controller agnostic: the EMPTY left trigger is the
+// grapple on every controller (the lamp at the collarbone and the headlamp at the temple keep their trigger spots); a bumper, where
+// there is one, stays a second way to it.
+bool  g_vrGrappleTrigger = false;   // test 10 (Jay: "I would go to click my flashlight on, or the UV lamp, and the grapple would shoot out"): the bumper only
+// [DEP: vr_left_trigger_weapon_hand] (test vest-18): while the LEFT hand holds a weapon (melee or gun) the left trigger sends NO L2 - it
+//      belongs to that weapon, never to the grapple / UV lamp. With an empty left hand it is L2 as before. DEFAULT ON.
+bool  g_vrLeftTriggerWeaponHand = true;
 bool  g_vrGrip = true;               // both grips -> L1/R1
 bool  g_vrMenuButton = true;         // left menu button -> SELECT (touchpad), 0.5 s hold -> START (OPTIONS)
 // [DEP: vr_left_trigger_deadzone] required-for=the left trigger's rest noise not reaching L2 (g_vrLeftTriggerDeadzone):
@@ -1342,6 +1395,9 @@ const char* const kMeleeHand[]   = { "right", "left" };
 // comfort_turn_mode / comfort_snap_angle (the VR Comfort tab). The angle list IS snapturn::AngleDeg's table.
 const char* const kTurnMode[]    = { "smooth", "snap" };
 const char* const kSnapAngle[]   = { "15 deg", "30 deg", "45 deg", "60 deg", "90 deg" };
+const char* const kControllerLayout[] = { "Automatic", "Quest, Pico, Pimax", "Valve Index", "Steam Frame" };   // controller_layout (padlayout::Layout)
+const char* const kCaptureButton[] = { "B", "Y", "Left stick press", "Right stick press", "Right bumper (Steam Frame)", "Right trackpad (Index)" };   // capture_button (shot::Pick)
+const char* const kFistXray[] = { "Off", "Less often", "Often", "More often", "Always" };   // fist_xray_rate (xray::Often; a new key: test 46's fist_xray=1 meant "on")
 const char* const kCalibPosture[] = { "Standing", "Seated" };   // calib_posture (calibscreen.cpp, build A)
 static_assert(sizeof(kSnapAngle) / sizeof(kSnapAngle[0]) == dlvr::snapturn::kAngleCount,
               "kSnapAngle must list exactly snapturn::AngleDeg's angles");
@@ -1400,6 +1456,18 @@ constexpr bool BetaTextKept(const char* grp)
     { k, SetType::Int, &v, lo, hi, DLVR_BETA_TEXT(grp, lbl), DLVR_BETA_TEXT(grp, help), nullptr, 0, grp, true }
 #define S_INT(k, v, lo, hi, lbl, grp, help) \
     { k, SetType::Int, &v, lo, hi, DLVR_BETA_TEXT(grp, lbl), DLVR_BETA_TEXT(grp, help), nullptr, 0, grp, false }
+
+#define WEAPON_HOLSTER_SETTINGS(prefix, i) \
+    S_FLOAT(prefix "_reach_x", dlvr::WeaponHolsterTuning[i][0], -0.5f, 0.5f, "Reach X", "Controller Bindings", "Body-relative reach offset."), \
+    S_FLOAT(prefix "_reach_y", dlvr::WeaponHolsterTuning[i][1], -0.5f, 0.5f, "Reach Y", "Controller Bindings", "Body-relative reach offset."), \
+    S_FLOAT(prefix "_reach_z", dlvr::WeaponHolsterTuning[i][2], -0.5f, 0.5f, "Reach Z", "Controller Bindings", "Body-relative reach offset."), \
+    S_FLOAT(prefix "_model_x", dlvr::WeaponHolsterTuning[i][3], -0.5f, 0.5f, "Model X", "Controller Bindings", "Bone-relative model position."), \
+    S_FLOAT(prefix "_model_y", dlvr::WeaponHolsterTuning[i][4], -0.5f, 0.5f, "Model Y", "Controller Bindings", "Bone-relative model position."), \
+    S_FLOAT(prefix "_model_z", dlvr::WeaponHolsterTuning[i][5], -0.5f, 0.5f, "Model Z", "Controller Bindings", "Bone-relative model position."), \
+    S_FLOAT(prefix "_model_pitch", dlvr::WeaponHolsterTuning[i][6], -180.0f, 180.0f, "Model pitch", "Controller Bindings", "Bone-relative model rotation."), \
+    S_FLOAT(prefix "_model_yaw", dlvr::WeaponHolsterTuning[i][7], -180.0f, 180.0f, "Model yaw", "Controller Bindings", "Bone-relative model rotation."), \
+    S_FLOAT(prefix "_model_roll", dlvr::WeaponHolsterTuning[i][8], -180.0f, 180.0f, "Model roll", "Controller Bindings", "Bone-relative model rotation."), \
+    S_FLOAT(prefix "_radius", dlvr::WeaponHolsterTuning[i][9], 0.03f, 0.35f, "Reach radius", "Controller Bindings", "Weapon slot reach radius.")
 
 const Setting kSettings[] = {
     S_FLOAT_R("render_scale", g_renderScale, 0.25f, 2.0f, "Render scale", "Resolution",
@@ -1734,6 +1802,8 @@ const Setting kSettings[] = {
     S_BOOL_LOCKED("comfort_camera_shake_yaw_off", dlvr::CameraShakeYawOff, "Steady view when firing", "VR Comfort",
            "ON: the game's own camera shake (each shot, melee hits, damage, vehicles) no longer turns your view. "
            "OFF: the game's shake reaches the view as before."),
+    S_BOOL("climb_wall_grip", dlvr::ClimbWallGrip, "Climb: grab any wall", "VR Comfort",
+           "With physical climbing on, any steep wall your hand presses against is a hold - not only ledges, bars, poles and ladders."),
     S_BOOL("climbing_enable", dlvr::ClimbingEnable, "Physical climbing", "VR Comfort",
            "Grip a nearby ledge or window bar with an empty hand, then pull down to lift yourself. Release to let go. "
            "Pull toward your hips to mantle. To mount a pipe, pole or ladder, reach for it when the game offers Use "
@@ -1756,7 +1826,10 @@ const Setting kSettings[] = {
            "Health refills every frame. A single hit bigger than full health (a long fall, a grab kill) can still kill. "
            "Single-player only."),
     S_BOOL("cheat_unlimited_ammo", dlvr::CheatUnlimitedAmmo, "Unlimited ammo", "VR Comfort",
-           "The game's own unlimited-ammo mode: ammo is not used up. Single-player only."),
+           "Your held guns' ammo in the inventory stays full; the magazine still empties and needs a reload from the belt. Turned off, "
+           "each held gun keeps 3 magazines. Single-player only."),
+    S_BOOL("cheat_bottomless_mag", dlvr::CheatBottomlessMag, "Bottomless magazine", "VR Comfort",
+           "The magazine never empties, so there is no reload. Single-player only."),
     S_BOOL("cheat_infinite_durability", dlvr::CheatInfiniteDurability, "Infinite durability", "VR Comfort",
            "Weapons wear a million times slower, so they practically never break. The durability shown on a weapon reads very "
            "high while this is on. Single-player only."),
@@ -1834,6 +1907,15 @@ const Setting kSettings[] = {
             "VR Comfort",
             "Your character stands back up once your head is back within this distance of your standing height. Smaller than the "
             "crouch drop, so it does not flicker. Live."),
+    S_BOOL("physical_crouch_only", dlvr::PhysicalCrouchOnly, "Physical crouch only (frees B)", "VR Comfort",
+           "On foot the B button no longer crouches - crouch with your body. Ducking while you sprint slides. B still works in menus, "
+           "lockpicking and vehicles, and a B that closes a menu never crouches you. Live."),
+    S_BOOL("physical_crouch_no_game_pose", dlvr::PhysicalCrouchNoGamePose, "Physical crouch: no game crouch pose", "VR Comfort",
+           "Your real crouch is the only crouch you see: the game no longer bends your body down when it crouches. Sneaking, sliding "
+           "and crawl spaces still work. Off: the game's own crouch pose. Needs physical crouch on at launch."),
+    S_BOOL("physical_crouch_real_view", dlvr::PhysicalCrouchRealView, "Physical crouch: view at your real head", "VR Comfort",
+           "While your character crouches, your view stays at your real head height: anything the game still lowers is measured and "
+           "lifted back. You still sneak. Off: the game's own crouch view. Live."),
     S_BOOL("physical_crouch_slide", dlvr::PhysicalCrouchSlide, "Physical crouch: slide while sprinting", "VR Comfort",
            "With physical crouch on: crouching for real while you sprint makes your character slide. Off: a real crouch waits "
            "until the sprint ends. Live."),
@@ -2040,6 +2122,389 @@ const Setting kSettings[] = {
            "max()'d with whatever a real pad's own L2 already reports, so a real "
            "controller's L2 still works too. Not yet independently confirmed against "
            "this game's real left-trigger binding."),
+    S_BOOL("grapple_trigger", g_vrGrappleTrigger, "Empty left trigger = grapple", "Controller Bindings",
+           "The left trigger with nothing in the left hand also fires the grappling hook on a controller that has bumpers. A controller without bumpers always uses the trigger."),
+    S_BOOL("vr_utility_bumper", g_vrUtilityBumper, "Left bumper = grapple / UV lamp (L2)", "Controller Bindings",
+           "Steam Frame controller: the LEFT BUMPER uses the game's quick item (grappling hook, UV lamp, selected throwable) - the same "
+           "as L2. Lets you grapple or light the lamp with a weapon in the left hand. DEFAULT ON."),
+    S_BOOL("vr_left_trigger_weapon_hand", g_vrLeftTriggerWeaponHand, "Left trigger belongs to a left-hand weapon", "Controller Bindings",
+           "While the left hand holds a weapon, the left trigger never fires the grapple / UV lamp (L2). With an empty left hand it "
+           "works as before. DEFAULT ON."),
+    S_FLOAT("weight_swing_lag", dlvr::WeightSwingLag, 0.0f, 3.0f, "Heavy weapon swing lag", "VR Comfort",
+            "Heavy weapons held in one hand turn slightly behind your hand (0 = off). Two hands on the weapon remove the lag."),
+    S_BOOL("throw_kick_cut", dlvr::ThrowKickCut, "Kick right after a throw", "VR Comfort",
+           "A kick pressed just after a grenade is thrown or dropped ends the game's put-away at once, so the kick is not held ~1.4 s."),
+    S_BOOL("throwable_require_arm", dlvr::ThrowableRequireArm, "Explosives need activating", "VR Comfort",
+           "Grenades, molotovs, firecrackers and bombs do nothing until activated (B in the right hand, tap D-pad left in the left). "
+           "Let go of one that is not activated and it drops as a harmless item."),
+    S_FLOAT("throwable_arm_fuse_s", dlvr::ThrowableArmFuseS, 1.0f, 10.0f, "Activated fuse (s)", "VR Comfort",
+            "Seconds from activation to the explosion - wherever it is, your hand included."),
+    S_BOOL("left_two_hand", dlvr::LeftTwoHand, "Right hand steadies a left gun", "VR Comfort",
+           "With a gun in the left hand, squeeze the empty right hand on its barrel: the gun aims down the line between your hands."),
+    S_BOOL("bat_hit", dlvr::BatHit, "Hit tossed items", "VR Comfort",
+           "Swing a held weapon into an item you tossed in the air to launch it (a bat into a tossed weapon, etc.)."),
+    S_FLOAT("bat_hit_radius_m", dlvr::BatHitRadiusM, 0.05f, 0.40f, "Hit radius (m)", "VR Comfort",
+            "How close a tossed item must pass to your weapon to be struck."),
+    S_FLOAT("bat_hit_scale", dlvr::BatHitScale, 0.3f, 3.0f, "Hit launch strength", "VR Comfort", "Multiplies how hard a struck item flies."),
+    S_BOOL("stab_stick", dlvr::StabStick, "Stab and stick", "VR Comfort",
+           "Let go of a blade while it is inside an enemy and it stays stuck in the bone it went into. Reach for it and squeeze to pull "
+           "it out."),
+    S_BOOL("stab_tip_rows", dlvr::StabTipRows, "Stabbing: the sharp part decides what stays in", "VR Comfort",
+           "At a let-go the weapon stays in only if one of its sharp parts (axe edge, pick point, blade) is in the flesh; a lodged weapon whose hand is carried off stays in. Off: the old whole-weapon rule."),
+    S_BOOL("stab_tear_off", dlvr::StabTearOff, "Stabbing: a zombie pulling away tears the weapon from one hand", "VR Comfort",
+           "One hand on a stuck weapon is torn off when the zombie pulls away hard; the weapon stays in it."),
+    S_BOOL("stab_drag", dlvr::StabDrag, "Stabbing: two hands on a stuck weapon get dragged", "VR Comfort",
+           "Both hands on a weapon stuck in a zombie that pulls away drag you after it, 1.5 m/s at most. Off if it makes you sick."),
+    S_BOOL("door_grip_open", dlvr::DoorGripOpen, "Grip a door handle to open it", "VR Comfort",
+           "Closing your empty hand at a door's handle opens or closes it the game's own way, on any controller. Locked doors stay locked."),
+    S_BOOL("door_push_open", dlvr::DoorPushOpen, "Push a door open", "VR Comfort",
+           "Pushing your open hand, or the weapon in it, into a closed door near its handle opens it. Needs the door handle setting. Locked doors stay locked."),
+    S_BOOL("uv_lamp_beam_hand", dlvr::UvLampBeamHand, "UV lamp beam follows the lamp hand", "VR Comfort",
+           "While the UV lamp is in your hand, the light comes out of the lamp and shines where it points."),
+    S_BOOL("switch_use_by_hand", dlvr::SwitchUseByHand, "Grip uses switches and quest items", "VR Comfort",
+           "Closing your hand inside a switch or a quest spot with no handle (the school keys) uses it the game's own way, on any controller."),
+    S_BOOL("pile_guard", dlvr::PileGuard, "Stacked furniture stays put", "VR Comfort",
+           "Furniture the level placed stacked into each other only moves when you move it; anything else that wakes it puts it back."),
+    S_BOOL("prop_stab_level_probe", dlvr::PropStabLevelProbe, "Log what a blade tip meets (test)", "VR Comfort",
+           "Log only: the wall or wood a sharp tip touches, to tell wood from stone."),
+    S_BOOL("stab_lodge_hold", dlvr::StabLodgeHold, "Stabbing: blades stay in until pulled out", "VR Comfort",
+           "A blade stuck in a body stays through your thrust and comes out when you pull it back the way it went in. Off = the old rules "
+           "(a yank, or your hand drifting away)."),
+    S_FLOAT("stab_depth_m", dlvr::StabDepthM, 0.03f, 0.25f, "Stab depth (m)", "VR Comfort",
+            "How close the blade's tip must be to a bone line to count as stuck in."),
+    S_FLOAT("stab_lodge_speed", dlvr::StabLodgeSpeed, 0.5f, 5.0f, "Lodge speed (m/s)", "VR Comfort",
+            "A held blade entering an enemy at least this fast lodges in it (a thrust, or a chop slower than the cut speed)."),
+    S_FLOAT("stab_cut_speed", dlvr::StabCutSpeed, 2.0f, 15.0f, "Cut-through speed (m/s)", "VR Comfort",
+            "A chop this fast cuts through instead of lodging (bone needs 40% more)."),
+    S_FLOAT("stab_pull_speed", dlvr::StabPullSpeed, 0.2f, 3.0f, "Pull-out speed (m/s)", "VR Comfort",
+            "How fast you must yank a lodged blade back to free it - twice that in bone, half with both hands on it."),
+    S_FLOAT("stab_lose_dist_m", dlvr::StabLoseDistM, 0.2f, 1.0f, "Lose-weapon distance (m)", "VR Comfort",
+            "Your hand drifting this far from a lodged weapon without yanking tears it from your grip - it stays in the enemy."),
+    S_BOOL("physics_world", dlvr::PhysWorld, "Physical world (hands and weapons collide)", "VR Comfort",
+           "Walls and solid objects stop your hands and held weapons, and hands and weapons shove corpses, fallen enemies, limbs "
+           "and loose props."),
+    S_FLOAT("physics_drop_dist_m", dlvr::PhysDropDistM, 0.0f, 1.5f, "Weapon pushed into a wall drops at (m)", "VR Comfort",
+            "Push a held weapon this far into a wall and it is torn from your hand. 0 = never."),
+    S_FLOAT("physics_haptic_scale", dlvr::PhysHapticScale, 0.0f, 5.0f, "Contact haptics strength", "VR Comfort",
+            "How strongly you feel hands and weapons touching the world."),
+    S_BOOL("physics_push_bodies", dlvr::PhysPushBodies, "Hands and weapons shove bodies", "VR Comfort",
+           "Corpses, fallen enemies, severed limbs and loose physics objects get pushed by what you move through them."),
+    S_BOOL("physics_grab_props", dlvr::PhysGrabProps, "Grab loose physics objects", "VR Comfort",
+           "Squeeze an empty hand on a loose physics object to hold it - it swings with its weight and stops on walls; let go to "
+           "throw it."),
+    S_FLOAT("physics_grab_reach_m", dlvr::PhysGrabReachM, 0.1f, 0.8f, "Physics object grab reach (m)", "VR Comfort",
+            "How close your hand must be to a loose object's centre to grab it."),
+    S_FLOAT("physics_push_scale", dlvr::PhysPushScale, 0.0f, 3.0f, "Shove strength", "VR Comfort",
+            "How much of your hand's speed a shoved body takes."),
+    S_BOOL("stab_stick_blunt", dlvr::StabStickBlunt, "Blunt weapons stick too", "VR Comfort",
+           "Pipes, bats and hammers stick as well as blades."),
+    S_FLOAT("stab_pull_reach_m", dlvr::StabPullReachM, 0.08f, 0.60f, "Pull-out reach (m)", "VR Comfort",
+            "An empty hand this close to a stuck weapon pulls it free when you squeeze."),
+    S_FLOAT("grip_throw_speed", dlvr::GripThrowSpeed, 1.5f, 8.0f, "Grip throw speed", "VR Comfort",
+            "Letting go of a melee weapon in the right hand faster than this (m/s) throws it like the game's weapon throw (it hits and "
+            "sticks). Slower = a toss."),
+    S_BOOL("toss_physics", dlvr::TossPhysics, "Let-go weapons fly with the hand", "VR Comfort",
+           "Letting go of a weapon away from a holster throws it with your hand's motion (heavier weapons fly slower and shorter) "
+           "instead of the game's toss in front of you."),
+    S_FLOAT("throw_gaze_blend", dlvr::ThrowGazeBlend, 0.0f, 1.0f, "Thrown weapon follows your gaze", "VR Comfort",
+            "A fast melee let-go flies this much toward where you look (0 = the hand's own direction)."),
+    S_FLOAT("throw_gaze_cone_deg", dlvr::ThrowGazeConeDeg, 10.0f, 120.0f, "Gaze throw cone (deg)", "VR Comfort",
+            "The throw is only aimed when the hand moves within this angle of the look."),
+    S_FLOAT("throw_gaze_min_mps", dlvr::ThrowGazeMinMps, 1.0f, 8.0f, "Gaze throw from hand speed (m/s)", "VR Comfort",
+            "A let-go this fast or faster counts as a throw."),
+    S_FLOAT("throw_gaze_speed_mps", dlvr::ThrowGazeSpeedMps, 4.0f, 30.0f, "Gaze throw speed (m/s)", "VR Comfort",
+            "An aimed throw flies at least this fast (x the weapon's weight class)."),
+    S_FLOAT("toss_speed_scale", dlvr::TossSpeedScale, 0.3f, 2.0f, "Toss strength", "VR Comfort",
+            "Multiplies the hand's speed for a let-go weapon."),
+    S_BOOL("reload_mag_button", dlvr::ReloadMagButton, "B drops the mag", "Controller Bindings",
+           "With a pistol, SMG or rifle in the right hand, B drops the magazine (B does nothing else while you hold one). "
+           "Take a fresh one from the left hip pouch and push it in."),
+    S_BOOL("left_reload_tap", dlvr::LeftReloadTap, "Tap D-pad left reloads a left-hand gun", "Controller Bindings",
+           "With a gun in the LEFT hand, a quick tap of D-pad left reloads it (the game's reload). Holding it still opens the wheel."),
+    S_BOOL("reload_rack_after_seat", dlvr::ReloadRackAfterSeat, "Fresh mag needs a rack", "Controller Bindings",
+           "A seated magazine waits for the slide: press B (or Y) to rack it, or pull the slide by hand. Off = it chambers on its own."),
+    S_BOOL("reload_auto_rack", dlvr::ReloadAutoRack, "New mag chambers a round", "Controller Bindings",
+           "Seating a fresh magazine in an empty gun chambers a round on its own (no slide / bolt pull)."),
+    S_INT("left_fire_mode", dlvr::LeftFireMode, 0, 3, "Left gun firing", "Controller Bindings",
+          "How the left trigger fires a gun in the LEFT hand (research build): 1 = the game's dual-gun fire entry, 2 = the fire action, "
+          "3 = the trigger action; 0 = off."),
+    S_FLOAT("gun_recoil", dlvr::GunRecoil, 0.0f, 3.0f, "Gun recoil kick", "VR Comfort",
+            "Each shot kicks the gun model back and its muzzle up, springing back in a moment (0 = off). The hand's tracking is not moved."),
+    S_FLOAT("gun_recoil_omega", dlvr::GunRecoilOmega, 10.0f, 60.0f, "Gun recoil return speed", "VR Comfort",
+            "How fast the gun springs back after a kick (higher = snappier)."),
+    S_BOOL("impact_damage", dlvr::ImpactDamage, "Physics impact damage", "VR Comfort",
+           "Thrown, dropped, rolling and falling objects hurt enemies by their weight and speed; an enemy you grab, throw or shove "
+           "is hurt when it slams into a wall, a car or the ground. Heavy hits stagger or knock down."),
+    S_FLOAT("impact_damage_scale", dlvr::ImpactDamageScale, 0.0f, 1.0f, "Impact damage per joule", "VR Comfort",
+            "Damage for each joule of impact energy over the floor (a 5 kg brick at 8 m/s is 160 J)."),
+    S_FLOAT("impact_min_j", dlvr::ImpactMinJ, 0.0f, 200.0f, "Impact energy floor (J)", "VR Comfort",
+            "Impacts with less energy than this do no damage (a tossed can stays harmless)."),
+    S_FLOAT("impact_cap", dlvr::ImpactCap, 1.0f, 1000.0f, "Impact damage cap", "VR Comfort",
+            "The most damage one impact can do."),
+    S_FLOAT("impact_stagger_momentum", dlvr::ImpactStaggerMomentum, 1.0f, 500.0f, "Impact stagger momentum", "VR Comfort",
+            "Mass times speed (kg m/s) at which an impact staggers the enemy."),
+    S_FLOAT("impact_knock_momentum", dlvr::ImpactKnockMomentum, 1.0f, 1000.0f, "Impact knock-down momentum", "VR Comfort",
+            "Mass times speed (kg m/s) at which an impact knocks the enemy down."),
+    S_FLOAT("impact_slam_dv_mps", dlvr::ImpactSlamDvMps, 1.0f, 15.0f, "Slam speed loss (m/s)", "VR Comfort",
+            "An enemy you handled that loses this much speed at once against a surface counts as slammed into it."),
+    S_BOOL("body_combat", dlvr::BodyCombat, "Body strikes", "VR Comfort",
+           "Your empty hands, forearms and (with foot trackers) legs physically hit enemy bones: a blow to the head flinches it, an arm "
+           "is knocked aside, the body staggers, a fast sweep through the calves knocks it down. Damage by the limb's speed."),
+    S_FLOAT("strike_min_mps", dlvr::StrikeMinMps, 1.0f, 8.0f, "Strike speed (m/s)", "VR Comfort",
+            "A limb moving this fast into an enemy's bone strikes it (slower is just a touch)."),
+    S_FLOAT("sweep_mps", dlvr::SweepMps, 1.0f, 8.0f, "Leg sweep speed (m/s)", "VR Comfort",
+            "Sideways speed through an enemy's calves (low on its legs) that sweeps it off its feet."),
+    S_FLOAT("heavy_strike_mul", dlvr::HeavyStrikeMul, 1.0f, 4.0f, "Large enemy toughness", "VR Comfort",
+            "Demolishers, brutes, volatiles and other large enemies need this much more speed, and are only staggered, never swept."),
+    S_BOOL("hand_collision_heavy", dlvr::HandCollisionHeavy, "Large enemies are solid", "VR Comfort",
+           "Your hands stop on, strike and grip the large enemies too (they only stagger). Off = the grapple-able ones only."),
+    S_BOOL("grab_live_grip", dlvr::GrabLiveGrip, "Grab keeps enemies standing", "VR Comfort",
+           "Grabbing an enemy holds the body part you closed on while it stays on its feet: pull to drag it off balance, pull down hard "
+           "to throw it to the ground, hold its arm to keep it from swinging, let go fast to shove it off. Off = a grab knocks it down at once."),
+    S_FLOAT("grip_pull_m", dlvr::GripPullM, 0.05f, 0.6f, "Grip drag distance (m)", "VR Comfort",
+            "How far your hand must pull away from the gripped point to drag the enemy off balance."),
+    S_FLOAT("grip_throw_down_mps", dlvr::GripThrowDownMps, 0.5f, 5.0f, "Grip throw-down speed (m/s)", "VR Comfort",
+            "Pulling down this fast while gripping the head, body or arm throws the enemy to the ground."),
+    S_BOOL("grip_arm_control", dlvr::GripArmControl, "Holding an arm controls it", "VR Comfort",
+           "While you grip an enemy's arm it keeps flinching instead of swinging that arm."),
+    S_BOOL("breakout_grip_escape", dlvr::BreakoutGripEscape, "Grab your way out", "VR Comfort",
+           "When a zombie grabs you, grip its head, arm or body and wrench it away to break free (counts as a shove)."),
+    S_FLOAT("breakout_grip_pull_m", dlvr::BreakoutGripPullM, 0.05f, 0.6f, "Grab-out wrench distance (m)", "VR Comfort",
+            "How far the gripping hand must wrench the zombie to break its grab."),
+    S_BOOL("heavy_props", dlvr::HeavyProps, "Heavy objects", "VR Comfort",
+           "Drums, propane tanks, gas cans, buckets, rocks and ladders are held by the spot you grab: lift one end and it pivots on the "
+           "other, push the top of a standing drum to tip it, drag a lying drum's rim to spin it, push an end to steer it."),
+    S_BOOL("heavy_unfix", dlvr::HeavyUnfix, "Free fixed objects", "VR Comfort",
+           "Gripping (or kicking) an object the level placed with its physics asleep wakes it the game's own way, so it can be moved."),
+    S_FLOAT("heavy_light_max_kg", dlvr::HeavyLightMaxKg, 5.0f, 60.0f, "Light object limit (kg)", "VR Comfort",
+            "Up to this weight an object is carried by its centre; heavier ones are held by the spot you grab."),
+    S_FLOAT("heavy_hand_force_n", dlvr::HeavyHandForceN, 100.0f, 1500.0f, "Hand strength (N)", "VR Comfort",
+            "How hard one hand can pull on a heavy object (420 N lifts about 43 kg). Past it the hand strains and the object slips away."),
+    S_FLOAT("heavy_grip_reach_m", dlvr::HeavyGripReachM, 0.02f, 0.3f, "Heavy grip reach (m)", "VR Comfort",
+            "How close to an object's surface the hand must be to grip it."),
+    S_BOOL("heavy_roll", dlvr::HeavyRoll, "Round objects roll", "VR Comfort",
+           "Drums, tanks and buckets lying on their side roll without sliding: a push spins them, a spin carries them, slopes speed "
+           "them up or slow them down."),
+    S_FLOAT("heavy_roll_resistance", dlvr::HeavyRollResistance, 0.0f, 0.3f, "Rolling resistance", "VR Comfort",
+            "How fast a rolling object slows on flat ground (x gravity)."),
+    S_FLOAT("heavy_impact_min_mps", dlvr::HeavyImpactMinMps, 0.3f, 6.0f, "Heavy hit speed (m/s)", "VR Comfort",
+            "An object of 40 kg or more that you set moving hurts and knocks down enemies from this speed."),
+    S_BOOL("heavy_roll_through", dlvr::HeavyRollThrough, "Roll through enemies", "VR Comfort",
+           "A heavy object that knocks an enemy down keeps most of its speed and rolls on through it."),
+    S_BOOL("heavy_kick", dlvr::HeavyKick, "Kick objects", "VR Comfort",
+           "With foot trackers, kicking a drum or tank shoves it (tip it over, start it rolling)."),
+    S_FLOAT("heavy_wake_momentum", dlvr::HeavyWakeMomentum, 0.5f, 40.0f, "Free-by-impact strength (kg m/s)", "VR Comfort",
+            "A blow, a thrown object or a blast carrying this much momentum frees a fixed drum or tank (a 2 kg can at 2 m/s is 4)."),
+    S_BOOL("heavy_blasts", dlvr::HeavyBlasts, "Blasts free objects", "VR Comfort",
+           "An explosion (read from the bodies it throws) frees and throws the fixed drums and tanks near it."),
+    S_BOOL("weapon_bodies", dlvr::WeaponBodies, "Weapons are solid", "VR Comfort",
+           "Every weapon has a body read from its own model (mods included): it strikes, pushes and is held out of drums, tanks and other "
+           "heavy objects. Heavier weapons hit harder (a knife barely moves a drum, the rebar-concrete rocks it); both hands push twice as hard."),
+    S_FLOAT("weapon_strike_scale", dlvr::WeaponStrikeScale, 0.2f, 4.0f, "Weapon blow strength", "VR Comfort",
+            "Multiplies how hard hands and weapons knock heavy objects."),
+    S_FLOAT("weapon_press_n", dlvr::WeaponPressN, 0.0f, 1500.0f, "Weapon push strength (N)", "VR Comfort",
+            "How hard one arm pushes through a weapon held against a heavy object (0 = the hand strength setting)."),
+    S_BOOL("physical_damage", dlvr::PhysicalDamage, "Physical damage", "VR Comfort",
+           "Melee damage comes from the swing itself: the part of the weapon that lands (edge, point, face or handle), its real speed, "
+           "the weapon's weight and balance. Rarity no longer changes damage."),
+    S_FLOAT("physical_damage_scale", dlvr::PhysicalDamageScale, 0.1f, 5.0f, "Physical damage scale", "VR Comfort",
+            "Multiplies every physical hit - tune so enemies are neither sponges nor paper."),
+    S_FLOAT("physical_arm_kg", dlvr::PhysicalArmKg, 0.0f, 5.0f, "Arm behind a blow (kg)", "VR Comfort",
+            "The mass of the arm driving the weapon at the grip. Strength perks will raise this."),
+    S_BOOL("prop_spike_stick", dlvr::PropSpikeStick, "Spiked props stick in enemies", "VR Comfort",
+           "A thrown or swung prop that lands spike-first hard enough stays in the enemy, like a stuck weapon."),
+    S_BOOL("prop_real_mass", dlvr::PropRealMass, "Props: real-life weights", "VR Comfort",
+           "Each prop the physics system finds gets its real-world weight and balance written into the game's own physics (a full propane "
+           "tank, a cinder block, a 55 gal drum). Off = the game's own weights."),
+    S_BOOL("physics_joint_spike", dlvr::PhysJointSpike, "Physics: real joints (test)", "VR Comfort",
+           "TEST SWITCH for the joint spike (J0): squeezing two loose props joins them with a real engine joint, and a prop can hang from a point in the air. Off = no joints are ever made. DEFAULT OFF."),
+    S_BOOL("physics_bodymap", dlvr::PhysBodyMap, "Physics: body map probe (log)", "VR Comfort",
+           "Logs how far the zombie's skin, bones, ragdoll bodies and hitboxes are apart, per zombie type, to the log. Log only. "
+           "ON for test 36."),
+    S_BOOL("physics_attach", dlvr::PhysAttach, "Physics: grab point on the skin", "VR Comfort",
+           "A grabbed body is held at the point on its flesh under your hand (not its fat hit shape); the hand is drawn there. Off = the "
+           "old grab point."),
+    S_BOOL("physics_tip_model", dlvr::PhysTipModel, "Physics: blade tips", "VR Comfort",
+           "A blade lodges in an enemy only when its tip goes in along the blade, fast enough to break the skin; a slow push stops at the "
+           "skin, a sideways hit slides off. Off = the old speed rule."),
+    S_FLOAT("tip_damage_scale", dlvr::TipDamageScale, 0.0f, 5.0f, "Physics: stab damage", "VR Comfort",
+            "The small damage a blade that goes in deals on its own (3 to 20 points at 1.0). 0 = none."),
+    S_BOOL("player_tip_hurt", dlvr::PlayerTipHurt, "Physics: sharp points hurt you", "VR Comfort",
+           "Driving your hand fast into a spike or a blade's point hurts you (a buzz and a little health). A slow touch only buzzes."),
+    S_FLOAT("player_tip_damage_scale", dlvr::PlayerTipDamageScale, 0.0f, 5.0f, "Physics: how much a point hurts you", "VR Comfort",
+            "4 to 30 points at 1.0. 0 = buzz only."),
+    S_BOOL("physics_body_drag", dlvr::PhysBodyDrag, "Physics: drag the whole body", "VR Comfort",
+           "A held body is pulled by its whole weight from the point in your hand (it trails, but your hand stays on it). Off = the "
+           "old spring."),
+    S_FLOAT("body_drag_max_n", dlvr::BodyDragMaxN, 200.0f, 2000.0f, "Physics: your pull strength (N)", "VR Comfort",
+            "700 = you drag a 90 kg body, you cannot lift it one-handed."),
+    S_FLOAT("body_drag_hz", dlvr::BodyDragHz, 1.0f, 8.0f, "Physics: how tightly a dragged body follows", "VR Comfort",
+            "Higher = the body closes on your hand faster (still capped by your pull strength)."),
+    S_BOOL("physics_spike_probe", dlvr::PhysSpikeProbe, "Physics: log the game's spikes", "VR Comfort",
+           "Logs the game's own spike traps near you and the kills they make. Log only."),
+    S_BOOL("physics_live_probe", dlvr::PhysLiveProbe, "Physics: log live enemies near your hands", "VR Comfort",
+           "Logs what drives a living enemy's body while your hands are near it. Log only."),
+    S_BOOL("prop_anchor_spiked", dlvr::PropAnchorSpiked, "Physics: spiked barrels stay put", "VR Comfort",
+           "A barrel or other prop with a steel spike through it is part of the level: nothing moves it. Off = it can be pushed like any "
+           "other."),
+    S_BOOL("prop_lift_guard", dlvr::PropLiftGuard, "Physics: stop props floating up", "VR Comfort",
+           "A prop that rises by itself is held down, and put to rest the third time. Off = only the game's physics."),
+    S_BOOL("prop_stab", dlvr::PropStab, "Physics: stab blades into props", "VR Comfort",
+           "A point or an edge driven hard enough into a barrel, a crate or a box sticks in it. Off = weapons only strike props."),
+    S_BOOL("prop_lever", dlvr::PropLever, "Physics: lever props with a stuck weapon", "VR Comfort",
+           "Pull and twist the prop with the weapon stuck in it. Off = it sticks, but does not move the prop."),
+    S_FLOAT("prop_lever_torque_max", dlvr::PropLeverTorqueMax, 20.0f, 400.0f, "Physics: your levering strength (Nm, one hand)", "VR Comfort",
+            "How hard one hand can twist a prop with a weapon stuck in it."),
+    S_BOOL("prop_stab_leave", dlvr::PropStabLeave, "Physics: leave a weapon in a prop", "VR Comfort",
+           "Let go and the weapon stays in the prop; take hold of it to go on. Off = it drops."),
+    S_BOOL("prop_spiked_loose", dlvr::PropSpikedLoose, "Physics: spiked barrels can move", "VR Comfort",
+           "TEST. A barrel with steel bars through it can be tipped and rolled, and its bars go with it. Off = it stays put. Needs 'spiked barrels stay put' on."),
+    S_BOOL("physics_rebar_probe", dlvr::PhysRebarProbe, "Physics: log the rebar in barrels", "VR Comfort",
+           "Writes what the steel bars in barrels are tied to into the log. Changes nothing in the game."),
+    S_BOOL("weapon_body_contact", dlvr::WeaponBodyContact, "Physics: weapons stop on bodies", "VR Comfort",
+           "The weapon in your hand, guns too, stops on enemies and walls instead of passing through. Off = it passes through enemies."),
+    S_BOOL("prop_safe_hands", dlvr::PropSafeHands, "Physics: safe hands", "VR Comfort",
+           "A prop you hold cannot push you, and a hand closing to grab does not hit."),
+    S_BOOL("prop_hold_joint", dlvr::PropHoldJoint, "Physics: steady prop hold", "VR Comfort",
+           "Holds every prop the same way, by the game's own physics. Off = the older holds."),
+    S_FLOAT("prop_hold_torque_nm", dlvr::PropHoldTorqueNm, 5.0f, 80.0f, "Physics: wrist strength (Nm)", "VR Comfort",
+            "How hard one hand can turn a prop it holds."),
+    S_BOOL("player_body_solid", dlvr::PlayerBodySolid, "Physics: solid player body", "VR Comfort",
+           "A prop you hold rests against your own body instead of going through it. It never pushes you."),
+    S_BOOL("prop_limb_real", dlvr::PropLimbReal, "Physics: real limbs", "VR Comfort",
+           "A cut-off limb has its real weight, and is held and hits only where you see it."),
+    S_BOOL("prop_palm_lay", dlvr::PropPalmLay, "Physics: palm lies on props", "VR Comfort",
+           "Your hand lies flat on what you hold, where you took it. A prop you set down slowly stays where you put it."),
+    S_BOOL("prop_open_real", dlvr::PropOpenReal, "Physics: open buckets", "VR Comfort",
+           "A loose bucket or box is open: things go in and stay in. Off: after the next load."),
+    S_ENUM("fist_xray_rate", dlvr::FistXray, "Bone-breaking punches", "VR Comfort",
+           "How often a hard punch with a closed bare fist shows the game's bone-breaking x-ray. DEFAULT Often.", kFistXray),
+    S_ENUM("controller_layout", dlvr::ControllerLayout, "Controllers", "Controller Bindings",
+           "Which buttons do what (padlayout_logic.h). Automatic = the controllers the VR runtime reports. DEFAULT Automatic.", kControllerLayout),
+    S_ENUM("capture_button", dlvr::CaptureButton, "Picture and video button", "Controller Bindings",
+           "The button of shot_button / video_button. One the controllers do not have = B. DEFAULT B.", kCaptureButton),
+    S_BOOL("video_button", dlvr::VideoButton, "Record 10 s videos with the picture button", "VR Comfort",
+           "On foot capture_button records 10 seconds of what the left eye sees, with the game's sound, to DyingLightVR_Videos. 2 s pause after each. Goes before shot_button. DEFAULT OFF."),
+    S_BOOL("shot_button", dlvr::ShotButton, "Take pictures with the picture button", "VR Comfort",
+           "On foot capture_button saves what the headset shows, with a text of the hands, enemies and props, to DyingLightVR_Screenshots. Where it has a job: hold it 0.5 s. DEFAULT OFF."),
+    S_BOOL("throw_xray", dlvr::ThrowXray, "X-ray on thrown and kicked hits", "VR Comfort",
+           "What you throw or kick into an enemy, and a live charge that touches one, shows the game's bone-breaking x-ray. DEFAULT ON."),
+    S_BOOL("prop_xray", dlvr::PropXray, "X-ray on prop hits", "VR Comfort",
+           "A prop you throw, swing or drop on an enemy has a chance to show the bones break, in slow motion. The harder the hit, the likelier. DEFAULT ON."),
+    S_BOOL("prop_sounds", dlvr::PropSounds, "Props make a sound", "VR Comfort",
+           "Things you throw, kick or drop sound like what they are made of when they hit. DEFAULT ON."),
+    S_BOOL("prop_noise", dlvr::PropNoise, "Enemies hear props", "VR Comfort",
+           "Enemies near a prop that lands hard hear it and may come to look. DEFAULT ON."),
+    S_BOOL("weapon_flight", dlvr::WeaponFlight, "Thrown and kicked weapons hit", "VR Comfort",
+           "Every weapon and item that is thrown or kicked hits with its weight and speed, then sticks or comes off. Off = only a thrown blade sticks."),
+    S_BOOL("prop_kick", dlvr::PropKick, "Kicks move things", "VR Comfort",
+           "K1: the game's kick, dropkick and slide hit props, items, live charges and bodies on the ground. DEFAULT ON."),
+    S_BOOL("kick_magnet", dlvr::KickMagnet, "Kicks find what is near the foot", "VR Comfort",
+           "N1: the game's kick takes the best thing in a zone before the feet, also out of the air. DEFAULT ON."),
+    S_BOOL("bat_magnet", dlvr::BatMagnet, "Bats find a tossed grenade", "VR Comfort",
+           "A swung bat, axe, shovel or hammer takes a tossed throwable out of the air and sends it at the enemy you look at. DEFAULT ON."),
+    S_BOOL("kick_wake_frozen", dlvr::KickWakeFrozen, "Kicks wake frozen items", "VR Comfort",
+           "A grenade or weapon lying frozen on the ground is woken before a kick sends it. DEFAULT ON."),
+    S_BOOL("kick_window", dlvr::KickWindow, "Kick what you just dropped", "VR Comfort",
+           "A grenade or weapon you let go of without a throw is the kick's target for 2 s, anywhere near your feet. DEFAULT ON."),
+    S_BOOL("prop_stack_loose", dlvr::PropStackLoose, "Blocks fall when you take the one below", "VR Comfort",
+           "Take a concrete block out of a stack and the blocks that stood on it fall. DEFAULT ON."),
+    S_BOOL("prop_swap_calm", dlvr::PropSwapCalm, "Props stay calm when their shape changes", "VR Comfort",
+           "A prop gets its detailed shape only where that does not push into its neighbours, and an untouched prop cannot fly off. DEFAULT ON."),
+    S_BOOL("blind_probe", dlvr::BlindProbe, "Blind zombie probe (log)", "VR Comfort",
+           "Logs what asks whether a bucketed zombie can see you ([BLIND]). Log only. DEFAULT ON."),
+    S_FLOAT("hit_jolt_scale", dlvr::HitJoltScale, 0.0f, 1.0f, "Camera: shake from enemy hits", "VR Comfort",
+            "How much of the sudden jolt an enemy's hit gives your view is kept. 1 = the game's own, 0.25 by default."),
+    S_BOOL("hitcam_probe", dlvr::HitCamProbe, "Hit camera probe (log)", "VR Comfort",
+           "Logs what an enemy hit does to the view ([HITCAM]). Log only. DEFAULT ON."),
+    S_BOOL("prop_shape_fit", dlvr::PropShapeFit, "Objects have their true shape", "VR Comfort",
+           "N2: hands, weapons, the body and the physics all use the shape that is drawn. Changes a running body's shape. DEFAULT ON."),
+    S_BOOL("prop_box_limit", dlvr::PropBoxLimit, "Limit detailed shapes", "VR Comfort",
+           "Test 53: a pile of many-part props goes back to plain shapes, the far ones first, so that it cannot slow the game. DEFAULT ON."),
+    S_BOOL("prop_over_head", dlvr::PropOverHead, "Buckets go over heads", "VR Comfort",
+           "N3: a bucket goes over a head, a tyre onto the shoulders, a zombie's and the player's. Moves a running body. DEFAULT ON."),
+    S_BOOL("ragdoll_shove_cap", dlvr::RagdollShoveCap, "Bodies do not fly off", "VR Comfort",
+           "K5: no shove of ours moves a part of a body faster than 15 m/s. DEFAULT ON."),
+    S_BOOL("prop_impale", dlvr::PropImpale, "Things stay on spikes", "VR Comfort",
+           "R2: a loose prop or a dead body driven onto a rebar point stays on it, held by our joint in the engine's solver. DEFAULT ON."),
+    S_BOOL("prop_impale_living", dlvr::PropImpaleLiving, "Moving spikes stab", "VR Comfort",
+           "R3: the points of a spiked barrel the player set moving run into the living. Needs prop_spiked_loose. DEFAULT ON."),
+    S_BOOL("rebar_pull", dlvr::RebarPull, "Pull a rebar out", "VR Comfort",
+           "R4: two hands pull a rebar out of its barrel; the game makes its own rebar weapon. Single player only. DEFAULT ON."),
+    S_BOOL("prop_cart", dlvr::PropCart, "Shopping carts roll", "VR Comfort",
+           "R5: a loose shopping cart stands on its wheels, held by our joint in the engine's solver. DEFAULT ON."),
+    S_BOOL("prop_calm_hold", dlvr::PropCalmHold, "Calm two-handed holds", "VR Comfort",
+           "K2: two hands on a prop hold their places and one turn about the line between them; no tremble. DEFAULT ON."),
+    S_BOOL("player_backstop", dlvr::PlayerBackstop, "The body pushes held props off", "VR Comfort",
+           "K3: a held prop leans on the player's body instead of going through it. Needs player_body_solid. DEFAULT ON."),
+    S_BOOL("prop_big_push", dlvr::PropBigPush, "Physics: push big crates", "VR Comfort",
+           "Explosions, running into it and pushing with both hands move crates too heavy to lift."),
+    S_BOOL("prop_index", dlvr::PropIndex, "Prop index", "VR Comfort",
+           "One shared map of the movable props around you, built in the background - what hands, weapons and kicks find to grab and move."),
+    S_BOOL_R("physics_system", dlvr::PhysicsSystem, "Physics System (DLX plugin)", "VR Comfort",
+             "The physics mod that plugs into the VR mod: props and weapons with real weight and inertia, physical melee damage, impacts, "
+             "heavy props, physics grabs. Off = the VR mod on its own (holsters, two-handed weapons and the rest stay). Applies at the "
+             "next launch."),
+    S_BOOL("dlx_plugins", dlvr::DlxPlugins, "DLX plugins", "VR Comfort",
+           "Load the script extender's plugins from DW\\dlx\\plugins (an empty folder loads nothing). A plugin that crashes is switched off "
+           "for the session and named in the log."),
+    S_BOOL("dlx_native_spike", dlvr::DlxNativeSpike, "DLX native-method test", "VR Comfort",
+           "Experimental test for modders: 10 seconds into play, registers a method with the game's own reflection and asks the engine to "
+           "call it. Writes the result to the log. Leave off."),
+    S_BOOL("weapon_regrip", dlvr::WeaponRegrip, "Grab weapons anywhere", "VR Comfort",
+           "Equipping lands on the weapon's grip; then squeeze your free hand anywhere on a melee weapon and pull to slide it through "
+           "your grip (choke up, hold it by the head). Letting go keeps the new hold at full effect; re-equipping resets it."),
+    S_BOOL("gun_bash", dlvr::GunBash, "Guns shove", "VR Comfort",
+           "Push an enemy with the gun in your hand: it staggers as from your bare hand, harder with a heavier gun. Never fires a shot."),
+    S_BOOL("gun_club", dlvr::GunClub, "Guns as clubs", "VR Comfort",
+           "A swung gun hurts by its weight: the stock when you hold the barrel, the barrel or the frame when you hold the grip. Never fires a shot."),
+    S_BOOL("weapon_own_body", dlvr::WeaponOwnBody, "Held weapons rest on your body", "VR Comfort",
+           "A held weapon does not go through your own body. Holsters and the vest are not affected."),
+    S_BOOL("weapon_hand_pass", dlvr::WeaponHandPass, "Weapons pass from hand to hand", "VR Comfort",
+           "Your free hand takes a weapon from the other hand, or out of the air just after you let go. With two hands on a weapon, letting "
+           "go with one leaves it where the other holds it."),
+    S_BOOL("gravity_gloves", dlvr::GravityGloves, "Gravity gloves", "VR Comfort",
+           "Point an open palm at a weapon on the ground for a moment: a halo rings it. Grip, yank, let go, and catch it. Rests with the arms down and near enemies."),
+    S_BOOL("gravity_glove_loot", dlvr::GravityGloveLoot, "Gravity gloves pull loot", "VR Comfort",
+           "The gravity gloves also pull items out of an open chest or trunk, and pickups lying about (medkits, parts). Needs lids by hand."),
+    S_BOOL("gravity_glove_halo", dlvr::GravityGloveHalo, "Gravity glove halo", "VR Comfort",
+           "A light halo around the weapon the gravity gloves point at, instead of the weapon's own flash."),
+    S_BOOL("gravity_glove_arc", dlvr::GravityGloveArc, "Gravity glove arc", "VR Comfort",
+           "An arc of light from your open palm to the weapon the gravity gloves point at."),
+    S_BOOL("leap_help", dlvr::LeapHelp, "Help landing on poles and signs", "VR Comfort",
+           "A jump that nearly reaches a pole top, a shop sign or a street lamp is steered onto it. Pull the stick the other way to refuse."),
+    S_BOOL("hand_stops_at_weapon", dlvr::HandStopsAtWeapon, "Hands stop at a held weapon", "VR Comfort",
+           "Your open hand does not go through the weapon in your other hand. A closed hand holds it there."),
+    S_BOOL("near_eyes_hide", dlvr::NearEyesHide, "Holstered things do not cut into the view", "VR Comfort",
+           "A holstered weapon or a vest item closer than 10 cm to your eyes is not drawn until it is clear."),
+    S_BOOL("held_keep", dlvr::HeldKeepEnable, "A held weapon stays in its hand", "VR Comfort",
+           "While one hand throws, drinks, heals or picks something up, the other keeps its weapon."),
+    S_BOOL("foot_trackers", dlvr::FootTrackers, "Foot trackers kick", "VR Comfort",
+           "With SteamVR trackers set to the left / right foot roles, your real legs kick and sweep enemies."),
+    S_BOOL("gun_return_holster", dlvr::GunReturnHolster, "Dropped guns return to the holster", "VR Comfort",
+           "On: a gun you let go of (anywhere but a holster) goes back to the holster it came from, else a free one, else the satchel. "
+           "Off (default): it drops to the ground as before."),
+    S_BOOL("reload_catch_mags", dlvr::ReloadCatchMags, "Catchable magazines", "VR Comfort",
+           "A dropped mag falls in the world: catch it (left grip) mid-air or pick it up, and seat it again with its rounds. "
+           "Let go of a mag lined up at the well and it seats."),
+    S_FLOAT("reload_well_letgo_m", dlvr::ReloadWellLetGoM, 0.0f, 0.15f, "Mag let-go seats within (m)", "VR Comfort",
+            "A mag let go on the well's line this close to the seat goes in (0 = it must be pushed home)."),
+    S_BOOL("reload_bolt_lock", dlvr::ReloadBoltLock, "Bolt locks back when empty", "VR Comfort",
+           "An empty SMG / rifle shows its bolt locked back until you rack it (pistol slides lock on their own)."),
+    S_BOOL("left_grip_mirror", dlvr::LeftGripMirror, "Left hand grips like the right", "VR Comfort",
+           "A weapon or gun in the LEFT hand is held as the exact mirror image of how the right hand holds that same item (edge forward, "
+           "fingers on the handle), whatever the right hand holds. Off = the older left holds below."),
+    S_INT("left_melee_mirror", dlvr::LeftMeleeMirror, 0, 4, "Left melee hold", "VR Comfort",
+          "0 = the fixed left turn; 1 = the mirror of the right hand's hold (auto axis); 2/3/4 = mirror across the weapon's X/Y/Z."),
+    S_INT("left_gun_mirror", dlvr::LeftGunMirror, 0, 4, "Left gun hold", "Controller Bindings",
+          "A GUN in the LEFT hand is held as the mirror image of the right hand's hold. 1 = automatic; 2 / 3 / 4 = mirror across the "
+          "gun's X / Y / Z axis (try them if the automatic one is flipped); 0 = off (the engine's left slot + the fine turn only)."),
+    S_FLOAT("left_gun_fine_pitch", dlvr::LeftGunRot[0], -180.0f, 180.0f, "Left gun fine turn: pitch", "Controller Bindings",
+            "Turns a GUN held in the LEFT hand about its grip (degrees), on top of the mirrored hold."),
+    S_FLOAT("left_gun_fine_yaw", dlvr::LeftGunRot[1], -180.0f, 180.0f, "Left gun fine turn: yaw", "Controller Bindings",
+            "Turns a GUN held in the LEFT hand about its grip (degrees), on top of the mirrored hold."),
+    S_FLOAT("left_gun_fine_roll", dlvr::LeftGunRot[2], -180.0f, 180.0f, "Left gun fine turn: roll", "Controller Bindings",
+            "Turns a GUN held in the LEFT hand about its grip (degrees), on top of the mirrored hold."),
     S_FLOAT("vr_left_trigger_deadzone", g_vrLeftTriggerDeadzone, 0.0f, 0.3f, "Left trigger deadzone",
             "Controller Bindings",
             "How far the left trigger must be pulled before the game sees any of it. Some controllers (an Index tester's) "
@@ -2049,6 +2514,8 @@ const Setting kSettings[] = {
            "Valve Index controllers only. On: the grips (L1/R1, holsters, two-handed grab) react to SQUEEZING the "
            "controller's grip. Off: they react to fingers closing on the grip, which can trigger with a relaxed hand. "
            "No effect on other controllers."),
+    S_BOOL("finger_track_held", dlvr::FingerTrackHeld, "Finger tracking on held items", "VR Comfort",
+           "Fingers follow yours on weapons and items too: lift your index off the trigger, lift your thumb, the grip closes the hand."),
     S_BOOL("finger_track", dlvr::FingerTrack, "Finger tracking (empty hands)", "VR Comfort",
            "With nothing in a hand, its fingers copy yours on the controller: rest your finger on the trigger to curl the index, "
            "lift it to point; touch the stick, a face button or the thumb rest to put the thumb down; squeeze the grip to close "
@@ -2141,7 +2608,8 @@ const Setting kSettings[] = {
     S_INT("holster_tap_ms", HolsterTapMs, 20, 450, "Holster switch tap length (ms)", "Controller Bindings",
           "How long D-pad right is held when the shoulder holster fires. Under half a second is a weapon "
           "switch; holding longer opens the weapon wheel, so this stops at 450."),
-    S_BOOL("holster_rhip_enable", HolsterRHipEnable, "Right-hip holster (item swap)", "Controller Bindings",
+    // REMOVED 2026-12-11 (two-hand plan): the belt utility holster - locked off, never read, never drawn; the thigh weapon slots own the belt line.
+    S_BOOL_LOCKED("holster_rhip_enable", HolsterRHipEnable, "Right-hip holster (item swap)", "Controller Bindings",
            "Squeeze right grip with the right hand at your right hip: taps D-pad left (swap item) instead of R1, "
            "the moment you squeeze. Right grip anywhere else is R1 exactly as before. Needs vr_grip=1."),
     S_FLOAT("holster_rhip_center_x", HolsterRHipCenterX, -0.8f, 0.8f, "Right hip holster centre X (right)",
@@ -2241,6 +2709,9 @@ const Setting kSettings[] = {
            "With a gun in your hand, squeeze the grip and let go while swinging forward or up to throw it. Turn this off to stop "
            "throwing guns by accident. Off also stops tossing a gun from one hand to the other. Melee weapons and grenades "
            "are not affected."),
+    S_BOOL("death_lose_hand_weapon", dlvr::DeathLoseHandWeapon, "Lose the weapon in your hand when you die", "VR Comfort",
+           "On: when you die, the weapon in each hand leaves the inventory (it falls where you died). Holstered weapons and the rest of "
+           "the inventory are kept. Off (default): nothing is lost."),
     S_BOOL("throwable_hand_enable", dlvr::ThrowableHandEnable, "Throw grenades by hand", "Controller Bindings",
            "spec 2026-10-14-throwables-design (Build A). With a throwable selected: LT at the LEFT HIP readies it (the "
            "mod holds L2 for you), squeeze RT, swing and let go of RT to throw along your hand. LT at the hip again, a "
@@ -2277,14 +2748,6 @@ const Setting kSettings[] = {
            "the fuses by hand. Off: X opens and takes these as normal. Takes effect the next time the game starts. HEADSET only."),
     S_FLOAT("lid_open_frac", dlvr::LidOpenFrac, 0.1f, 0.9f, "Lid: open point (fraction)", "Controller Bindings",
             "How far the lid must be swung, as a share of its full opening, before the game opens the container."),
-    // the gravity gloves (trace 20261221_1420, spec 2026-12-21-gravity-gloves-design): group "VR Comfort" = BETA keeps the text. Needs
-    // lid_by_hand (the take is its). Compiled default ON (gravglove.cpp; Jay 2026-12-21 "On", trace 20261221_1600).
-    S_BOOL("gravity_gloves", dlvr::GravityGloves, "Gravity gloves (pull items to your hand)", "VR Comfort",
-           "With an empty hand, point the controller at an item like the menu laser, up to about two and a half metres away - a weapon "
-           "on the floor, an item in an "
-           "open chest - and it lights up (when the item has a highlight) and the controller buzzes. Squeeze the grip, then pull your "
-           "hand toward you and it flies into your hand. Open your hand to cancel. Items only, never props or bodies, and not while an "
-           "enemy is right next to you. Needs \"Open chests and trunks by hand\". HEADSET only."),
     // group "VR Comfort" = BETA keeps the text; the HUD tab draws these three (overlay.cpp TabForSetting / DrawHudTab, trace 20261123_1730)
     S_BOOL("inworld_prompts", dlvr::InworldPrompts, "Prompts in the world", "VR Comfort",
            "trace 20261123_1356. The game's interaction prompt (Open, Take, Search, Use, Talk ...) is also shown as a small panel "
@@ -2323,6 +2786,9 @@ const Setting kSettings[] = {
            "head - and that part follows your hand while the rest drags behind. On the torso, a still hand loots as before; "
            "move it and you drag instead (with \"Loot by hand\" off the torso drags too). Let go and the body keeps its swing: drag fast and let go to fling it. Both hands can "
            "hold a body. While a hand holds a body its weapon is hidden and cannot attack. HEADSET only. DEFAULT ON."),
+    S_BOOL("body_grab_hand_on_mesh", dlvr::BodyGrabHandOnMesh, "Grab: hand stays on the body", "Controller Bindings",
+           "While you drag a body or a limb, your drawn hand stays on the spot you grabbed - the body's weight makes it lag behind your "
+           "real hand. Off: the hand follows your controller and the body trails it. Live. DEFAULT ON."),
     S_FLOAT("body_grab_reach_m", dlvr::BodyGrabReachM, 0.05f, 0.6f, "Grab reach (m)", "Controller Bindings",
             "How close the hand must be to a body, away from its torso, for the grip to grab it."),
     S_FLOAT("body_grab_hz", dlvr::BodyGrabHz, 0.5f, 15.0f, "Grab: pull stiffness (Hz)", "Controller Bindings",
@@ -2365,6 +2831,19 @@ const Setting kSettings[] = {
             "How hard a held zombie's joints resist bending. Higher = stiffer."),
     S_FLOAT("enemy_grab_weight", dlvr::EnemyGrabWeight, 0.0f, 1.0f, "Grab: held zombie weight", "Controller Bindings",
             "How much of its weight a held zombie keeps. 0 = floats, 1 = its full weight."),
+    S_BOOL("parry_enable", dlvr::ParryEnable, "Physical block and parry (human enemies)", "Controller Bindings",
+           "Meet a human enemy's weapon or arm with your weapon (or hand) as they swing: a block takes most of the damage away, a timed "
+           "parry - your weapon moving into theirs just before the hit - cancels it and staggers them. Both cost stamina. DEFAULT ON."),
+    S_FLOAT("parry_block_damage", dlvr::ParryBlockDamage, 0.0f, 1.0f, "Block: share of the damage taken", "Controller Bindings",
+            "0.25 = a blocked hit does a quarter of its damage. 0 = blocks take nothing."),
+    S_FLOAT("parry_block_window", dlvr::ParryBlockWindow, 0.1f, 1.0f, "Block window (s)", "Controller Bindings",
+            "A contact with the enemy's arm or weapon this recent before their hit lands blocks it."),
+    S_FLOAT("parry_perfect_window", dlvr::ParryPerfectWindow, 0.05f, 0.5f, "Timed parry window (s)", "Controller Bindings",
+            "A contact that started this recently before the hit, with your weapon moving, is a timed parry."),
+    S_FLOAT("parry_stamina_cost", dlvr::ParryStaminaCost, 0.0f, 0.5f, "Block stamina cost (share of full)", "Controller Bindings",
+            "Each block costs this share of a full stamina bar; a timed parry costs half. Out of stamina = the guard breaks."),
+    S_FLOAT("parry_reach_m", dlvr::ParryReachM, 0.0f, 0.2f, "Block contact margin (m)", "Controller Bindings",
+            "How close your weapon must come to the enemy's arm or weapon to count as a contact."),
     S_BOOL("enemy_push_grab", dlvr::EnemyPushGrab, "Shove enemies by hand", "Controller Bindings",
            "An empty hand shoves a live zombie or hostile it touches, through the game's own hit: a shove staggers it back or aside "
            "the way your hand moves, a really hard shove knocks it down; squeeze the grip to grab it (limp) and let go to throw it. "
@@ -2440,6 +2919,149 @@ const Setting kSettings[] = {
            "Log-only. One line per frame to dlvr_hipcap.log: your head, both controllers' grip poses with grip and trigger, the "
            "play-space shifts and the holsters' body facing - the recording the hip holsters' new anchor is tested on. Writes "
            "nothing the game reads. HEADSET. DEFAULT OFF."),
+    S_BOOL("diag_pickup_equip", dlvr::DiagPickupEquip,
+           "Diagnostics: weapon pickup and equip (log-only)", "VR Comfort",
+           "Records inventory on supported pickups and weapon quick-slot state around right-shoulder presses. Log-only; does not "
+           "change pickup or holster behavior. Requires the verified Steam game build. DEFAULT OFF."),
+    S_BOOL("vest_stow_probe", dlvr::VestStowProbe, "Experimental: chest stow zones (not holsters)", "VR Comfort",
+           "TEST ONLY: four chest zones stow held loot into ordinary inventory and log pickup details. They do not retain or draw items, "
+           "and do not lock healing or boosters. Back up saves. DEFAULT OFF."),
+#define VEST_STOW_SETTINGS(prefix, i) \
+    S_FLOAT(prefix "_x", dlvr::VestStowZones[i][0], -0.5f, 0.5f, "Chest zone X", "Controller Bindings", "Head-yaw-relative chest zone X."), \
+    S_FLOAT(prefix "_y", dlvr::VestStowZones[i][1], -0.8f, 0.1f, "Chest zone Y", "Controller Bindings", "Head-yaw-relative chest zone Y."), \
+    S_FLOAT(prefix "_z", dlvr::VestStowZones[i][2], -0.5f, 0.3f, "Chest zone Z", "Controller Bindings", "Head-yaw-relative chest zone Z."), \
+    S_FLOAT(prefix "_radius", dlvr::VestStowZones[i][3], 0.03f, 0.2f, "Chest zone radius", "Controller Bindings", "Chest stow test reach radius.")
+    VEST_STOW_SETTINGS("vest_stow_1", 0),
+    VEST_STOW_SETTINGS("vest_stow_2", 1),
+    VEST_STOW_SETTINGS("vest_stow_3", 2),
+    VEST_STOW_SETTINGS("vest_stow_4", 3),
+#undef VEST_STOW_SETTINGS
+    S_BOOL("left_hand_weapons", dlvr::LeftHandWeapons,
+           "Left-hand weapons", "VR Comfort",
+           "The left hand holds and swings its own weapon (the engine's dual-wield): draw from any weapon holster with the left grip. "
+           "Unlocks the game's hidden AkimboMelee / AkimboGuns / AkimboMeleeGuns abilities at launch. Restart the game after changing. "
+           "DEFAULT ON."),
+    S_FLOAT("left_weapon_rot_pitch", dlvr::LeftWeaponRot[0], -180.0f, 180.0f, "Left weapon turn: pitch", "Controller Bindings",
+            "Turns a weapon held in the LEFT hand about its grip (degrees). The game has no left-hand pose for it."),
+    S_FLOAT("left_weapon_rot_yaw", dlvr::LeftWeaponRot[1], -180.0f, 180.0f, "Left weapon turn: yaw", "Controller Bindings",
+            "Turns a weapon held in the LEFT hand about its grip (degrees)."),
+    S_FLOAT("left_weapon_rot_roll", dlvr::LeftWeaponRot[2], -180.0f, 180.0f, "Left weapon turn: roll", "Controller Bindings",
+            "Turns a weapon held in the LEFT hand about its grip (degrees). 180 = the upside-down fix."),
+    S_BOOL("pickup_equip", dlvr::PickupEquip, "Grab a weapon to wield it", "VR Comfort",
+           "Physically grabbing a weapon (on the ground or in a container) puts it straight into that hand, equipped. A hand that already "
+           "holds a weapon cannot grab one: holster it, put it in the satchel or drop it first. DEFAULT ON."),
+    S_FLOAT("two_handed_one_hand_damage", dlvr::TwoHandedOneHandDamage, 0.05f, 1.0f, "Two-handed weapon, one hand: damage",
+            "VR Comfort", "A two-handed weapon swung with only one hand on it (the left hand not gripping its shaft, or any two-handed "
+            "weapon in the left hand) deals this share of its damage. 1 = full damage. DEFAULT 0.25."),
+    S_BOOL("vest_enable", dlvr::VestEnable, "Chest vest (utilities)", "VR Comfort",
+           "Four free chest slots. Grip an empty slot = the selected quick item goes there (trigger + grip = a medkit); a carried item let "
+           "go on an empty slot goes there. Grip a slot to draw: medkit = hold the trigger; snack / drink = to the mouth; booster = mouth + "
+           "trigger; throwable (right hand) = throw and let go. Replaces the left-chest heal zone. DEFAULT ON."),
+    S_FLOAT("vest_medkit_tilt_deg", dlvr::VestMedkitTiltDeg, -180.0f, 180.0f, "Vest medkit stand-up angle", "VR Comfort", "A medkit on a vest slot is turned this much to stand flat against the body (0 = lying flat)."),
+    S_FLOAT("vest_medkit_in_m", dlvr::VestMedkitInM, -0.10f, 0.15f, "Vest medkit closer to the body (m)", "VR Comfort", "A medkit on a vest slot sits this much closer to the chest / hip."),
+    S_FLOAT("vest_spread", dlvr::VestSpread, 0.04f, 0.25f, "Vest column spread", "Controller Bindings", "Each column's distance from the centre, metres."),
+    S_FLOAT("vest_top_y", dlvr::VestTopY, -0.60f, -0.10f, "Vest top row height", "Controller Bindings", "The top row below the eyes, metres."),
+    S_FLOAT("vest_row_gap", dlvr::VestRowGap, 0.08f, 0.30f, "Vest row gap", "Controller Bindings", "The lower row this much below the top, metres."),
+    S_FLOAT("vest_front_z", dlvr::VestFrontZ, -0.35f, 0.10f, "Vest front / back", "Controller Bindings", "Negative = in front of the eyes, metres."),
+    S_FLOAT("vest_radius", dlvr::VestRadius, 0.04f, 0.15f, "Vest slot reach", "Controller Bindings", "How close the hand must be to a slot, metres."),
+    S_FLOAT("vest_mouth_radius", dlvr::VestMouthRadius, 0.05f, 0.25f, "Mouth reach", "VR Comfort",
+            "How close a snack, drink or booster must come to the mouth, metres."),
+#define VEST_SLOT_OFF(i, prefix) \
+    S_FLOAT(prefix "_dx", dlvr::VestSlotOff[i][0], -0.5f, 0.5f, "Vest slot X", "Controller Bindings", "Hand-placed offset from the grid."), \
+    S_FLOAT(prefix "_dy", dlvr::VestSlotOff[i][1], -0.5f, 0.5f, "Vest slot Y", "Controller Bindings", "Hand-placed offset from the grid."), \
+    S_FLOAT(prefix "_dz", dlvr::VestSlotOff[i][2], -0.5f, 0.5f, "Vest slot Z", "Controller Bindings", "Hand-placed offset from the grid.")
+    VEST_SLOT_OFF(0, "vest_s1"), VEST_SLOT_OFF(1, "vest_s2"), VEST_SLOT_OFF(2, "vest_s3"), VEST_SLOT_OFF(3, "vest_s4"), VEST_SLOT_OFF(4, "vest_s5"), VEST_SLOT_OFF(5, "vest_s6"), VEST_SLOT_OFF(6, "vest_s7"),
+#undef VEST_SLOT_OFF
+    S_FLOAT("bow_back_slant", dlvr::BowBackSlant, 0.0f, 1.0f, "Bow / quiver slant on the back", "VR Comfort",
+            "How much a shouldered bow and the quiver slant across the back (0 = straight down)."),
+    S_FLOAT("bow_back_drop", dlvr::BowBackDrop, 0.0f, 0.45f, "Shouldered bow drop (m)", "VR Comfort",
+            "How far below the shoulder slot a shouldered bow's grip sits."),
+    S_INT("quiver_axis", dlvr::QuiverAxis, 0, 2, "Quiver arrow axis", "VR Comfort",
+          "Which axis of the arrow model runs down the back (0 X, 1 Y, 2 Z). Change it if the quiver lies sideways."),
+    S_BOOL("quiver_flip", dlvr::QuiverFlip, "Quiver arrows flipped", "VR Comfort", "Turns the quiver's arrows end for end."),
+    S_FLOAT("quiver_drop", dlvr::QuiverDrop, 0.0f, 0.45f, "Quiver drop (m)", "VR Comfort",
+            "How far below the shoulder slot the quiver's centre sits."),
+    // The UV lamp on the collarbone (orders U0 / U1, WEAPONS - for review). Group VR Comfort: no row in the BETA menu (MAIN adds none).
+    S_BOOL("uv_lamp_enable", dlvr::UvLampEnable, "UV lamp on the collarbone", "VR Comfort",
+           "A torch at the left collarbone: pull the trigger at it with an empty hand to take the UV lamp, lit while the trigger is held. "
+           "Let go and it goes back dark; the grapple comes back as the quick item. Needs the chest vest. DEFAULT ON."),
+    S_BOOL("uv_lamp_probe", dlvr::UvLampProbe, "UV lamp probe (log)", "VR Comfort",
+           "Logs where the game's UV light is while it is on ([UVLAMP] PROBE). Off: it has answered its question."),
+    S_BOOL("uv_lamp_move_try", dlvr::UvLampMoveTry, "UV lamp probe: move try", "VR Comfort",
+           "The probe puts the UV light on the hand for one second per switch-on (at most 6 times) and logs whether it stays there."),
+    S_BOOL("uv_lamp_in_hand", dlvr::UvLampInHand, "UV lamp in your hand", "VR Comfort",
+           "On: the trigger at your left collarbone takes the UV lamp into your hand and it shines where you point it. Off: the lamp stays on your collarbone and shines where you look, like a headlamp."),
+    S_BOOL("uv_lamp_wrap", dlvr::UvLampWrap, "UV lamp held like a torch", "VR Comfort",
+           "On (default): you hold the lamp like a torch, the fingers wrapped round its barrel; the lens tilt setting has no effect. Off: the closed fist of before."),
+    S_BOOL("uv_lamp_flip", dlvr::UvLampFlip, "UV lamp model end for end", "VR Comfort", "Turns the torch model round if its lens faces the hand."),
+    S_BOOL("door_probe", dlvr::DoorProbe, "Door probe (log)", "VR Comfort",
+           "Logs the game's doors near the player and the other triggers it lists ([DOORPROBE]): class, mesh, state, the door and "
+           "handle bones; and a grip squeeze within 0.3 m of a door's handle. Writes nothing to any door. DEFAULT ON for test 6."),
+    S_BOOL("lid_open_at_grab", dlvr::LidOpenAtGrab, "Loot appears at the lid grab", "VR Comfort",
+           "Grabbing a closed container's door or lid opens it for the game at once (its loot is made then); the hand keeps moving the "
+           "door all the way and the loot can be taken once the door is open past the open point. Off = the game's open fires at the "
+           "open point and the door swings open by itself. DEFAULT ON."),
+    S_FLOAT("uv_lamp_tilt_deg", dlvr::UvLampTilt, 0.0f, 90.0f, "UV lamp: tilt in the hand (deg)", "VR Comfort",
+            "0 = straight out of the top of your fist, like a knife. 90 = straight ahead, along your fingers."),
+    S_FLOAT("uv_lamp_reach_m", dlvr::UvLampReach, 0.05f, 0.20f, "UV lamp reach (m)", "VR Comfort", "How close the hand must be to take the lamp."),
+    S_FLOAT("uv_lamp_dx", dlvr::UvLampOff[0], -0.5f, 0.5f, "UV lamp slot X", "VR Comfort", "Hand-placed offset from the left collarbone."),
+    S_FLOAT("uv_lamp_dy", dlvr::UvLampOff[1], -0.5f, 0.5f, "UV lamp slot Y", "VR Comfort", "Hand-placed offset from the left collarbone."),
+    S_FLOAT("uv_lamp_dz", dlvr::UvLampOff[2], -0.5f, 0.5f, "UV lamp slot Z", "VR Comfort", "Hand-placed offset from the left collarbone."),
+    S_BOOL("vest_instant_throw", dlvr::VestInstantThrow, "Picked-up throwables ready at once", "VR Comfort",
+           "A throwable picked up by hand (ground, loot box, armory) is readied in that hand straight away: open the grip to throw it, "
+           "or let go at a free vest slot to keep it there."),
+    S_INT("vest_medkit_hold_ms", dlvr::VestMedkitHoldMs, 0, 1500, "Medkit trigger hold (ms)", "VR Comfort",
+          "How long the trigger is held on a drawn medkit before it heals."),
+    S_FLOAT("holster_release_speed", dlvr::HolsterReleaseSpeed, 0.0f, 1.0f, "Holster release speed", "VR Comfort",
+            "Inside a holster zone (the buzz), how little you must open your grip to holster the weapon. 1 = instant (the first "
+            "loosening), lower = open further. Outside a zone, dropping still needs the grip fully open. DEFAULT 0.85."),
+    S_BOOL("left_grip_fist", dlvr::LeftGripFist, "Empty left grip = fist (no kick)", "VR Comfort",
+           "With nothing in the left hand its grip makes a fist that punches like the right one, instead of pressing L1 (the "
+           "game's kick - it knocked zombies down on every left punch). Off = the left grip kicks again. DEFAULT ON."),
+    S_BOOL("off_hand_grip", dlvr::OffHandGrip, "Off hand on a left-held weapon", "VR Comfort",
+           "A two-handed weapon in the LEFT hand: grip its shaft with the empty right hand to hold it with both hands (full damage). "
+           "The right-hand-led grip (left hand on the shaft) is the two-handed grip settings. DEFAULT ON."),
+    S_BOOL("grip_to_hold", dlvr::GripToHold, "Grip to hold weapons", "VR Comfort",
+           "A weapon you drew from a holster or grabbed stays in the hand only while you hold the grip; letting go drops it "
+           "(the game's own throw-away). Holster or satchel it first to keep it. DEFAULT OFF."),
+    S_BOOL("satchel_enable", dlvr::SatchelEnable, "Satchel (lower back)", "VR Comfort",
+           "Reach around to your lower back, behind the hips, to store: let go of loot there to take it, or grip there with a "
+           "weapon in hand to put it away. Replaces the over-the-shoulder backpack. DEFAULT ON."),
+    S_FLOAT("satchel_x", dlvr::SatchelZone[0], -0.4f, 0.4f, "Satchel left / right", "Controller Bindings",
+            "Satchel centre offset from between the hips, metres, +right."),
+    S_FLOAT("satchel_y", dlvr::SatchelZone[1], -0.4f, 0.4f, "Satchel down / up", "Controller Bindings",
+            "Satchel centre offset from the belt height, metres, +up."),
+    S_FLOAT("satchel_z", dlvr::SatchelZone[2], -0.2f, 0.5f, "Satchel front / back", "Controller Bindings",
+            "Satchel centre offset from the hips, metres, +behind."),
+    S_FLOAT("satchel_radius", dlvr::SatchelZone[3], 0.05f, 0.35f, "Satchel radius", "Controller Bindings",
+            "How close the hand must be to the satchel centre, metres."),
+    S_BOOL("hands_stay_empty", dlvr::HandsStayEmpty,
+           "Hands stay empty", "VR Comfort",
+           "With the weapon holsters on: the game never puts a weapon in your empty hand by itself (leaving a safe zone, after a "
+           "loading screen). A D-pad switch, the weapon wheel or a holster draw still does. DEFAULT ON."),
+    S_BOOL("holster_magnet", dlvr::HolsterMagnet, "Magnetic weapon holsters", "VR Comfort",
+           "While you hold a weapon, each free weapon holster (shoulders, hips) catches it from farther away and the controller pulls as "
+           "you close in - let go to holster. Drawing keeps the normal reach, so nothing is pulled out by accident."),
+    S_FLOAT("holster_magnet_scale", dlvr::HolsterMagnetScale, 1.0f, 4.0f, "Magnetic holster reach (x the holster radius)", "VR Comfort",
+            "How far a free holster reaches for a held weapon, as a multiple of its normal radius. 2 = twice as far."),
+    S_BOOL("holsters_persist", dlvr::HolstersPersist, "Holsters remember your weapons", "VR Comfort",
+           "Weapons and vest items are back in their holsters the next time you play. Off = only after a death or a load."),
+    S_BOOL("weapon_holster_experimental", dlvr::WeaponHolsterExperimental,
+           "Experimental: four weapon holsters", "VR Comfort",
+           "TEST ONLY: right grip at either shoulder or thigh stores or draws a weapon. Session-only; slots reset on player change. "
+           "May crash or lose a test weapon. Back up saves. DEFAULT OFF."),
+    WEAPON_HOLSTER_SETTINGS("weapon_holster_left_shoulder", 0),
+    WEAPON_HOLSTER_SETTINGS("weapon_holster_right_shoulder", 1),
+    WEAPON_HOLSTER_SETTINGS("weapon_holster_left_thigh", 2),
+    WEAPON_HOLSTER_SETTINGS("weapon_holster_right_thigh", 3),
+    // The weapon slots on the body model (vest.cpp, Jay after test vest-13): each slot's centre in its frame (the shoulders: the chest
+    // bone's right / up / forward; the thighs: their thigh bone), metres. Written by HOLSTER EDIT; all 0 = the default.
+#define WEAPON_SLOT_POS(i, prefix) \
+    S_FLOAT(prefix "_x", dlvr::WeaponSlotPos[i][0], -0.6f, 0.6f, "Weapon slot X", "Controller Bindings", "Hand-placed weapon slot (its frame)."), \
+    S_FLOAT(prefix "_y", dlvr::WeaponSlotPos[i][1], -0.6f, 0.6f, "Weapon slot Y", "Controller Bindings", "Hand-placed weapon slot (its frame)."), \
+    S_FLOAT(prefix "_z", dlvr::WeaponSlotPos[i][2], -0.6f, 0.6f, "Weapon slot Z", "Controller Bindings", "Hand-placed weapon slot (its frame).")
+    WEAPON_SLOT_POS(0, "weapon_slot_ls"), WEAPON_SLOT_POS(1, "weapon_slot_rs"), WEAPON_SLOT_POS(2, "weapon_slot_lt"), WEAPON_SLOT_POS(3, "weapon_slot_rt"),
+#undef WEAPON_SLOT_POS
     S_BOOL("diag_roomscale_probe", dlvr::DiagRoomscaleProbe,
            "Diagnostics: [ROOMSCALE] walk body + head-to-world map (log-only)", "Aim",
            "Log-only. Twice a second: the player's walk body (wanted velocity, its guards), the controller group, the control "
@@ -3066,6 +3688,9 @@ const Setting kSettings[] = {
            "Controller Bindings",
            "Melee: when you grab the handle, your left hand takes the set grip angle. Off = the hand stays on the handle but "
            "turns with your controller (used to capture a better angle)."),
+    S_BOOL("rig_two_hand_melee_auto_roll", RigTwoHandMeleeAutoRoll, "Two-hand melee: hand follows your roll", "Controller Bindings",
+           "The left hand on a two-handed weapon's shaft rolls about the shaft with your real hand, instead of one fixed captured "
+           "hold - no twisted wrist. DEFAULT ON."),
     S_FLOAT("rig_two_hand_melee_roll_deg", RigTwoHandMeleeRollDeg, -90.0f, 90.0f,
             "Two-handed grip: melee left hand around the handle (degrees)", "Controller Bindings",
             "Melee: turns your left hand around the handle while keeping the palm on it. Raise or lower it until the hand sits "
@@ -4696,6 +5321,14 @@ const Setting kSettings[] = {
            "every update while the normal look controller is active (removes stick pitch and recoil from the look). "
            "0 = off. Rides the same gamedll+0xBA1110 detour as design D (installed when this or the decouple is on). "
            "Read at startup. DEFAULT 0."),
+    S_BOOL("headlamp_follows_gaze", HeadlampFollowsGaze, "Headlamp follows your gaze", "VR Comfort",
+           "The headlamp (and the game's look) is kept on your head's pitch: after a climb or anything else that leaves the game's look "
+           "pitch off your head, it is put back on it every update. Needs "
+           "look_pitch_anchor 1 or 2. DEFAULT ON."),
+    S_FLOAT("headlamp_drift_deg", HeadlampDriftDeg, 0.5f, 15.0f, "Headlamp: drift allowed (deg)", "VR Comfort",
+            "How far the game's look pitch may sit off your head's before it counts as drift."),
+    S_INT("headlamp_drift_ms", HeadlampDriftMs, 0, 3000, "Headlamp: drift time (ms)", "VR Comfort",
+          "How long it must sit there first (0 = at once; longer lets short kicks play out)."),
     S_BOOL("diag_look_pitch", DiagLookPitch,
            "Diagnostics: [LOOKPITCH] look-pitch anchor windows", "Camera hook",
            "Per second: game look pitch minus head pitch (min/mean/max) while the normal look controller is active, "
@@ -6415,6 +7048,9 @@ const Setting kSettings[] = {
            "puts that swing back on the VIEW only: looking down carries your eyes forward and down over your chest, "
            "as a real head does. Does nothing while the neck pivot is off. Works live if this or the slider above "
            "is on at launch. On by default."),
+    S_FLOAT("cam_eye_lookdown_mm", CamEyeLookDownMm, 0.0f, 150.0f,
+            "Camera: forward when you look down (mm)", "Camera hook",
+            "Looking down carries the view this far forward (from 25 to 70 degrees down) so the chest does not hide the belt and the leg holsters. Your hands move with the view. 70 by default."),
     S_FLOAT("cam_eye_up_mm", CamEyeUpMm, 0.0f, 150.0f,
             "Camera: raise the view (mm)", "Camera hook",
             "Fix test (INV-347). Lifts the view straight up by this many millimetres, all the time, so that when "
@@ -7208,6 +7844,15 @@ void LoadLayerConfig()
         forceWrite = true;
         LOG("config: stream_budget_reserve_mb was 3072 (the old default) - moved to -1 (AUTO, 20%% of the card) and written to "
             "the settings file");
+    }
+
+    // IMPACT CAP 150 -> 1000 (Jay 2026-12-17: "raise the impact cap so a big drop can kill"). Every install saved the old default
+    // impact_cap=150 into its file, and a saved value beats the compiled one: exactly 150 moves to 1000 and the file is rewritten, any
+    // other number is the user's own and stays (the same rule as the streaming budget above). Logged only when it fires.
+    if (dlvr::ImpactCap == 150.0f) {
+        dlvr::ImpactCap = 1000.0f;
+        forceWrite = true;
+        LOG("config: impact_cap was 150 (the old default) - moved to 1000 and written to the settings file");
     }
 
     // WRIST HUD HOLDS THE HUD PANEL ON (Jay 2026-11-14, HARD: "WRIST HUD HARD REQUIREMENT - HUD ON A FIXED PANEL ON - NEEDS TO TURN
@@ -8823,8 +9468,31 @@ double HcAngleDeg(const XrQuaternionf& a, const XrQuaternionf& b)
     return 2.0 * acos(d) * 180.0 / 3.14159265358979;
 }
 
+// [PACE] (pace_logic.h): one line a minute, always: for how many refreshes each picture was shown. COST: a few compares a frame.
+void PaceFrame(Session* s)
+{
+    static ::dlvr::pace::Minute s_m;
+    static XrTime s_disp = 0;
+    static ULONGLONG s_next = 0;
+    const XrTime disp = s->frameState.predictedDisplayTime;
+    if (s_disp > 0 && disp > s_disp) { s_m.Add(static_cast<double>(disp - s_disp) / 1e6, s->frameState.predictedDisplayPeriod / 1e6); }
+    s_disp = disp;
+    const ULONGLONG now = GetTickCount64();
+    if (!s_next) { s_next = now + 60000; }
+    if (now < s_next) { return; }
+    s_next = now + 60000;
+    if (s_m.n) {
+        // [PROBE: PACE] gate=none (always on)  site=HEADSET  log-only=yes
+        LOG("[PACE] %u pictures, %.0f a second on a %.0f Hz headset | shown for 1 refresh %.0f %%, 2 %.0f %%, 3 %.0f %%, more %.0f %% | %u changes -> %s",
+            s_m.n, s_m.Fps(), s_m.Hz(), s_m.Share(1), s_m.Share(2), s_m.Share(3), s_m.Share(4), s_m.changes,
+            s_m.Uneven() ? "UNEVEN: seen as a jerky world; a lower refresh rate that the game can hold is smoother" : "even");
+    }
+    s_m.Next();
+}
+
 void HiccupFrame(Session* s, double endMs, bool haveDecl, const XrQuaternionf& decl)
 {
+    if (s) { PaceFrame(s); }
     if (!DiagHiccup || !s) { return; }
     using namespace hiccup;
     const double periodMs = s->frameState.predictedDisplayPeriod / 1e6;
@@ -8986,11 +9654,13 @@ OVR_PUBLIC_FUNCTION(ovrResult) ovr_Create(ovrSession* pSession, ovrGraphicsLuid*
     // LibOVR requires those to be the same clock, because the game is entitled
     // to subtract one from the other and use the result as a prediction
     // interval.
-    // The body-tracked elbow (rig_elbow_body_tracking): XR_FB_body_tracking is requested only when the runtime lists it, whatever
-    // the setting (so the menu switch works live); the time extension stays LAST so the retry below still drops only it.
-    const char* exts[3] = { XR_KHR_D3D11_ENABLE_EXTENSION_NAME, nullptr, nullptr };
+    // Optional controller/body extensions are requested only when listed by the runtime. The time extension stays LAST so the retry
+    // below still drops only it.
+    const char* exts[5] = { XR_KHR_D3D11_ENABLE_EXTENSION_NAME, nullptr, nullptr, nullptr, nullptr };
     uint32_t extCount = 1;
-    BodyTrackAddExtension(exts, &extCount, 2);
+    BodyTrackAddExtension(exts, &extCount, 4);
+    ControllersAddExtension(exts, &extCount, 4);
+    FootTrackAddExtension(exts, &extCount, 4);   // Round B: foot-role trackers, when listed
     exts[extCount++] = XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME;
     XrInstanceCreateInfo ci{ XR_TYPE_INSTANCE_CREATE_INFO };
     ci.enabledExtensionCount = extCount;
@@ -10818,6 +11488,9 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
     XrCompositionLayerProjection proj{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
     XrCompositionLayerQuad overlayQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
     XrCompositionLayerQuad grappleQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };   // grapple_reticle_3d
+    XrCompositionLayerQuad gloveArcQuad[4] = {};                             // gravity_glove_arc (Jay 2026-12-18)
+    XrCompositionLayerQuad capHudQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };     // the screenshot / video pop-up (Jay 2026-12-18)
+    XrCompositionLayerQuad darkQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };      // PHYSICS N3: a bucket over the player's head
     XrCompositionLayerQuad sphereQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };    // the holster sphere (place-by-hand Task 4)
     XrCompositionLayerQuad ringQuad[3] = { { XR_TYPE_COMPOSITION_LAYER_QUAD }, { XR_TYPE_COMPOSITION_LAYER_QUAD },
                                            { XR_TYPE_COMPOSITION_LAYER_QUAD } };   // the holster rings (plan 2026-11-20 Task 5)
@@ -10964,10 +11637,47 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
                     fabsf(l1.x) > 0.02f && fabsf(l1.x) < 0.05f &&
                     (l0.x * l1.x) < 0.0f;
                 if (sane && fabsf(x1 - x0) > 0.01f) {
-                    s->eyeAssign = (x0 > x1) ? 1 : 0;
-                    LOG("eye assignment latched: slot %d is the left eye "
-                        "(head-space x: [0]=%.4f [1]=%.4f)",
-                        s->eyeAssign, x0, x1);
+                    const int v = (x0 > x1) ? 1 : 0;
+                    if (v == s->eyeVote) { ++s->eyeVoteRun; } else { s->eyeVote = v; s->eyeVoteRun = 1; }
+                    if (s->eyeVoteRun == kEyeLatchFrames) {
+                        s->eyeAssign = v;
+                        LOG("eye assignment latched: slot %d is the left eye after %d agreeing frames "
+                            "(head-space x: [0]=%.4f [1]=%.4f)",
+                            s->eyeAssign, kEyeLatchFrames, x0, x1);
+                    }
+                }
+            } else {
+                // latched: keep watching. A long run of sane frames naming the OTHER slot = the latch was wrong (or the engine changed).
+                const XrVector3f d0{ renderPose[0].Position.x - s->headPose.position.x,
+                                     renderPose[0].Position.y - s->headPose.position.y,
+                                     renderPose[0].Position.z - s->headPose.position.z };
+                const XrVector3f d1{ renderPose[1].Position.x - s->headPose.position.x,
+                                     renderPose[1].Position.y - s->headPose.position.y,
+                                     renderPose[1].Position.z - s->headPose.position.z };
+                const XrVector3f l0 = UnrotateBy(s->headPose.orientation, d0);
+                const XrVector3f l1 = UnrotateBy(s->headPose.orientation, d1);
+                const bool sane =
+                    fabsf(l0.y) < 0.02f && fabsf(l1.y) < 0.02f &&
+                    fabsf(l0.z) < 0.05f && fabsf(l1.z) < 0.05f &&
+                    fabsf(l0.x) > 0.02f && fabsf(l0.x) < 0.05f &&
+                    fabsf(l1.x) > 0.02f && fabsf(l1.x) < 0.05f &&
+                    (l0.x * l1.x) < 0.0f && fabsf(l1.x - l0.x) > 0.01f;
+                if (sane) {
+                    const int v = (l0.x > l1.x) ? 1 : 0;
+                    if (v == s->eyeAssign) {
+                        s->eyeVote = v;
+                        s->eyeVoteRun = 0;
+                    } else {
+                        if (v == s->eyeVote) { ++s->eyeVoteRun; } else { s->eyeVote = v; s->eyeVoteRun = 1; }
+                        if (s->eyeVoteRun >= kEyeRelatchFrames) {
+                            ++s->eyeRelatches;
+                            LOG("[EYEASSIGN] *** RE-LATCHED #%d: slot %d is the left eye (was slot %d) - %d frames in a row disagreed "
+                                "with the latch (head-space x: [0]=%.4f [1]=%.4f) - a crossed-eyes view is corrected here ***",
+                                s->eyeRelatches, v, s->eyeAssign, s->eyeVoteRun, l0.x, l1.x);
+                            s->eyeAssign = v;
+                            s->eyeVoteRun = 0;
+                        }
+                    }
                 }
             }
             if (s->eyeAssign == 1) {
@@ -11658,6 +12368,10 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
     for (int lq = 0; lq < loadQuads && submitted < static_cast<uint32_t>(kLayerCap - 1); ++lq) {
         layers[submitted++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&loadQuad[lq]);
     }
+    // PHYSICS N3: a bucket over the player's head darkens the view; under every panel. COST off: one interlocked read.
+    if (loadQuads == 0 && submitted < static_cast<uint32_t>(kLayerCap - 1) && OverlayRenderHeadDark(s->viewSpace, &darkQuad)) {
+        layers[submitted++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&darkQuad);
+    }
     // HOLSTER SPHERE (place-by-hand Task 4, ruling R11): the Holsters page's selected zone, BEFORE the panel quad so the panel
     // always draws on top (the radius slider is never covered). Safe before the panel's ImGui frame: the sphere draws into its
     // own ImDrawList with no NewFrame (overlay.cpp RenderCalibQuadInto ownList), so the panel's frame / draw data and the
@@ -11679,7 +12393,7 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
     // HOLSTER RINGS (plan 2026-11-20-holster-pivot-posture-rings Task 5; trace 20261120_1300_holster_rings): right after the sphere,
     // before the panel / title (they stand down while the panel is open anyway), same budget rule (kLayerCap - 1 keeps the panel's
     // unconditional slot), none while the loading quads are up. COST off / no hand near a holster: one bool test / a few distances.
-    if (loadQuads == 0 && ::dlvr::HolsterRings) {
+    if (loadQuads == 0 && (::dlvr::HolsterRings || ::dlvr::HolsterEditMode)) {
         const int room = static_cast<int>(kLayerCap - 1) - static_cast<int>(submitted);
         if (room > 0) {
             const int nr = OverlayRenderHolsterRings(s->appSpace, ringQuad, room < 3 ? room : 3);
@@ -11749,6 +12463,16 @@ ovr_SubmitFrame(ovrSession session, long long frameIndex,
             // [PROBE: GRAPPLE3D] gate=grapple_reticle_3d  site=HEADSET  log-only=yes
             LOG("overlay: [GRAPPLE3D] icon NOT submitted - the layer list is full (%u of %d layers); logged once", submitted, kLayerCap);
         }
+    }
+    // The gravity gloves' arc (Jay 2026-12-18): one quad a hand while it points at a weapon; the same cap (kLayerCap - 1 keeps the
+    // calibration panel's slot). COST nothing pointed at: two seqlock reads.
+    {
+        const int room = static_cast<int>(kLayerCap) - 1 - static_cast<int>(submitted);
+        const int na = OverlayRenderGloveArcs(s->appSpace, room > 4 ? 4 : room, gloveArcQuad);
+        for (int k = 0; k < na; ++k) { layers[submitted++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&gloveArcQuad[k]); }
+    }
+    if (submitted < static_cast<uint32_t>(kLayerCap - 1) && OverlayRenderCaptureHud(s->viewSpace, &capHudQuad)) {
+        layers[submitted++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&capHudQuad);
     }
     // WRIST HUD STAGE 2 (wristquad.h, marker dlvr\wrist_hud.txt): the five HUD pieces on quads in the grip spaces, AFTER the `< 5`
     // gates above (they cannot be starved) and before the calibration layers; kLayerCap - 1 keeps the calibration panel's slot, as
@@ -13466,6 +14190,16 @@ bool ArmSwingSprintPoll(bool blocked)
 }
 }  // namespace
 
+namespace {
+// On foot, with no menu, vehicle, grab, cutscene or dialogue: where B is not the game's (test 37), and where it may take a picture.
+bool BOnFoot(bool blocked)
+{
+    const int grp = dlvr::RoomscaleGroup();
+    return !blocked && (grp == -99 || (grp >= 0 && grp <= 6) || grp == 25) && !dlvr::CamHookLocalInVehicle() && !dlvr::BreakoutPlayerGrabbed() &&
+           !dlvr::CamHookCutsceneActive() && !dlvr::DlgViewActive();
+}
+}  // namespace
+
 extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
 {
     // >>> THIS IS WHAT MAKES THE LAYER'S PROBES WORK IN FLATSCREEN. 2026-09-13. <<<
@@ -13565,6 +14299,8 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // R9 grapple hand-aim: one import-table pointer, installed once (latched flag - a
     // single load and compare per poll after that). See grappleaim.cpp.
     dlvr::GrappleAimInstall();
+    // The physical block / parry (parry.cpp): the player's damage entry, detoured once gamedll is mapped. One-shot (latched).
+    dlvr::ParryInstall();
 
 
     // Observe-only aim hook for the grapple investigation, and SELF-RENEWING -
@@ -13646,7 +14382,8 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     const bool lockpicking = (dlvr::ClimbingEnable || g_vrArmSwingSprint) &&
         SnapLockpickRunning(&lockController, &lockBlocks);
     const bool physicalBlocked = gameMenu || lockpicking || dlvr::OverlayVisible() || dlvr::CalibScreenActive();
-    // Swap Sticks & Buttons (trace 20261220_2010): before the stick and face-button reads below. The normal layout in every menu: in-game,
+    dlvr::PadLayoutPoll();
+    // Swap Sticks & Buttons (upstream 1.2.5, trace 20261220_2010): before the stick and face-button reads below. The normal layout in every menu: in-game,
     // main (published state 1), a pause dialog, the mod menu, the calibration screen. The sprint click above is read before this - the
     // mapping changes only with no click down, so that order cannot split a press. COST: a few volatile / cached reads.
     {
@@ -13654,12 +14391,33 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         const bool mainMenu = dlvr::uipin::PublishedMenuState(&menuAge) == 1 && menuAge <= 250;
         dlvr::PadSwapPoll(gameMenu || mainMenu || dlvr::uipin::GamePausedForMenu() || dlvr::OverlayVisible() || dlvr::CalibScreenActive());
     }
+    // "Picture and video button" (capture_button): any button but B is asked here, once a poll, and what it still does for the game is in capSend
+    const bool capOn = (dlvr::ShotButton || dlvr::VideoButton) && BOnFoot(physicalBlocked);
+    int capPick = dlvr::CaptureButton;
+    bool capSend = false, capDown = false;
+    {
+        bool l3 = false, r3 = false;
+        dlvr::GetControllerStickClick(dlvr::kLeftHand, l3);
+        dlvr::GetControllerStickClick(dlvr::kRightHand, r3);
+        const bool both = l3 && r3;   // the mod menu's press, never a picture
+        if (capPick == shot::kPickLeftStick || capPick == shot::kPickRightStick) {
+            capDown = capPick == shot::kPickLeftStick ? l3 : r3;
+            capSend = dlvr::CaptureOther(capOn && !both, capDown, static_cast<int>(shot::Own::Tap));
+            if (capPick == shot::kPickLeftStick) {   // the left click went in above: what it is now
+                auto* buttons = reinterpret_cast<uint32_t*>(p);
+                if (l3 && !capSend) { *buttons &= ~0x2u; } else if (capSend && g_vrSprint) { *buttons |= 0x2u; }
+            }
+        } else if (capPick == shot::kPickRightBumper || capPick == shot::kPickRightPad) {
+            const bool there = capPick == shot::kPickRightBumper ? dlvr::GetControllerBumper(dlvr::kRightHand, capDown) : dlvr::GetControllerRightTrackpad(capDown);
+            if (there) { dlvr::CaptureOther(capOn, capDown, static_cast<int>(shot::Own::None)); } else { capPick = shot::kPickB; }
+        }
+    }
     auto stickToByte = [](float v) -> unsigned char {
         return static_cast<unsigned char>(128 + static_cast<int>(std::clamp(v, -1.0f, 1.0f) * 127.0f));
     };
     unsigned containerGripMask = 0;
-    if (dlvr::LidHandHandInZone(1)) containerGripMask |= 1u << dlvr::kLeftHand;
-    if (dlvr::LidHandHandInZone(0)) containerGripMask |= 1u << dlvr::kRightHand;
+    if (dlvr::LidHandHandInZone(1) || dlvr::LidHandDoorAtHandle(1)) containerGripMask |= 1u << dlvr::kLeftHand;   // DH1: nor at a door's handle
+    if (dlvr::LidHandHandInZone(0) || dlvr::LidHandDoorAtHandle(0)) containerGripMask |= 1u << dlvr::kRightHand;
     const auto verticalClimb = dlvr::VerticalClimbPoll(physicalBlocked, containerGripMask);
     const unsigned climbGripMask = dlvr::ClimbPadPoll(physicalBlocked, containerGripMask | verticalClimb.consumed);
     const unsigned physicalGripMask = climbGripMask | verticalClimb.consumed;
@@ -13833,10 +14591,41 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
             *buttons |= 0x4000u;  // Cross
             anyPressed = true;
         }
-        if (dlvr::GetControllerButton(dlvr::kButtonB, pressed) && pressed) {
-            *buttons |= 0x2000u;  // Circle
-            anyPressed = true;
+        // Test vest-22 (Jay: "let's place the mag drop and rack onto the B button ... This leaves the kick still available"): while the
+        // right hand holds a manual-reload pistol / SMG / rifle, B is the MAG RELEASE (one press each push) and never reaches the game.
+        static bool s_bWas = false;
+        const bool bDown = dlvr::GetControllerButton(dlvr::kButtonB, pressed) && pressed;
+        // "Take pictures with B" / "Record 10 s videos with B": on foot it takes over, its own jobs stay on a short press (shot_logic.h)
+        const bool shotOn = capOn && capPick == shot::kPickB;
+        const bool bCharge = dlvr::ThrowableArmOwns(0), bMag = !bCharge && dlvr::ReloadMagButtonOwnsB();
+        const bool bJob = dlvr::ShotButtonPoll(shotOn, bDown, bCharge || bMag);
+        if (shotOn) {
+            if (bJob && bCharge) { dlvr::ThrowableArmPress(0); } else if (bJob && bMag) { dlvr::ReloadMagButtonPress(); }
+        } else if (dlvr::ThrowableArmOwns(0)) {
+            // test vest-23: an explosive readied in the right hand - B ACTIVATES it (the countdown starts), never sent to the game
+            if (bDown && !s_bWas) { dlvr::ThrowableArmPress(0); }
+        } else if (dlvr::ReloadMagButtonOwnsB()) {
+            if (bDown && !s_bWas) { dlvr::ReloadMagButtonPress(); }
+        } else if (bDown) {
+            // test 34 (physical_crouch_only, Jay: "free up the B button"): on foot B is not the game's crouch any more - only menus,
+            // the mod menu, lockpicking, vehicles and a zombie's grab still get it. A B that closed a menu stops at the close.
+            // test 37 (Jay after test 36: "B no longer skipped cutscenes and conversations"): B is free ONLY on foot - a cutscene, a
+            // dialogue, and any controller group but on foot (0-6, 25: climbing / ledges / ladders / ziplines ... get B as before) send it.
+            const bool bFree = dlvr::PhysicalCrouchEnable && dlvr::PhysicalCrouchOnly && BOnFoot(physicalBlocked);
+            if (!bFree) {
+                *buttons |= 0x2000u;  // Circle
+                anyPressed = true;
+            } else if (!s_bWas) {
+                static long s_freeLines = 0;
+                if (s_freeLines < 20) {
+                    ++s_freeLines;
+                    // [PROBE: PHYSCROUCH] gate=physical_crouch_only  site=HEADSET  log-only=no
+                    LOG("vr_face_buttons (scepad): [PHYSCROUCH] B pressed on foot - NOT sent (physical_crouch_only: B is free; crouch "
+                        "with your body)%s", s_freeLines == 20 ? " (last line)" : "");
+                }
+            }
         }
+        s_bWas = bDown;
         bool rawX = false, rawY = false;
         if (!dlvr::GetControllerButton(dlvr::kButtonX, rawX)) { rawX = false; }
         if (!dlvr::GetControllerButton(dlvr::kButtonY, rawY)) { rawY = false; }
@@ -13871,7 +14660,27 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
             *buttons |= 0x8000u;  // Square
             anyPressed = true;
         }
-        if (co.sendY) {
+        // Controllers without a D-pad (Quest, Index): a short press of Y reloads a gun in the left hand / lights the charge in it, as D-pad left
+        // does on the Steam Frame. Held 0.3 s it is the game's Y from then on (the repair).
+        const bool rackY = dlvr::ReloadRackOwnsY();
+        const bool leftArmY = dlvr::ThrowableArmOwns(1);
+        const bool leftJobY = !rackY && !physicalBlocked && dlvr::LeftJobOnY() && ((dlvr::FistSwapLeftHeldClass() == 2 && dlvr::LeftReloadTap) || leftArmY);
+        bool sendY = co.sendY;
+        if (capPick == shot::kPickY) { sendY = dlvr::CaptureOther(capOn, co.sendY, static_cast<int>(rackY || leftJobY ? shot::Own::Tap : shot::Own::Hold)); }
+        static ULONGLONG s_yJobAt = 0;
+        if (leftJobY || s_yJobAt) {
+            const ULONGLONG nowJ = GetTickCount64();
+            if (sendY && !s_yJobAt) { s_yJobAt = nowJ; }
+            const bool tap = !sendY && s_yJobAt && nowJ - s_yJobAt < 300;
+            if (tap && leftJobY) { if (leftArmY) { dlvr::ThrowableArmPress(1); } else { dlvr::LeftReloadRequest(); } }
+            if (!sendY) { s_yJobAt = 0; } else if (nowJ - s_yJobAt < 300) { sendY = false; }
+        }
+        if (sendY && rackY) {
+            // test vest-23b: a fresh mag is in the right gun - Y RACKS it (once per tap), never sent to the game
+            static ULONGLONG s_rackAt = 0;
+            const ULONGLONG nowY = GetTickCount64();
+            if (nowY - s_rackAt > 250) { s_rackAt = nowY; dlvr::ReloadRackPress(); }
+        } else if (sendY) {
             *buttons |= 0x1000u;  // Triangle
             anyPressed = true;
         }
@@ -13880,12 +14689,46 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         }
     }
 
+    // Steam Frame exposes a physical left D-pad that Touch/Index do not. Preserve its native
+    // gamepad direction instead of assigning the directions to particular game actions.
+    {
+        static const dlvr::DpadDirection directions[4] = {
+            dlvr::kDpadUp, dlvr::kDpadDown, dlvr::kDpadLeft, dlvr::kDpadRight
+        };
+        static const uint32_t bits[4] = { 0x10u, 0x40u, 0x80u, 0x20u };
+        auto* buttons = reinterpret_cast<uint32_t*>(p);
+        // Test vest-22 (Jay: "If a gun with a mag drop and rack option is in the left hand, we can tap the left d button"): with a GUN in
+        // the left hand, a TAP (< 300 ms) of D-pad LEFT reloads the left gun (leftfire.cpp, the game's left controller) and is not sent;
+        // held longer it is sent from then on (the utilities wheel still opens on a hold).
+        static ULONGLONG s_dlSince = 0;
+        // test vest-23: an explosive readied in the LEFT hand - the same tap ACTIVATES it (a hold still passes after 300 ms)
+        const bool leftArm = dlvr::ThrowableArmOwns(1);
+        const bool leftGun = (dlvr::FistSwapLeftHeldClass() == 2 && dlvr::LeftReloadTap) || leftArm;
+        for (int i = 0; i < 4; ++i) {
+            bool pressed = false;
+            const bool down = dlvr::GetControllerDpad(directions[i], pressed) && pressed;
+            if (i == 2 && leftGun) {
+                const ULONGLONG nowD = GetTickCount64();
+                if (down) {
+                    if (!s_dlSince) { s_dlSince = nowD; }
+                    if (nowD - s_dlSince >= 300) { *buttons |= bits[i]; }
+                } else if (s_dlSince) {
+                    if (nowD - s_dlSince < 300) { if (leftArm) { dlvr::ThrowableArmPress(1); } else { dlvr::LeftReloadRequest(); } }
+                    s_dlSince = 0;
+                }
+                continue;
+            }
+            if (i == 2) { s_dlSince = 0; }
+            if (down) { *buttons |= bits[i]; }
+        }
+    }
+
     // R3, 2026-09-03 - same OR'd-in, non-destructive treatment as the face
     // buttons above (Sony's public R3 bit, 0x4 - the same family as the
     // already-confirmed L3/0x2). Independent of every other gate here.
     if (g_vrStickClickRight) {
         bool pressed = false;
-        if (dlvr::GetControllerStickClick(dlvr::kRightHand, pressed) && pressed) {
+        if (capPick == shot::kPickRightStick ? capSend : dlvr::GetControllerStickClick(dlvr::kRightHand, pressed) && pressed) {
             auto* buttons = reinterpret_cast<uint32_t*>(p);
             *buttons |= 0x4u;
             static int r3LogCounter = 0;
@@ -14033,11 +14876,28 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     bool holsterDpadLeft = false;
     // Hip yield (spec 2026-10-26 §2.4): a hip press waiting for the severed-limb reading withholds R1 / L1 (the return) but does NOT
     // own the grip, so LootPoll below sees the press too - it is handed the OWNS flags, not the withhold.
+    // The vest (vest.cpp): a grip press at a vest slot with an empty hand is the vest's (draw / put on) - no L1 / R1.
+    // HOLSTER EDIT (holster.cpp): while on, a grip press inside a holster's ring drags it - never L1 / R1, never the vest.
+    // Test vest-15 (Jay after test 14: "I can not reliably grab anything off the chest"): FIRST, ahead of every other grip owner. It ran
+    // last and only looked at the press edge, so loot's pending severed-limb query (which withholds every fresh grip) and the left hip
+    // pouch (which overlaps the lower-left slot) refused almost every press. A slot is on the player's own chest - nothing else is
+    // there to grab. A press it takes is "owned" for every layer below (the holster polls, two-hand, lids, loot, push-grab).
+    bool editOwnsL = false, editOwnsR = false;
+    dlvr::HolsterEditPoll(gameMenu, editOwnsL, editOwnsR);
+    const bool vestOwnsL = editOwnsL || dlvr::VestPadOwns(1, gameMenu);
+    const bool vestOwnsR = editOwnsR || dlvr::VestPadOwns(0, gameMenu);
     bool holsterOwnsR = false;
     // F5b stage 3 (trace 20261212_1240): while a gun is wielded LEFT the two polls read each other's hand; their results are handed to
     // the hand that pressed after HolsterLeftPoll. Read ONCE, before both. COST: one load.
     const bool holsterSidesSwapped = dlvr::HolstersFlipped();
-    bool holsterSuppressR1 = dlvr::HolsterPoll(g_vrGrip, holsterDpadRight, holsterDpadLeft, holsterOwnsR, gameMenu);
+    bool holsterSuppressR1 = false;
+    if (vestOwnsR && !holsterSidesSwapped) {
+        holsterOwnsR = true;   // the right holsters / weapon slots never see a vest press
+        holsterSuppressR1 = true;
+        dlvr::HolsterPollIdle();
+    } else {
+        holsterSuppressR1 = dlvr::HolsterPoll(g_vrGrip, holsterDpadRight, holsterDpadLeft, holsterOwnsR, gameMenu);
+    }
     // Selection wheels (plan 2026-10-27 Task 3): while a wheel is open (or confirming) it owns the RIGHT stick - full deflection
     // toward the slot to steer the game's cursor to; up = stickToByte(-y), the convention vr_move's p[0x05] uses. After the turn
     // block, so it overwrites this poll's turn byte; the turn block also skips while a wheel owns the stick. COST: two volatile reads.
@@ -14051,6 +14911,10 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         }
         // The arrow wheel keeps X (Square 0x8000, the vr_face_buttons bit) down 150 ms past the player's release. OR'd, as always.
         if (!gameMenu && dlvr::HolsterWheelHoldsX()) {
+            *reinterpret_cast<uint32_t*>(p) |= 0x8000u;
+        }
+        // SD1: a grip at a door into a scene is the game's own X (lidhand's DoorHandTick asked for it)
+        if (!gameMenu && dlvr::LidHandUseTap()) {
             *reinterpret_cast<uint32_t*>(p) |= 0x8000u;
         }
     }
@@ -14075,6 +14939,9 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         std::swap(holsterOwnsR, holsterOwnsL);
     }
     dlvr::HolsterFlipPoll();   // the next poll's sides
+    // test vest-15: a vest press is owned for every layer below (the vest is on the PHYSICAL hand - after the swap)
+    if (vestOwnsL) { holsterOwnsL = true; holsterSuppressL1 = true; }
+    if (vestOwnsR) { holsterOwnsR = true; holsterSuppressR1 = true; }
     if (gameMenu && (holsterDpadDown || holsterDpadUp)) { ++g_mp.holsterTap; }
     if (holsterDpadDown && !gameMenu) {
         *reinterpret_cast<uint32_t*>(p) |= 0x40u;
@@ -14111,6 +14978,9 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         thSR ? reloadSuppressR1 : reloadSuppressL1);
     const bool twoHandSuppressL1 = !thSR && twoHandHolds;
     const bool twoHandSuppressR1 = thSR && twoHandHolds;
+    // The off-hand shaft grip (offhand.cpp, two-hand test 5): the empty right hand gripping a LEFT-held two-handed weapon's shaft is
+    // that grip, not R1. After the right holsters (a press a holster took is never a grab). off_hand_grip=0 -> false.
+    const bool offHandR = dlvr::OffHandPoll(g_vrGrip, holsterOwnsR || twoHandSuppressR1);
     // Loot by hand (spec 2026-10-23-loot-by-hand-design): AFTER the holsters and the two-handed hold, which own the grip first. A
     // grip held on a body (settling / searching / dragging) is the loot or the grab, not L1 / R1. loot_by_hand=0 AND body_grab=0 ->
     // both false at one bool test (untangle 2026-12-04, trace 20261204_1405: the machine runs for body grab alone too).
@@ -14126,10 +14996,10 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     bool lidSuppressL1 = false, lidSuppressR1 = false;
     dlvr::LidHandPoll(g_vrGrip,
         holsterOwnsL || twoHandSuppressL1 || reloadSuppressL1 || (physicalGripMask & (1u << dlvr::kLeftHand)),
-        holsterOwnsR || twoHandSuppressR1 || reloadSuppressR1 || (physicalGripMask & (1u << dlvr::kRightHand)), lidSuppressL1, lidSuppressR1);
+        holsterOwnsR || offHandR || twoHandSuppressR1 || reloadSuppressR1 || (physicalGripMask & (1u << dlvr::kRightHand)), lidSuppressL1, lidSuppressR1);
     bool lootSuppressL1 = false, lootSuppressR1 = false;
     dlvr::LootPoll(g_vrGrip, holsterOwnsL || twoHandSuppressL1 || reloadSuppressL1 || lidSuppressL1,
-                   holsterOwnsR || twoHandSuppressR1 || reloadSuppressR1 || lidSuppressR1,
+                   holsterOwnsR || offHandR || twoHandSuppressR1 || reloadSuppressR1 || lidSuppressR1,
                    lootSuppressL1, lootSuppressR1);
     // Physical breakout (plan 2026-10-24-physical-breakout Task 3): the shove detector only - it withholds and injects nothing;
     // the game call happens on the game thread (HookTail -> BreakoutTick). breakout_physical=0 -> one bool test.
@@ -14144,8 +15014,20 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     bool pgSuppressL1 = false, pgSuppressR1 = false;
     // (+ reloadSuppressL1: the manual reload's press is never an enemy grab - the arbitration marker at LootPoll above. One bool or.)
     dlvr::PushGrabPoll(g_vrGrip, holsterOwnsL || twoHandSuppressL1 || lootSuppressL1 || reloadSuppressL1 || lidSuppressL1,
-                       holsterOwnsR || twoHandSuppressR1 || lootSuppressR1 || reloadSuppressR1 || camoSuppressR1 || lidSuppressR1,
+                       holsterOwnsR || offHandR || twoHandSuppressR1 || lootSuppressR1 || reloadSuppressR1 || camoSuppressR1 || lidSuppressR1,
                        pgSuppressL1, pgSuppressR1);
+    // test vest-25: the physical layer's prop grab - after every owner above; a claimed press is withheld like the enemy grab's
+    dlvr::PhysWorldGripPoll(holsterOwnsL || twoHandSuppressL1 || lootSuppressL1 || reloadSuppressL1 || lidSuppressL1 || pgSuppressL1,
+                            holsterOwnsR || offHandR || lootSuppressR1 || camoSuppressR1 || lidSuppressR1 || pgSuppressR1,
+                            pgSuppressL1, pgSuppressR1);
+    // Round C: the heavy-object hold (heavyprop.cpp) - after the light prop's; a claimed press is withheld the same way
+    dlvr::HeavyPropGripPoll(holsterOwnsL || twoHandSuppressL1 || lootSuppressL1 || reloadSuppressL1 || lidSuppressL1 || pgSuppressL1,
+                            holsterOwnsR || offHandR || lootSuppressR1 || camoSuppressR1 || lidSuppressR1 || pgSuppressR1,
+                            pgSuppressL1, pgSuppressR1);
+    // Round D: grab the weapon anywhere - the empty hand on the other hand's melee weapon (after the two-hand / off-hand / prop owners)
+    dlvr::RegripPoll(holsterOwnsL || twoHandSuppressL1 || lootSuppressL1 || reloadSuppressL1 || lidSuppressL1 || pgSuppressL1,
+                     holsterOwnsR || offHandR || lootSuppressR1 || camoSuppressR1 || lidSuppressR1 || pgSuppressR1,
+                     pgSuppressL1, pgSuppressR1);
     // An early squeeze can wait briefly for a falling/jumping ledge contact, but only after
     // every contextual consumer has had its opportunity to own this exact press.
     // The asynchronous limb query reserves almost every fresh grip temporarily.
@@ -14156,7 +15038,7 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     const unsigned contextualGripMask = containerGripMask | verticalClimb.consumed |
         ((holsterSuppressL1 || twoHandSuppressL1 || lidSuppressL1 || (lootSuppressL1 && !(lootWaitingMask & 1u)) || reloadSuppressL1 || pgSuppressL1 ||
           dlvr::ReloadWithholdsL1()) ? 1u : 0u) |
-        ((holsterSuppressR1 || twoHandSuppressR1 || lidSuppressR1 || (lootSuppressR1 && !(lootWaitingMask & 2u)) || reloadSuppressR1 || camoSuppressR1 || pgSuppressR1) ? 2u : 0u);
+        ((holsterSuppressR1 || offHandR || twoHandSuppressR1 || lidSuppressR1 || (lootSuppressR1 && !(lootWaitingMask & 2u)) || reloadSuppressR1 || camoSuppressR1 || pgSuppressR1) ? 2u : 0u);
     dlvr::ClimbPadFinalize(contextualGripMask, lootWaitingMask);
     // Grip throw (plan 2026-12-11-weapon-throw-catch Task 4, trace 20261211_1215_gripthrow_arm): AFTER every right-grip consumer has
     // polled, name the first owner of the right grip from what this poll already computed; GripThrowPressPoll decides each press
@@ -14185,6 +15067,9 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         else if (dlvr::BodyGrabHandActive(gtLeft ? 0 : 1)) { gtOwner = dlvr::kGripOwnerBody; }
         else if (dlvr::wristquad::Placing()) { gtOwner = dlvr::kGripOwnerWristPlace; }
         else if (dlvr::HolsterPlacing()) { gtOwner = dlvr::kGripOwnerHolsterPlace; }
+        // ours (test vest-23 grip to hold): the grip IS the weapon's hold, so a press never arms the game's throw-ready stance (it mutes
+        // swings); the let-go decides a throw in fistswap and that throw is handed to 1.2's catch (MeleeThrowRequestGrip)
+        else if (dlvr::GripToHold && !gtLeft) { gtOwner = dlvr::kGripOwnerGripHold; }
         float gtSq = 0.0f;
         const bool gtOk = dlvr::GetControllerSqueeze(gtLeft ? dlvr::kLeftHand : dlvr::kRightHand, gtSq);   // inside the climbing scope: an owned hand reads 0
         dlvr::GripThrowPressPoll(gtOk, gtSq, gtOwner, (lootWaitingMask & waitBit) != 0);
@@ -14195,6 +15080,7 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         ++g_mp.supL1;
     }
     if (gameMenu && (holsterSuppressR1 || twoHandSuppressR1 || lootSuppressR1 || camoSuppressR1 || pgSuppressR1 || reloadSuppressR1 || lidSuppressR1)) { ++g_mp.supR1; }
+    // (The vest and the holster editor decide FIRST now - above the right holster poll, test vest-15.)
     if (g_vrGrip) {
         constexpr float kGripThreshold = 0.5f;
         // Inventory tabs use the original bumpers even when a gameplay handler owns the grip.
@@ -14205,14 +15091,14 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
         // (+ ReloadWithholdsL1: Jay after RUN XB1 - no L1 from the left grip while a manual crossbow is not loaded. One call.)
         if (readSqueeze(dlvr::kLeftHand, squeezeL) && squeezeL >= kGripThreshold &&
             (gameMenu || (!holsterSuppressL1 && !twoHandSuppressL1 && !lootSuppressL1 && !pgSuppressL1 && !reloadSuppressL1 &&
-                          !lidSuppressL1 && !dlvr::ReloadWithholdsL1()))) {
+                          !lidSuppressL1 && !vestOwnsL && !dlvr::ReloadWithholdsL1() && !dlvr::FistSwapLeftGripIsFist()))) {
             *buttons |= 0x400u;  // L1
             anyGripPressed = true;
         }
         if (readSqueeze(dlvr::kRightHand, squeezeR) &&
             squeezeR >= kGripThreshold &&
-            (gameMenu || (!holsterSuppressR1 && !twoHandSuppressR1 && !lootSuppressR1 && !camoSuppressR1 && !pgSuppressR1 && !reloadSuppressR1 &&
-                          !lidSuppressR1))) {
+            (gameMenu || (!holsterSuppressR1 && !offHandR && !twoHandSuppressR1 && !lootSuppressR1 && !camoSuppressR1 && !pgSuppressR1 &&
+                          !reloadSuppressR1 && !lidSuppressR1 && !vestOwnsR))) {
             *buttons |= 0x800u;  // R1
             anyGripPressed = true;
         }
@@ -14240,9 +15126,85 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // Left trigger, 2026-09-03 - Sony's L2 analog byte (+0x08), the same
     // offset-and-scale-then-max() technique already confirmed correct for
     // R2/vr_trigger_fire below, just the other hand and the other trigger.
-    if (g_vrLeftTrigger) {
-        // F5b: L2's source - the RIGHT trigger while swapped
-        float trigL = trigSwapped ? trigRawR : trigRawL;
+    // THE LEFT BUMPER (test vest-18): the quick item (L2) while held - never in an in-game menu.
+    {
+        bool bump = false;
+        const bool haveBump = dlvr::UtilityBumperOn() && !gameMenu && dlvr::GetControllerBumper(dlvr::kLeftHand, bump);
+        static bool s_bumpWas = false;
+        if (haveBump && bump) { p[0x08] = 255; }
+        if (haveBump && bump != s_bumpWas) {
+            static int s_bumpLogs = 0;
+            if (++s_bumpLogs <= 60) { LOG("[LTRIGGER] left bumper %s -> L2 %s (the quick item: grapple / UV lamp)", bump ? "DOWN" : "up", bump ? "255" : "released"); }
+        }
+        s_bumpWas = haveBump && bump;
+        bool rb = false;
+        static bool s_rbWas = false;
+        if (dlvr::GetControllerBumper(dlvr::kRightHand, rb) && rb != s_rbWas) {
+            static int s_rbLogs = 0;
+            if (++s_rbLogs <= 20) { LOG("[LTRIGGER] right bumper %s (not assigned yet)", rb ? "DOWN" : "up"); }
+        }
+        s_rbWas = rb;
+    }
+    // A weapon in the LEFT hand owns the left trigger (test vest-18): no L2 from it then.
+    const int leftHeld = dlvr::FistSwapLeftHeldClass();
+    // (1.2's dominant-hand swap owns both triggers while it is on - the akimbo left weapon's rule stands down then)
+    const bool leftTrigToWeapon = g_vrLeftTriggerWeaponHand && !gameMenu && !trigSwapped && (leftHeld == 1 || leftHeld == 2);
+    // no bumper (Quest, Index): the left trigger is the grappling hook. Whose a pull is gets settled where it begins, every poll, whatever the hand holds
+    // by the time it ends (padlayout_logic.h)
+    const bool ropeTrig = g_vrLeftTrigger && (g_vrGrappleTrigger || !dlvr::UtilityBumperOn()) && !trigSwapped && !gameMenu;
+    float ropeL = trigRawL;
+    bool ropePull = false;
+    if (ropeTrig) {
+        static padlayout::Pull s_pull;
+        const bool busy = dlvr::TwoHandGripping() || dlvr::PhysHandTaken(1) || dlvr::PushGrabHandActive(0) || dlvr::VestHandBusy(1) || dlvr::HandPassLeftHandBusy() ||
+                          dlvr::HolsterHeadOwnsL2() || dlvr::UvLampNear(1);   // at the headlamp / the UV lamp the trigger is the light
+        const bool was = s_pull.down;
+        ropeL = padlayout::StepPull(s_pull, trigOkL ? trigRawL : 0.0f, busy, leftTrigToWeapon);
+        ropePull = s_pull.down && !s_pull.blocked;
+        static bool s_ropeWas = false;
+        if (ropePull && !s_ropeWas && dlvr::UtilityBumperOn()) {
+            static int s_gtLogs = 0;
+            // [PROBE: LTRIGGER] gate=grapple_trigger  site=HEADSET  log-only=no
+            if (++s_gtLogs <= 40) { LOG("[LTRIGGER] GRAPPLE ON THE TRIGGER - the empty left trigger -> L2 (the quick item: the grapple), the bumper is there too%s", dlvr::HolsterHeadOwnsL2() ? " | at the temple: the headlamp" : ""); }
+        }
+        s_ropeWas = ropePull;
+        static int s_busyLogs = 0;
+        if (s_pull.down && !was && s_pull.blocked && !leftTrigToWeapon && s_busyLogs < 40) { ++s_busyLogs; LOG("[LTRIGGER] left trigger pulled with a busy left hand -> NOT the grapple / UV lamp"); }
+    }
+    if (g_vrLeftTrigger && leftTrigToWeapon && !ropePull) {
+        float t = 0.0f;
+        static bool s_wasPulled = false;
+        const bool pulled = trigOkL && (t = trigRawL) > 0.5f;
+        if (pulled && !s_wasPulled) {
+            static int s_n = 0;
+            if (++s_n <= 60) {
+                LOG("[LTRIGGER] left trigger pulled with a %s in the left hand -> NOT sent as L2 (no grapple / UV lamp)%s",
+                    leftHeld == 2 ? "GUN" : "melee weapon",
+                    leftHeld == 2 ? " - the left fire controller takes it ([LEFT-FIRE])"
+                                  : " - finger curl only (Jay: the left trigger on a melee weapon never throws or uses)");
+            }
+        }
+        s_wasPulled = pulled;
+    }
+    // test 30 (Jay after test 29: "the UV lamp and grappling hook still share the trigger action on the left hand. Let's move that to
+    // the bumper"): with the left bumper as the quick item, the LEFT trigger never sends L2 - it stays the headlamp at the temple
+    // (holster), a left gun's trigger and a finger curl. The 1.2 dominant-hand swap (L2 from the RIGHT trigger) keeps its own rule.
+    const bool leftTrigBumperOwnsL2 = dlvr::UtilityBumperOn() && !trigSwapped && !g_vrGrappleTrigger;   // no bumper (Quest, Index) or grapple_trigger: the left trigger is L2
+    if (g_vrLeftTrigger && !leftTrigToWeapon && leftTrigBumperOwnsL2) {
+        static bool s_wasPulledFree = false;
+        const bool pulled = trigOkL && trigRawL > 0.5f;
+        if (pulled && !s_wasPulledFree) {
+            static int s_nFree = 0;
+            if (++s_nFree <= 40) {
+                LOG("[LTRIGGER] left trigger pulled (no weapon in the left hand) -> NOT sent as L2 (the left bumper is the grapple / UV lamp)%s",
+                    dlvr::HolsterHeadOwnsL2() ? " | at the temple: the headlamp" : "");
+            }
+        }
+        s_wasPulledFree = pulled;
+    }
+    if (g_vrLeftTrigger && (!leftTrigToWeapon || ropePull) && !leftTrigBumperOwnsL2) {
+        // F5b: L2's source - the RIGHT trigger while swapped (the left one's deadzone was applied where it was read)
+        const float trigL = trigSwapped ? trigRawR : ropeTrig ? ropeL : trigRawL;
         if (trigSwapped ? trigOkR : trigOkL) {
             const unsigned char synth = static_cast<unsigned char>(
                 trigL <= 0.0f ? 0 : (trigL >= 1.0f ? 255 : trigL * 255.0f));
@@ -14301,6 +15263,11 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // off = one GetTickCount64 + compare (the 1 Hz tick) and one bool test; on = see ThrowablePadByte's comment.
     dlvr::ThrowableTick();
     dlvr::ThrowablePadByte(p);
+    // The vest (vest.cpp): the heal tap (D-pad down) / use pulse (L2) its game tick asked for. AFTER the throwable layer (its L2 hold
+    // wins - VestPadByte never pulses while it holds), BEFORE the mod-menu block.
+    dlvr::VestPadByte(p, gameMenu);
+    // hands_stay_empty (fistswap.cpp): a D-pad bit here - a switch, a holster tap, the wheel - is the player choosing what is in hand.
+    dlvr::FistSwapNotePad(*reinterpret_cast<const uint32_t*>(p) & 0xF0u);
     // Loot by hand: Square (X) held while a hand searches a body - BEFORE the mod-menu block, which zeroes the pad last. COST: off =
     // one bool test; on = two state reads.
     dlvr::LootPadByte(p);
@@ -14314,6 +15281,10 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     // Manual reload (reload.cpp Task 5): the held pistol does not fire while a reload step is live (spec goal 8). Same place in the
     // chain as the body grab's R2 zero - AFTER every R2 rule, BEFORE the mod-menu block. COST: one bool test + two volatile reads.
     if (dlvr::ReloadWithholdsR2()) {
+        p[0x09] = 0;
+    }
+    // M4 (handpass.cpp): a gun the right hand holds by its fore-end does not fire. COST: one volatile load.
+    if (dlvr::HandPassTriggerDead(0)) {
         p[0x09] = 0;
     }
     // [LOADBEARING: bolt wheel R2 withhold] (manual_reload) the crossbow does not fire while its bolt wheel is held / open (plan
@@ -14332,10 +15303,17 @@ extern "C" __declspec(dllexport) void dlvr_FilterScePad(void* pData)
     if (dlvr::BodyGrabHandActive(trigSwapped ? 1 : 0) && !dlvr::ThrowableHoldsL2()) {
         p[0x08] = 0;
     }
+    if (dlvr::HolsterHeadOwnsL2()) {   // the headlamp is the left trigger at the temple (test vest-12)
+        p[0x08] = 0;
+    }
     // grapple_rope_swing (trace 20261202_1330): RT withheld while a rope holds (it is the pull); LT held back while the throw waits for a
     // target. AFTER every trigger rule above (the hook is not a throwable - ThrowablePadByte never owns L2 with it), BEFORE the climbing
     // block and the mod-menu block. COST: off = one bool test (+ two volatile reads); on = see GrappleRopePadByte.
     dlvr::GrappleRopePadByte(p);
+    // The UV lamp on the collarbone (orders U1, WEAPONS - for review): AFTER every L2 rule, BEFORE the mod-menu block. A lamp let go
+    // while its button is still held keeps L2 at 0 until that button is released (the light goes off; the hook, back as the quick item,
+    // does not fire). Also records what the game got for L2 (the U0b probe's "on"). COST: two volatile ops.
+    dlvr::VestPadL2Final(p, gameMenu);
 
     if (!gameMenu && dlvr::ClimbingEnable) {
         // Port (trace 20261127_1200, review C-1): the patch cleared L1 AND R1 here on every poll while the option was on, which took
@@ -14732,3 +15710,6 @@ __declspec(dllexport) ovrResult ovr_SetQueueAheadFraction(void)
 }
 
 }  // extern "C"
+
+// test 32: vr_utility_bumper for grapplerope.cpp (the held left bumper holds the rope).
+namespace dlvr { bool UtilityBumperWanted() { return g_vrUtilityBumper; } bool LayerFile(const char* leaf, char* out, size_t cch) { return LayerFilePath(leaf, out, cch); } }

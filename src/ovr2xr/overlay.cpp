@@ -15,6 +15,7 @@
 
 #include "../common/log.h"
 #include "aimhook.h"
+#include "menu_list.h"
 #include "armfit.h"       // ArmFitStart / ArmFitStatus - the VR Comfort tab's "Arm calibration" node
 #include "calibscreen.h"  // CalibScreenOpen / CalibScreenActive - the calibration screen (build A)
 #include "boneblend.h"    // SnapTurnStatus / ComfortTurnMode - the VR Comfort tab's status line
@@ -24,18 +25,26 @@
 #include "grappleaim.h"   // FireReticle3d / GetGunDot - the gun reticle's point
 #include "headpose.h"     // GetHeadPose - the fire_reticle_3d probe's cross-check; the holster sphere's facing
 #include "holster.h"      // HolsterZoneWorld / HolsterZoneParams / HolsterPlacing - the holster sphere (place-by-hand Task 4)
+#include "lidhand.h"
 #include "ring_logic.h"   // the holster rings' look (plan 2026-11-20-holster-pivot-posture-rings Task 5)
 #include "rtticam.h"
 #include "camhook.h"
 #include "watchwrite.h"
 #include "settings.h"
 #include "uipanel.h"      // UiHudPanel / uipanel::HudRecentre - the "Re-centre the HUD panel" button; WheelFrame (the fists badge)
+#include "vest.h"         // the chest vest page
+#include "leftfire.h"     // LeftFireMode
 #include "fistswap.h"     // FistSwapBadges - the weapon wheel's fists + drop badges (traces 20261202_1545 / _1640)
 #include "wheel_logic.h"  // the fists badge's geometry (shared with holster.cpp's hit test)
 #include "wristquad.h"    // UiWrist* + ApplyPreset / MatchesPreset / OnThisLaunch - the HUD tab's Wrist HUD section (stage 3a)
 #include "bindcapture_logic.h"   // the Controls tab: controller press -> binds::Slot, plain input names
+#include "armory.h"              // the Cheats tab's Armory section (test vest-16)
+#include "headwear.h"            // HeadWearDark
 #include "cheats.h"              // the Cheats tab: CheatKickMult, CheatsAllowedNow (plan 2026-12-04-cheats-tab)
 #include "cheats_logic.h"        // the kick boxes' table
+#include "clip.h"                // ClipHud - the capture pop-up (Jay 2026-12-18)
+#include "shot.h"                // ShotHud
+#include "gravglove.h"           // GravGloveArcRead - the gravity gloves' arc (Jay 2026-12-18)
 // The bootstrap's own aa_method.txt parser, header-only - so the dropdown reads
 // the file exactly the way PAKGEN and dlssflat do and can never disagree with them.
 #include "../bootstrap/aamethod.h"
@@ -77,11 +86,13 @@ void DrawDlssTab();
 void DrawComfortTab();
 void DrawHudTab();        // BETA: every ui_ setting + the Wrist HUD (Jay 2026-11-13: its own tab, after VR Comfort)
 void DrawControlsTab();
+void DrawHolstersTab();   // Jay after test vest-13: every holster setting on its own tab
 void DrawCheatsTab();     // BETA: the cheats (Jay 2026-12-04), last tab; single-player only
 bool ControlsHoldPad(bool padIdle);
 bool ControlsBusy();      // a Controls-tab capture (or its release drain) owns the controller - B / L3+R3 must not act
 bool ControlsBackOut();   // B on the Holsters page goes back to the bindings; false = nothing to back out of
 void HolsterPageAfterTabs(double uiStart);
+void DrawWeaponOffsetRows();
 void DrawButtonRow();     // the menu's top row: Re-centre HUD / Calibrate my arms / Basic-Advanced (after DrawComfortTab)
 
 // THE TAB BAR, IN ONE PLACE. Order is the on-screen order; DLSS sits next to
@@ -104,6 +115,8 @@ const TabDef kTabs[] = {
     { "HUD",                 DrawHudTab },
     { "Anti-Aliasing",       DrawDlssTab },   // renamed from "DLSS", Jay 2026-09-26 (PROPOSAL-FSR §8)
     { "Controls",            DrawControlsTab },   // user rebinding, plan 2026-10-28-controls-rebind Task 6
+    // Jay after test vest-13: "move ALL holster settings into it's own holster settings section". Was a sub-page of Controls.
+    { "Holsters",            DrawHolstersTab },
     // Jay 2026-12-04: "a tab for people to just mess around in the game" (plan 2026-12-04-cheats-tab; trace 20261205_1117).
     // Single-player only: its rows are greyed in co-op. Name art (optional): dlvr\menu\tab_name_cheats.png.
     { "Cheats",              DrawCheatsTab },
@@ -141,6 +154,23 @@ struct Overlay {
     std::vector<XrSwapchainImageD3D11KHR> images5;
     std::vector<ID3D11RenderTargetView*> rtvs5;   // stays empty - CopyResource needs no RTV
     bool floorImgTried = false;
+    // The gravity gloves' arc (Jay 2026-12-18, OverlayRenderGloveArcs): one small swapchain for both hands, filled by CopyResource from arcTex.
+    XrSwapchain swapchainArc = XR_NULL_HANDLE;
+    std::vector<XrSwapchainImageD3D11KHR> imagesArc;
+    std::vector<ID3D11RenderTargetView*> rtvsArc;   // stays empty
+    bool arcTried = false;
+    ID3D11Texture2D* arcTex = nullptr;
+    // The gloves' halo (Jay 2026-12-18 (2)): a light ring around the thing pointed at, instead of its skin's flash.
+    XrSwapchain swapchainHalo = XR_NULL_HANDLE;
+    std::vector<XrSwapchainImageD3D11KHR> imagesHalo;
+    std::vector<ID3D11RenderTargetView*> rtvsHalo;   // stays empty
+    bool haloTried = false;
+    ID3D11Texture2D* haloTex = nullptr;
+    // The capture pop-up (Jay 2026-12-18, OverlayRenderCaptureHud): a screenshot taken / a video's countdown. Created on first use.
+    XrSwapchain swapchainHud = XR_NULL_HANDLE;
+    std::vector<XrSwapchainImageD3D11KHR> imagesHud;
+    std::vector<ID3D11RenderTargetView*> rtvsHud;
+    bool hudTried = false;
     // The void's walls (one swapchain, four quads) and ceiling (Jay 2026-10-16, OverlayRenderCalibVoidImage): the floor
     // image's pattern, a 2048 swapchain each, filled by CopyResource.
     XrSwapchain swapchain6 = XR_NULL_HANDLE;
@@ -157,6 +187,12 @@ struct Overlay {
     std::vector<XrSwapchainImageD3D11KHR> images8;
     std::vector<ID3D11RenderTargetView*> rtvs8;
     bool sphereTried = false;
+    // PHYSICS N3: the dark sheet of a bucket over the player's head (OverlayRenderHeadDark) - created on first use
+    XrSwapchain swapchainDark = XR_NULL_HANDLE;
+    std::vector<XrSwapchainImageD3D11KHR> imagesDark;
+    std::vector<ID3D11RenderTargetView*> rtvsDark;
+    bool darkTried = false;
+    ImDrawList* darkList = nullptr;
     ImDrawList* sphereList = nullptr;
     // The visible holster rings (plan 2026-11-20-holster-pivot-posture-rings Task 5, OverlayRenderHolsterRings): up to 3, each its own
     // swapchain (kPanelW x kPanelH, the centred square used, as the sphere's), created on first use; drawn through an ImGui frame
@@ -335,6 +371,7 @@ struct VrMenuPad {
     bool ok = false;
     float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f, lt = 0.0f, rt = 0.0f;
     bool a = false, b = false, x = false, y = false, l3 = false, r3 = false, lg = false, rg = false, idle = true;
+    bool dpadUp = false, dpadDown = false, dpadLeft = false, dpadRight = false;
 };
 
 void ReadVrMenuPad(VrMenuPad& p)
@@ -359,9 +396,13 @@ void ReadVrMenuPad(VrMenuPad& p)
     GetControllerButton(kButtonB, p.b);
     GetControllerButton(kButtonX, p.x);
     GetControllerButton(kButtonY, p.y);
+    GetControllerDpad(kDpadUp, p.dpadUp);
+    GetControllerDpad(kDpadDown, p.dpadDown);
+    GetControllerDpad(kDpadLeft, p.dpadLeft);
+    GetControllerDpad(kDpadRight, p.dpadRight);
     const float m = (std::max)((std::max)(fabsf(p.lx), fabsf(p.ly)), (std::max)(fabsf(p.rx), fabsf(p.ry)));
-    p.idle = !p.a && !p.b && !p.x && !p.y && !p.l3 && !p.r3 && m < 0.30f && sq[0] < 0.30f && sq[1] < 0.30f && p.lt < 0.15f &&
-             p.rt < 0.15f;
+    p.idle = !p.a && !p.b && !p.x && !p.y && !p.l3 && !p.r3 && !p.dpadUp && !p.dpadDown && !p.dpadLeft && !p.dpadRight &&
+             m < 0.30f && sq[0] < 0.30f && sq[1] < 0.30f && p.lt < 0.15f && p.rt < 0.15f;
 }
 
 double Now()
@@ -1772,7 +1813,7 @@ constexpr const char* kComfortGroup = "VR Comfort";
 // with NO error. A prefix rule would file them under Diagnostic, next to
 // switches that are genuinely safe to toggle, which is precisely the mistake
 // this project has already paid for by naming them `diag_`.
-enum class Tab { Settings, Camera, Dlss, Rigging, Diagnostic, Aim, Bindings, Comfort, Hud, Cheats };
+enum class Tab { Settings, Camera, Dlss, Rigging, Diagnostic, Aim, Bindings, Comfort, Hud, Cheats, Holsters };
 
 bool KeyHasPrefix(const char* key, const char* prefix)
 {
@@ -1799,6 +1840,14 @@ Tab TabForSetting(const Setting& st)
     // Jay 2026-12-06: "I'd also like Fast travel itself to be a toggle in cheats" (trace docs/traces/20261206_1854_fast_travel_cheats_tab.md).
     // The key is kept (fasttravel.cpp reads it live; his disk line stays valid).
     if (strcmp(st.key, "fast_travel") == 0) { return Tab::Cheats; }
+    // THE HOLSTERS TAB (Jay after test vest-13): every holster / vest / satchel switch that was on VR Comfort. BEFORE the group test,
+    // like ui_: they stay in "VR Comfort" so BETA lean keeps their text.
+    static const char* const kHolsterKeys[] = { "weapon_holster_experimental", "holster_rings", "holster_release_speed", "grip_to_hold",
+                                                "hands_stay_empty", "satchel_enable", "vest_enable", "vest_mouth_radius",
+                                                "vest_medkit_hold_ms", "vest_stow_probe", "gun_return_holster" };
+    for (const char* k : kHolsterKeys) {
+        if (strcmp(st.key, k) == 0) { return Tab::Holsters; }
+    }
     // Groups that already own a dedicated tab keep it.
     if (strcmp(st.group, kControllerBindingsGroup) == 0) { return Tab::Bindings; }
     if (strcmp(st.group, kAimGroup) == 0)                { return Tab::Aim; }
@@ -1849,194 +1898,80 @@ Tab TabForSetting(const Setting& st)
     return Tab::Settings;
 }
 
-// ---------------------------------------------------------------------------
-// SETTLED SETTINGS - folded into ONE collapsed node per tab. 2026-10-01.
-//
-// Jay: the menu had grown to where finding the toggle under a live A/B was
-// tedious. Every setting nobody has had to touch for a while is drawn inside a
-// collapsed "Settled - not changed recently" node in its own tab; the ones being
-// worked on stay on top. FOLDING CHANGES WHERE A SETTING IS DRAWN - NEVER ITS
-// VALUE, ITS DEFAULT, OR WHAT IT DOES.
-//
-// THE LIST NAMES THE SETTLED KEYS, NOT THE LIVE ONES, ON PURPOSE: a setting added
-// later is absent from it and therefore lands in the live section by default. A
-// new A/B toggle must never be born hidden.
-//
-// CHOSEN MECHANICALLY, NOT BY EYE. Each key's last-touched time = the later of its
-// first appearance and its last value change, over every launch's `config:` dump
-// (187 sessions) and every ovr2xr.txt snapshot (219) in backups/, 2026-08-31 to
-// 2026-10-01. Settled = last touched before 2026-09-27 (Jay, 2026-10-01). Agreed
-// exceptions: rig_left_elbow_follow_hand and rig_elbow_pole_max_up stay LIVE (the
-// open right-elbow item). show_reticle is drawn by
-// hand on the Aim tab and is deliberately absent. LIMIT: the overlay does not log
-// edits, so a toggle flipped and flipped back inside one session left no trace.
-//
-// A name here that is not a registered setting matches nothing - so the first draw
-// logs every such name and the matched count (SettledFlags below).
-const char* const kSettledKeys[] = {
-    // ---- Settings tab (52, counted 2026-11-15 after removal batch 10; the old "77" was already stale at 70) ----
-    "render_scale", "max_dim", "fov_source", "symmetric_fov", "fov_match_aspect", "fov_center_correct",
-    "vertical_extend", "auto_pitch", "pitch_offset_deg", "eye_offset_space", "auto_eye_assign", "swap_eyes",
-    "invert_eye_offset", "use_render_pose", "relocate_on_query", /* "mirror": VR Comfort, live, 2026-11-14 */ "debug_single_eye", "horizon_lock",
-    "block_pad_pitch", "block_mouse_pitch", "vr_trigger_fire",
-    "anim_suppress_balance", "anim_suppress_antiwall",
-    "anim_suppress_smoothpos",
-    /* the 18 item_pose_* / item_basis_* / item_local_test_* keys: retired with the item-pose fix, removal batch 10 */
-    "melee_pose_wave", "melee_pose_offset_x", "melee_pose_offset_y",
-    "melee_pose_offset_z", "melee_pose_drive", "melee_pose_hand", "melee_pose_max_age_ms", "melee_pose_max_jump",
-    "melee_force_elem", "melee_census_ms",
-    "locread_window_ms", "melee_hook_inline", "melee_force_part", "bone_dump_attempts",
-    "item_place_from_controller", "item_place_basis",
-    "item_place_orphans", "item_place_rel", "lod_override", "lod_objects_range", "lod_mesh_cull_size",
-    "lod_mesh_cull_dist", "lod_fx_range", "stream_priority_distance", "overlay_enabled", "overlay_key",
-    "overlay_pad", "overlay_distance", "overlay_width",
-    // ---- Camera tab (20; cam_transpose / cam_order retired 2026-11-14 with camscan) ----
-    "cam_up_axis", "cam_hook_op", "cam_keep_head", "vr_look_back",
-    "vr_look_back_ease_ms", "vr_look_back_angle_deg", "cam_yaw_smoothing_ms", "cam_head_pitch_axis",
-    "cam_head_pitch_flip", "cam_head_roll_axis", "cam_head_roll_flip", "cam_auto", "cam_derive",
-    "cam_write_combined", "cam_combined_pre", "cam_write_view", "cam_matrix_transposed", "cam_delta_deg",
-    "cam_delta_axis", "cam_delta_world",
-    // ---- Rigging tab (107; was 113 before the six hand-angle dials moved to VR Comfort 2026-11-16) ----
-    "rig_wrist", "rig_yaw_camera_blend", "rig_shoulder_from_eye", "rig_yaw_camera_smooth", "rig_forearm_twist",
-    // 2026-11-16: the six hand-angle dials moved to VR Comfort > Hands & Arms (trace 20261116_1750_grip_offset_sliders) - not listed here.
-    "rig_wrist_flex_deg", "rig_wrist_ext_deg", "rig_wrist_ulnar_deg", "rig_wrist_radial_deg", "rig_left_arm",
-    "rig_left_mirror_deviation", "rig_left_wrist_swap_axes", "rig_wrist_swap_axes",
-    "rig_hand_len", "rig_twist_to_twistbone", "rig_write_at_player_tail", "rig_block_arm_bones",
-    "rig_block_keep_visible", "rig_grip_use_baked", "rig_grip_compose_rest", "rig_hand_grip_pose",
-    "rig_regrip_button", "rig_suppress_stretch", "rig_shoulder_freeze_dir", "rig_stable_shoulder",
-    "rig_anchor_from_spine", "rig_hh_rot_r_pitch_deg", "rig_hh_rot_r_yaw_deg",
-    "rig_hh_rot_r_roll_deg", "rig_hh_rot_l_pitch_deg", "rig_hh_rot_l_yaw_deg", "rig_hh_rot_l_roll_deg",
-    "rig_hh_off_r_x", "rig_hh_off_r_y", "rig_hh_off_r_z", "rig_hh_off_l_x", "rig_hh_off_l_y", "rig_hh_off_l_z",
-    "rig_weapon_pos_slew_max", "rig_drive_handholders", "rig_wristback_from_asset", "rig_grip_per_item",
-    "rig_anchor_max_m", "rig_reach_soft",
-    "rig_final_gate_hooks", "rig_write_at_final_gate", "rig_left_flag_handshake", "rig_restore_left_len",
-    "rig_restore_e48_len", "rig_reach_scale",
-    "rig_clavicle_protract_deg", "rig_shoulder_forward", "rig_upper_arm_len", "rig_forearm_len",
-    "rig_clavicle_share", "rig_arm_ik", "rig_arm_inject_yaw", "rig_arm_axis_remap", "rig_arm_element",
-    "rig_write_seconds", "rig_arm_follow_controller", "rig_write_at_owner", "rig_write_test",
-    "diag_bone_blend_probe", "rig_e48_flag_handshake", "rig_world_watch_local", "rig_world_watch_elem",
-    "rig_write_at_owner_exit", "rig_solve_at_tail", "rig_world_refresh",
-    "rig_distal_bit1_poke", "rig_distal_flag_handshake", "rig_subtree_rest", "rig_subtree_fingers",
-    "rig_subtree_grip", "rig_subtree_grip_delay_ms", "rig_subtree_fingers_held_release", "rig_pin_clavicle",
-    "rig_parent_guard", "rig_parent_guard_basis", "rig_parent_guard_trans_m", "rig_parent_guard_max_hold",
-    "rig_subtree_grip_canon", "rig_yaw_slew_max", "rig_yaw_teleport_deg", "rig_clavburst_basis",
-    "rig_clavburst_offset_m", "rig_anim_gate", "rig_exec_client2", "rig_rest_from_asset",
-    "rig_shoulder_rest_from_asset", "rig_hh_flag_handshake", "diag_bone_dump", "rig_stage2_use_world",
-    "rig_notify_animbind", "rig_notify_weight", "rig_stage2_angle_deg",
-    "diag_bone_blend_verbose",   // ROOT-3, moved from the Diagnostic tab 2026-10-01 (a rig master enable)
-    "diag_trs_skip_test",        // the master set's forced-off member, moved from Diagnostic 2026-10-01 (option A)
-    // ---- Diagnostic tab (79) ----
-    "diag_eye_pose_compare", "diag_player_movemod", "diag_kill_physics_debug", "diag_feed_sim_camera",
-    "diag_eye_rotation_compare", "diag_watch_line_add", "diag_position_mapping", "diag_yaw_noise",
-    "diag_yaw_strafe", "diag_strafe", "diag_segment_len", "diag_body_yaw", "diag_anchor_ab",
-    /* diag_item_xform / _holder / _parity / _dirty + diag_basis_delta: retired with the item-pose fix, removal batch 10 */
-    "diag_fastik_globals",
-    "diag_melee_pose_probe", "diag_melee_record_probe", "diag_melee_elem_probe", "diag_melee_bone_census",
-    "diag_lasthitloc_readwatch", "diag_damage_watch_rva", "diag_damage_watch",
-    "diag_dirty_flags", "diag_deform_index", "diag_deform_probe", "diag_shoulder_chain", "diag_item_scale",
-    "diag_arm_compose", "diag_buffer_cmp", "diag_render_sync_watch", "diag_resolver_store", "diag_pole_watch",
-    "diag_stale_clav", "diag_drawn_census", "diag_root_stability", "diag_pose_miss", "diag_snap_dump",
-    "diag_snapdump_rad", "diag_snapdump_max", "diag_snapdump_per_side", "diag_rig_counters", "diag_regime_move_mps",
-    "diag_hier_sync", "diag_frozen_local", "diag_rest_read", "diag_item_place", "diag_right_thumb_capture",
-    "diag_hh_compose", "diag_desc_parent", "diag_thread_group", "diag_fresh_anchor", "diag_rel_step",
-    "diag_root_track", "diag_orphan_rel", "diag_item_elem_dump", "diag_fastik_weight", "diag_flat_ref",
-    "diag_rel_churn", "diag_elem_dump", "diag_holder_id", "diag_item_model", "diag_anim_map", "diag_anim_layers",
-    "diag_spine_chain", "diag_world_writer", "diag_antiwall_probe",
-    "diag_camhook_verbose", "diag_rig_stage4", "diag_rig_stage3", "diag_rig_stage2", "diag_rig_stage1",
-    "diag_visibility_probe", "rtti_only_real", "rtti_sort_activity",
-    // ---- Aim debugging tab (6) ----
-    "aim_hook_auto_observe", "vr_aim_redirect", "aim_absolute", "aim_mirror_yaw", "aim_head_smoothing",
-    "aim_head_smoothing_ms",
-    // ---- Controller Bindings tab (10) ----
-    "vr_sprint", "vr_decouple_move", "vr_decouple_max_deg", "vr_move", "vr_turn", "vr_face_buttons",
-    "vr_stick_click_right", "vr_left_trigger", "vr_grip", "vr_menu_button",
-};
-constexpr int kSettledKeyCount = static_cast<int>(sizeof(kSettledKeys) / sizeof(kSettledKeys[0]));
-
-// One flag per registry index, computed ONCE at the first draw. The menu redraws
-// every frame while it is open, and 416 settings x 307 names of strcmp per frame is
-// not a cost worth paying for a fixed answer.
-// [PROBE: MENU] gate=none (the first draw of the overlay)  site=HEADSET  log-only=yes
-//   traced: SettledFlags <- DrawLiveThenSettled <- the tab draws <- DrawUi (overlay.cpp) <- OverlayRender
-//   <- ovr_SubmitFrame (ovr2xr.cpp, `OverlayRender(s->viewSpace, s->appSpace, ...)`) - it needs a live OpenXR
-//   session, so it never runs flat. It logs the first time the menu is OPENED, not at launch.
-const bool* SettledFlags()
+// THE PLAYER'S LIST (Jay 2026-12-16): the VR Comfort, Holsters and HUD tabs draw the rows of menu_list.h, with its words, in its order, and nothing
+// else. The first section of VR Comfort is open, the others are dropdowns. COST: the keys are looked up once, at the first draw.
+int CuratedIndex(int row)
 {
-    static std::vector<char> flags;   // char, not bool: vector<bool> has no data()
-    static bool built = false;
-    if (!built) {
-        built = true;
+    static int s_at[menulist::kRowCount];
+    static bool s_built = false;
+    if (!s_built) {
+        s_built = true;
         int count = 0;
         const Setting* all = AllSettings(count);
-        flags.assign(static_cast<size_t>(count), 0);
-        int matched = 0, stale = 0;
-        for (int k = 0; k < kSettledKeyCount; ++k) {
-            bool found = false;
-            for (int i = 0; i < count; ++i) {
-                if (strcmp(all[i].key, kSettledKeys[k]) == 0) {
-                    if (!flags[static_cast<size_t>(i)]) { ++matched; }
-                    flags[static_cast<size_t>(i)] = 1;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                ++stale;
-                LOG("overlay: [MENU] settled list names '%s' - NOT a registered setting, so it "
-                    "matches nothing (a stale or misspelt entry in kSettledKeys)", kSettledKeys[k]);
-            }
+        int missing = 0;
+        for (int r = 0; r < menulist::kRowCount; ++r) {
+            s_at[r] = -1;
+            for (int i = 0; i < count; ++i) { if (strcmp(all[i].key, menulist::kRows[r].key) == 0) { s_at[r] = i; break; } }
+            if (s_at[r] < 0 || all[s_at[r]].locked) { ++missing; LOG("overlay: [MENU] menu_list.h names '%s' - not a setting a player can change", menulist::kRows[r].key); }
         }
-        // Logged unconditionally, once: the negative path (a stale list) must SAY so.
-        LOG("overlay: [MENU] settled list: %d name(s), %d matched a registered setting, %d stale | "
-            "%d of %d settings fold into each tab's 'Settled - not changed recently' node",
-            kSettledKeyCount, matched, stale, matched, count);
+        LOG("overlay: [MENU] %d rows in the menu list, %d missing | %d settings in all", menulist::kRowCount, missing, count);
     }
-    return reinterpret_cast<const bool*>(flags.data());
+    return s_at[row];
 }
-
-// Draws the settings `include` selects: the live ones first (under their group
-// strings as sub-headings when `headings`), then every settled one inside ONE
-// collapsed node. Returns how many settings the selection HOLDS - live and
-// settled - so a caller's "nothing here" test is not fooled by a closed node.
-template <typename Pred>
-int DrawLiveThenSettled(const char* nodeId, bool headings, Pred include)
+bool IsHandTune(const char* key)
 {
+    return KeyHasPrefix(key, "rig_grip_") || KeyHasPrefix(key, "rig_left_grip_") || KeyHasPrefix(key, "rig_hand_offset_");
+}
+void DrawCuratedRow(int row)
+{
+    const int i = CuratedIndex(row);
     int count = 0;
     const Setting* all = AllSettings(count);
-    const bool* settled = SettledFlags();
-    int live = 0, folded = 0;
-    const char* group = nullptr;
-    for (int i = 0; i < count; ++i) {
-        const Setting& st = all[i];
-        if (st.locked || !include(st)) { continue; }   // locked: not drawn, not counted
-        if (settled[i]) { ++folded; continue; }
-        if (headings && (!group || strcmp(group, st.group) != 0)) {
-            group = st.group;
-            MenuHeading(group);   // was ImGui::SeparatorText (2026-11-12, the BioShock-style layout)
-        }
-        DrawOneSetting(st, i);
-        ++live;
-    }
-    if (folded > 0) {
-        char label[96], sid[48];
-        _snprintf_s(label, sizeof(label), _TRUNCATE, "Settled - not changed recently (%d)", folded);
-        _snprintf_s(sid, sizeof(sid), _TRUNCATE, "settled_%s", nodeId);
-        ImGui::Spacing();
-        if (MenuSection(label, sid, true)) {   // closed by default
-            group = nullptr;
-            for (int i = 0; i < count; ++i) {
-                const Setting& st = all[i];
-                if (!include(st) || !settled[i]) { continue; }
-                if (headings && (!group || strcmp(group, st.group) != 0)) {
-                    group = st.group;
-                    MenuHeading(group);   // was ImGui::SeparatorText (2026-11-12)
-                }
-                DrawOneSetting(st, i);
-            }
-            ImGui::TreePop();
+    if (i < 0 || all[i].locked) { return; }
+    Setting st = all[i];
+    st.label = menulist::kRows[row].label;
+    st.help = menulist::kRows[row].help;
+    // (d) Jay 2026-12-09 "Zero + stop recurring" (trace 20261209_1235_weapon_minors_c_d): a hand angle / position the menu CHANGED is rounded to 0.1
+    // once no control is held, so stepping back lands on exactly 0. A value the menu did not change is left as it is.
+    const bool snap = IsHandTune(st.key) && st.type == SetType::Float;
+    const float before = snap ? *static_cast<const float*>(st.value) : 0.0f;
+    DrawOneSetting(st, i);
+    if (snap) {
+        static bool s_edited[menulist::kRowCount] = {};
+        float* v = static_cast<float*>(st.value);
+        if (*v != before) { s_edited[row] = true; }
+        if (s_edited[row] && !ImGui::IsAnyItemActive()) {
+            *v = weaponoffset::Snap01(*v);
+            s_edited[row] = false;
         }
     }
-    return live + folded;
+}
+void DrawCurated(menulist::Page page)
+{
+    const bool adv = OverlayAdvanced();
+    const char* done[16] = {};
+    int nDone = 0;
+    for (int r = 0; r < menulist::kRowCount; ++r) {
+        const char* section = menulist::kRows[r].section;
+        if (menulist::kRows[r].page != page) { continue; }
+        bool seen = false;
+        for (int k = 0; k < nDone; ++k) { seen = seen || strcmp(done[k], section) == 0; }
+        if (seen) { continue; }
+        if (nDone < 16) { done[nDone++] = section; }
+        const auto mine = [&](int q) {
+            const menulist::Row& m = menulist::kRows[q];
+            if (m.page != page || strcmp(m.section, section) != 0 || (m.advanced && !adv)) { return false; }
+            return !(ComfortTurnMode != 1 && strcmp(m.key, "comfort_snap_angle") == 0);   // Jay 2026-11-14: no snap angle on smooth turning
+        };
+        bool any = false;
+        for (int q = r; q < menulist::kRowCount && !any; ++q) { any = mine(q); }
+        if (!any) { continue; }
+        const bool open = page == menulist::kComfort && nDone == 1;
+        if (open) { MenuHeading(section); } else { ImGui::Spacing(); if (!MenuSection(section, section, true)) { continue; } }
+        for (int q = r; q < menulist::kRowCount; ++q) { if (mine(q)) { DrawCuratedRow(q); } }
+        if (strcmp(section, "Hand position") == 0) { DrawWeaponOffsetRows(); }   // the per-weapon hand position (trace 20261209_1048_weapon_grip_offset)
+        if (!open) { ImGui::TreePop(); }
+    }
 }
 
 // The VR Comfort tab (SPEC-VR-COMFORT-2026-09-30). Everything in it is live; the one thing a setting cannot show is
@@ -2095,9 +2030,10 @@ void HolsterPanelClosing()
 // After the tab bar (DrawUi): the Controls tab stamps g_ct.lastDraw with Now() on every draw - the same pattern that drops a
 // capture left running on another tab. Not drawn this panel frame = another tab is up = the sphere is hidden (spec goal 10).
 // COST: one int test + one double compare per panel frame.
+double g_holsterTabDraw = 0.0;   // DrawHolstersTab's last frame
 void HolsterPageAfterTabs(double uiStart)
 {
-    if (g_holsterShowZone >= 0 && g_ct.lastDraw < uiStart) { g_holsterShowZone = -1; }
+    if (g_holsterShowZone >= 0 && g_holsterTabDraw < uiStart) { g_holsterShowZone = -1; }
 }
 
 bool ControlsHoldPad(bool padIdle)
@@ -2115,11 +2051,7 @@ bool ControlsBusy()
 // B on the Holsters page = its "<- Back" button (only while the Controls tab is the one up).
 bool ControlsBackOut()
 {
-    if (g.tab < 0 || g.tab >= kTabCount || kTabs[g.tab].draw != DrawControlsTab || g_ct.page != 1) { return false; }
-    g_ct.page = 0;
-    g_ct.placeResult = -1;
-    g_holsterShowZone = -1;   // leaving the page hides the sphere (spec goal 10)
-    return true;
+    return false;   // the holsters are their own tab now (no sub-page to back out of): B closes the menu as on every tab
 }
 
 bindcapture::Ctl ControlsReadCtl()
@@ -2138,7 +2070,12 @@ bindcapture::Ctl ControlsReadCtl()
     GetControllerButton(kButtonX, c.x);
     GetControllerButton(kButtonY, c.y);
     GetControllerMenuButton(c.menu);
-    // Swap Sticks & Buttons (trace 20261220_2010): a bind is stored as the pad input the pressed control drives IN PLAY. The menu has the
+    c.frameView = GetControllerProfile(kLeftHand) == kControllerProfileFrame && c.menu;
+    GetControllerDpad(kDpadUp, c.dpadUp);
+    GetControllerDpad(kDpadDown, c.dpadDown);
+    GetControllerDpad(kDpadLeft, c.dpadLeft);
+    GetControllerDpad(kDpadRight, c.dpadRight);
+    // Swap Sticks & Buttons (upstream 1.2.5, trace 20261220_2010): a bind is stored as the pad input the pressed control drives IN PLAY. The menu has the
     // normal layout, so mirror here - unless the swap is still on (a control held since the menu opened), when the getters already did.
     return (SwapSticksButtons && !PadSwapped()) ? bindcapture::Mirrored(c) : c;
 }
@@ -2193,20 +2130,38 @@ void ControlsSave()
 // COST: only while this page is drawn (panel open, Controls tab, page 1): per row one HolsterZoneParams + one HolsterRadiusMax
 // (up to three HolsterHipCentre calls a row, each one shared lock + ArmFitRestHand), two HolsterSameHandOverlap and one
 // SaveSettingsIfChanged compare. Nothing at all while the page is not drawn.
-void DrawHolstersPage()
+void DrawHolstersTab()
 {
-    if (MenuButton("<- Back")) {
-        g_ct.page = 0;
-        g_ct.placeResult = -1;
-        g_holsterShowZone = -1;   // leaving the page hides the sphere (spec goal 10)
-        return;
-    }
-    ImGui::Text("Holsters");
+    g_holsterTabDraw = Now();
     // The page's description in Segoe UI (Jay 2026-11-12: "Text under holsters (description) needs to be changed to segoe aswell").
     ImGui::PushFont(g_descFont, 0.0f);
     ImGui::TextWrapped("Press Place, hold the hand that uses the holster where you want it, then pull that hand's trigger. "
                        "Menu button cancels.");
     ImGui::PopFont();
+
+    // HOLSTER EDIT (Jay after tests vest-9 / vest-10: "we really need the edit holster locations buttons in the VR menu. Completely remove
+    // ALL sliders that describe locations of holsters"). At the TOP of the page. Off at each launch; positions save with the menu.
+    MenuHeading("Holster positions");
+    if (MenuButton(HolsterEditMode ? "Editing holster positions - press to FINISH" : "Edit holster positions",
+                   ImVec2(560.0f, 64.0f))) {
+        HolsterEditMode = !HolsterEditMode;
+    }
+    ImGui::PushFont(g_descFont, 0.0f);
+    ImGui::TextWrapped(HolsterEditMode
+        ? "EDITING. Close this menu. Every vest slot and weapon slot (both shoulders, both thighs) shows its item, or a marker when "
+          "empty - look over your shoulder to see the shoulder slots. Grip one and drag it anywhere on your body; let go to set it. "
+          "Holsters stay on the body - they cannot go inside it. The satchel shows a ring. Come back here and press FINISH (that saves)."
+        : "Move every holster by hand: vest slots, shoulder and thigh weapon slots, and the satchel.");
+    ImGui::PopFont();
+    if (MenuButton("Reset vest slots", ImVec2(300.0f, 48.0f))) {
+        for (int i = 0; i < 7; ++i) { for (int k = 0; k < 3; ++k) { VestSlotOff[i][k] = 0.0f; } }
+    }
+    ImGui::SameLine(0.0f, 20.0f);
+    if (MenuButton("Reset weapon slots", ImVec2(300.0f, 48.0f))) {
+        for (int i = 0; i < 4; ++i) { for (int k = 0; k < 3; ++k) { WeaponSlotPos[i][k] = 0.0f; } }   // 0 = the default
+    }
+
+    DrawCurated(menulist::kHolsters);
 
     // The last placement's result. OverlayPoll ran it (ruling R2); this frame is the first the panel is drawn after it.
     // Same-hand zones a placement can collide with (the left hand has three since 2026-11-01).
@@ -2231,6 +2186,7 @@ void DrawHolstersPage()
     }
     ImGui::PopFont();
     MenuDivider();
+    MenuHeading("Place-by-hand zones (hips, head, chest)");
 
     // Placement zones 0..4 (holster_place_logic.h); the left chest = heal since spec 2026-11-01 goal 2, the left hip = the ammo pouch.
     static const char* const kRow[5] = { "Right shoulder (weapon)", "Right hip (item swap, R2 = throwable)",
@@ -2271,6 +2227,39 @@ void DrawHolstersPage()
         if (ImGui::IsItemActive() || *rv != before) { g_holsterShowZone = z; }
         ImGui::PopID();
         ImGui::Spacing();
+    }
+
+    // Two-hand plan: the left akimbo weapon's turn about its grip (boneblend ItemCtlPlace). Live.
+    if (MenuSection("Left-hand weapon turn", "left_weapon_rot", true)) {
+        static const char* const rotNames[3] = { "Pitch", "Yaw", "Roll" };
+        static const char* const rotIds[3] = { "##lw_pitch", "##lw_yaw", "##lw_roll" };
+        for (int i = 0; i < 3; ++i) {
+            RowSliderF(rotNames[i], rotIds[i], &LeftWeaponRot[i], -180.0f, 180.0f, "%.0f deg");
+            ArrowStepFocusedSlider(&LeftWeaponRot[i], -180.0f, 180.0f, 5.0f);
+        }
+        ImGui::TreePop();
+    }
+    // Test vest-18: a GUN in the left hand turns by its own values (the melee roll put the barrel through the hand). Live.
+    if (MenuSection("Left-hand gun turn", "left_gun_rot", true)) {
+        static const char* const mirNames[5] = { "Off (engine's left slot)", "Mirror of the right hand (auto)", "Mirror across gun X",
+                                                 "Mirror across gun Y", "Mirror across gun Z" };
+        int& mir = ::dlvr::LeftGunMirror;
+        if (mir < 0 || mir > 4) { mir = 1; }
+        char mb[96];
+        sprintf_s(mb, "Hold: %s (tap to change)##lg_mirror", mirNames[mir]);
+        if (ImGui::Button(mb)) { mir = (mir + 1) % 5; }
+        static const char* const fireNames[4] = { "Off", "Way 1 - dual-gun fire entry", "Way 2 - fire action", "Way 3 - trigger action" };
+        int& fm = ::dlvr::LeftFireMode;
+        if (fm < 0 || fm > 3) { fm = 1; }
+        sprintf_s(mb, "Left trigger fires: %s (tap to change)##lf_mode", fireNames[fm]);
+        if (ImGui::Button(mb)) { fm = (fm + 1) % 4; }
+        static const char* const rotNames[3] = { "Pitch", "Yaw", "Roll" };
+        static const char* const rotIds[3] = { "##lg_pitch", "##lg_yaw", "##lg_roll" };
+        for (int i = 0; i < 3; ++i) {
+            RowSliderF(rotNames[i], rotIds[i], &::dlvr::LeftGunRot[i], -180.0f, 180.0f, "%.0f deg");
+            ArrowStepFocusedSlider(&::dlvr::LeftGunRot[i], -180.0f, 180.0f, 5.0f);
+        }
+        ImGui::TreePop();
     }
 
     ImGui::PushFont(g_descFont, 0.0f);   // the overlap warnings in Segoe UI (Jay 2026-11-12: "Yes")
@@ -2317,16 +2306,7 @@ void DrawControlsTab()
         }
     }
 
-    // Holster place-by-hand (plan 2026-10-30 Task 5, Jay: "B, its own page with a back button"). The bindings below are
-    // unchanged; the button is off while a slot captures a press.
-    if (g_ct.page == 1) {
-        DrawHolstersPage();
-        return;
-    }
-    ImGui::BeginDisabled(g_ct.capAction >= 0);
-    // 400 x 64 = the top button row's size (Jay 2026-11-14: "NEED LARGER BUTTON SIZING FOR THE "HOLSTER" BUTTON"; trace 20261114_1215).
-    if (MenuButton("Holsters ->", ImVec2(400.0f, 64.0f))) { g_ct.page = 1; }
-    ImGui::EndDisabled();
+    // The holsters moved to their own tab (Jay after test vest-13).
 
     // The Controls tab's description + its two notes in Segoe UI (Jay 2026-11-12, screenshot VirtualDesktop.Android-20261112-125104:
     // "This was the text I was referring to" - the paragraph under the Holsters -> button).
@@ -2497,93 +2477,7 @@ void DrawWeaponOffsetRows()
 
 void DrawComfortTab()
 {
-    // The menu-panel settings (every key starting ui_panel_) are drawn in their own node below, not in the tab's flat list
-    // (Jay 2026-10-11: "I'd also like all of those UI features under their own dropdown menu (Like how we have the settled
-    // features) Label it 'UI Master Control'").
-    // 2026-10-11, the HUD panel (SPEC-UI-HUD-PANEL): its keys start ui_hud_ and go in the same node (Jay: "it all goes into
-    // the same UI submenu") - so the node takes every key starting ui_ (ui_panel_ and ui_hud_ are the only ones).
-    // 2026-10-18, Jay: "Comfort_hand_steady & its subsequent sliders are to be put under their own submenu like UI Master
-    // Control is" - the node takes comfort_hand_steady, its _strength / _response sliders and comfort_melee_steady.
-    const auto isSteady = [](const Setting& st) {
-        return KeyHasPrefix(st.key, "comfort_hand_steady") || strcmp(st.key, "comfort_melee_steady") == 0;
-    };
-    // 2026-11-15, Jay: "I'd like you to put the rigging options in their own dropdown in VR Comfort" -> "Hands & Arms" (trace
-    // docs/traces/20261115_1655_comfort_hands_arms_dropdown.md): these rows are drawn in that closed node, not the flat list.
-    const auto isRig = [](const Setting& st) {
-        // 2026-11-16, Jay: "put the sliders that the users wanted into the rig settings in VR comfort" -> + the six hand-angle dials
-        // and the six controller grip offsets (trace docs/traces/20261116_1750_grip_offset_sliders.md); drawn in table order.
-        static const char* const kRigKeys[] = { "buggy_hand_steer", "rig_cutscene_standdown", "rig_finisher_standdown", "finger_track",
-                                                "rig_two_hand_tune_rz_deg", "comfort_body_follows_head", "calib_posture",
-                                                "rig_grip_pitch_deg", "rig_grip_yaw_deg", "rig_grip_roll_deg",
-                                                "rig_left_grip_pitch_deg", "rig_left_grip_yaw_deg", "rig_left_grip_roll_deg",
-                                                "rig_hand_offset_r_fwd_cm", "rig_hand_offset_r_up_cm", "rig_hand_offset_r_right_cm",
-                                                "rig_hand_offset_l_fwd_cm", "rig_hand_offset_l_up_cm", "rig_hand_offset_l_right_cm" };
-        for (const char* k : kRigKeys) {
-            if (strcmp(st.key, k) == 0) { return true; }
-        }
-        return false;
-    };
-    char nodeId[16];
-    _snprintf_s(nodeId, sizeof(nodeId), _TRUNCATE, "tab%d", static_cast<int>(Tab::Comfort));
-    // 2026-11-13: the ui_ keys are the HUD tab's now (TabForSetting files them as Tab::Hud) - the "UI Master Control" node is gone.
-    const int drawn = DrawLiveThenSettled(nodeId, true, [&](const Setting& st) {
-        // Jay 2026-11-14: "SNAP ANGLE HIDDEN UNLESS SNAP TURNING IS ENABLED" (trace docs/traces/20261114_1217_snap_angle_hidden.md):
-        // the row is not drawn on smooth; its value is kept.
-        if (ComfortTurnMode != 1 && strcmp(st.key, "comfort_snap_angle") == 0) { return false; }
-        return TabForSetting(st) == Tab::Comfort && !isSteady(st) && !isRig(st);
-    });
-    if (drawn == 0) {
-        ImGui::TextDisabled("Nothing here yet.");
-    }
-    ImGui::Spacing();
-    if (MenuSection("Hands & Arms", "hands_arms", true)) {   // closed by default, like Hand Steadiness
-        // 2026-11-16, Jay: "I also want those toggles to only show if advanced is on" (trace
-        // docs/traces/20261116_1830_hands_arms_advanced_only.md): the hand angle + hand position rows are drawn only on Advanced.
-        // Hidden rows keep their values, which still act.
-        const auto isHandTune = [](const Setting& st) {
-            return KeyHasPrefix(st.key, "rig_grip_") || KeyHasPrefix(st.key, "rig_left_grip_") ||
-                   KeyHasPrefix(st.key, "rig_hand_offset_");
-        };
-        const bool adv = OverlayAdvanced();
-        int count = 0;
-        const Setting* all = AllSettings(count);
-        for (int i = 0; i < count; ++i) {
-            const Setting& st = all[i];
-            if (st.locked || TabForSetting(st) != Tab::Comfort || !isRig(st)) { continue; }
-            if (!adv && isHandTune(st)) { continue; }
-            // (d) Jay 2026-12-09 "Zero + stop recurring" (trace 20261209_1235_weapon_minors_c_d): a hand angle / position row the menu
-            // CHANGED is rounded to 0.1, like the per-weapon rows - stepping back lands on exactly 0, never ~1e-7. Rounded once no
-            // control is held (a drag / an Xbox-pad adjust builds on the live value, so rounding mid-drag could hold a fine step back);
-            // an arrow / right-stick step is not an ImGui-held control, so it rounds at once. A value the menu did not change is left as
-            // it is. COST: one compare per drawn hand row; the flag vector is sized once.
-            const bool snap = isHandTune(st) && st.type == SetType::Float;
-            const float before = snap ? *static_cast<const float*>(st.value) : 0.0f;
-            DrawOneSetting(st, i);
-            if (snap) {
-                static std::vector<unsigned char> s_edited;
-                if (s_edited.size() < static_cast<size_t>(count)) { s_edited.resize(static_cast<size_t>(count), 0); }
-                float* v = static_cast<float*>(st.value);
-                if (*v != before) { s_edited[static_cast<size_t>(i)] = 1; }
-                if (s_edited[static_cast<size_t>(i)] && !ImGui::IsAnyItemActive()) {
-                    *v = weaponoffset::Snap01(*v);
-                    s_edited[static_cast<size_t>(i)] = 0;
-                }
-            }
-        }
-        if (adv) { DrawWeaponOffsetRows(); }   // the per-weapon hand position (trace 20261209_1048_weapon_grip_offset), Advanced only
-        ImGui::TreePop();
-    }
-    ImGui::Spacing();
-    if (MenuSection("Hand Steadiness", "hand_steady", true)) {   // closed by default, like UI Master Control
-        int count = 0;
-        const Setting* all = AllSettings(count);
-        for (int i = 0; i < count; ++i) {
-            const Setting& st = all[i];
-            if (st.locked || TabForSetting(st) != Tab::Comfort || !isSteady(st)) { continue; }
-            DrawOneSetting(st, i);
-        }
-        ImGui::TreePop();
-    }
+    DrawCurated(menulist::kComfort);
     // "UI Master Control" MOVED to the HUD tab (Jay 2026-11-13); "Re-centre HUD" is in the button row (Jay 2026-11-12).
     // The "Arm calibration" node is GONE (Jay 2026-11-12: "Remove arm calibration dropdown in VR comfort, as that's now been
     // superseded by the button up the top"): Calibrate my arms / Cancel calibration are the button row's (DrawButtonRow). Its
@@ -2739,29 +2633,16 @@ void DrawWristHud()
         ArrowStepFocusedSlider(&UiWristFadeEndDeg, 1.0f, 120.0f, 1.0f);
         for (int p = 0; p < 5; ++p) {
             ImGui::PushID(100 + p);
-            MenuHeading(kPieceName[p]);
-            RowSliderF("Across the hand", "##x", &UiWristX[p], -0.3f, 0.3f, "%.3f m", "Moves the piece across the hand, metres.");
-            ArrowStepFocusedSlider(&UiWristX[p], -0.3f, 0.3f, 0.005f);
-            RowSliderF("Up / down", "##y", &UiWristY[p], -0.3f, 0.3f, "%.3f m", "Moves the piece up or down from the controller, metres.");
-            ArrowStepFocusedSlider(&UiWristY[p], -0.3f, 0.3f, 0.005f);
-            RowSliderF("Along the arm", "##z", &UiWristZ[p], -0.3f, 0.3f, "%.3f m",
-                       "Moves the piece toward the fingers (negative) or up the forearm (positive), metres.");
-            ArrowStepFocusedSlider(&UiWristZ[p], -0.3f, 0.3f, 0.005f);
-            RowSliderF("Tilt", "##pitch", &UiWristPitch[p], -180.0f, 180.0f, "%.0f deg", "Tilts the piece forward or back.");
-            ArrowStepFocusedSlider(&UiWristPitch[p], -180.0f, 180.0f, 1.0f);
-            RowSliderF("Turn", "##yaw", &UiWristYaw[p], -180.0f, 180.0f, "%.0f deg",
-                       "Turns the piece about the controller's up axis - which way it faces.");
-            ArrowStepFocusedSlider(&UiWristYaw[p], -180.0f, 180.0f, 1.0f);
-            RowSliderF("Spin", "##roll", &UiWristRoll[p], -180.0f, 180.0f, "%.0f deg",
-                       "Spins the picture in its own plane - use it if a piece reads upside down or sideways.");
-            ArrowStepFocusedSlider(&UiWristRoll[p], -180.0f, 180.0f, 1.0f);
-            RowSliderF("Size", "##scale", &UiWristScale[p], 0.3f, 3.0f, "%.2f", "This piece's size, times the Wrist HUD size.");
+            // its place and turn: the Place button, with the hand (Jay 2026-12-16: fewer options; the six sliders a piece are gone, their values stay)
+            char size[48];
+            _snprintf_s(size, sizeof(size), _TRUNCATE, "%s: size", kPieceName[p]);
+            RowSliderF(size, "##scale", &UiWristScale[p], 0.3f, 3.0f, "%.2f", "This piece's size, times the Wrist HUD size.");
             ArrowStepFocusedSlider(&UiWristScale[p], 0.3f, 3.0f, 0.01f);
             ImGui::PopID();
         }
     } else {
         ImGui::PushFont(g_descFont, 0.0f);
-        ImGui::TextDisabled("Advanced shows the size, the fade and each piece's position, turn and spin.");
+        ImGui::TextDisabled("Advanced shows the sizes and the fade.");
         ImGui::PopFont();
     }
 
@@ -2774,47 +2655,8 @@ void DrawWristHud()
 // the Wrist HUD section. Every ui_ key is Tab::Hud (TabForSetting); the ui_wrist_ ones are drawn by DrawWristHud.
 void DrawHudTab()
 {
-    int count = 0;
-    const Setting* all = AllSettings(count);
-    // DROPDOWNS (Jay 2026-11-14: "make the main options in the HUD/UI tab as dropdowns, the menu is rather lengthy"; trace
-    // docs/traces/20261114_1210_hud_tab_dropdowns.md): each of the three sections is a MenuSection, closed by default (as Hand
-    // Steadiness); a section with no rows is not drawn. SaveSettingsIfChanged runs every frame either way.
-    // NOT OFFERED (trace docs/traces/20261124_2015_hud_panel_menu_hidden.md; Jay 2026-11-24: "we don't really want the "HUD on face" as
-    // an option anymore" -> "Hide only"): these rows are never drawn here, but they are NOT locked - the file value is still read at
-    // load (U-68: ui_hud_panel=0 by hand is the Linux SteamVR workaround). tools/settings_schema.py reads this list (launcher: hidden).
-    static const char* const kMenuHiddenKeys[] = { "ui_hud_panel" };
-    const auto menuHidden = [](const Setting& st) {
-        for (const char* k : kMenuHiddenKeys) { if (strcmp(st.key, k) == 0) { return true; } }
-        return false;
-    };
-    const auto rows = [&](const char* heading, const char* sid, auto pick) {
-        const auto take = [&](const Setting& st) {
-            return !st.locked && !menuHidden(st) && TabForSetting(st) == Tab::Hud && !KeyHasPrefix(st.key, "ui_wrist_") && pick(st);
-        };
-        bool any = false;
-        for (int i = 0; i < count && !any; ++i) { any = take(all[i]); }
-        if (!any || !MenuSection(heading, sid, true)) { return; }
-        for (int i = 0; i < count; ++i) {
-            if (take(all[i])) { DrawOneSetting(all[i], i); }
-        }
-        ImGui::TreePop();
-    };
-    rows("Menu panel", "hudtab_menu", [](const Setting& st) { return KeyHasPrefix(st.key, "ui_panel_"); });
-    // the in-world prompt's three (trace 20261123_1730) get their own section; HUD panel excludes them so none is drawn twice
-    const auto isPrompt = [](const Setting& st) { return KeyHasPrefix(st.key, "ui_prompt_") || strcmp(st.key, "inworld_prompts") == 0; };
-    // the Multithrow marks' size (trace 20261210_1400; no switch since 20261210_1440) gets its own section too; HUD panel excludes it
-    const auto isThrowMark = [](const Setting& st) { return strcmp(st.key, "ui_throwmark_size") == 0; };
-    // the quest objective markers' two (trace 20261210_1600) get their own section too; HUD panel excludes them
-    const auto isObjMark = [](const Setting& st) { return KeyHasPrefix(st.key, "ui_objmark_"); };
-    // the enemy visibility markers' size (trace 20261210_1820) gets its own section too; HUD panel excludes it
-    const auto isVisMark = [](const Setting& st) { return KeyHasPrefix(st.key, "ui_vismark_"); };
-    rows("HUD panel", "hudtab_hud", [&](const Setting& st) {
-        return !KeyHasPrefix(st.key, "ui_panel_") && !isPrompt(st) && !isThrowMark(st) && !isObjMark(st) && !isVisMark(st);
-    });
-    rows("Prompts in the world", "hudtab_prompts", [&](const Setting& st) { return isPrompt(st); });
-    rows("Throw marks in the world", "hudtab_throwmarks", [&](const Setting& st) { return isThrowMark(st); });
-    rows("Objective markers in the world", "hudtab_objmarks", [&](const Setting& st) { return isObjMark(st); });
-    rows("Enemy visibility markers in the world", "hudtab_vismarks", [&](const Setting& st) { return isVisMark(st); });
+    // NOT OFFERED: ui_hud_panel (Jay 2026-11-24: "Hide only"); its file value is still read (the Linux SteamVR workaround).
+    DrawCurated(menulist::kHud);
     if (MenuSection("Wrist HUD", "hudtab_wrist", true)) {
         DrawWristHud();
         ImGui::TreePop();
@@ -2892,6 +2734,87 @@ void DrawCheatsTab()
         ::dlvr::CheatCashPress();
     }
     ++drawn;
+    // THE ARMORY (test vest-16, Jay: "we only want a spawner of specific item categories ... Provide a counter"): one button per category
+    // with how many items it spawns (+ the ammo types a ranged category gets beside it). Never the whole list. The spawn is made on the
+    // game thread, a few items a frame, on a floating rack in front of you.
+    if (MenuSection("Armory (weapons and items in front of you)", "armory", true)) {
+        static int s_page[::dlvr::kArmoryCategoryCount] = {};
+        static int s_last = -1;
+        char st[256] = {};
+        ::dlvr::ArmoryStatus(st, sizeof(st));
+        ImGui::PushFont(g_descFont, 0.0f);
+        ImGui::TextWrapped("%s", st);
+        ImGui::TextWrapped("Up to %d items per press, on a rack in front of you (look ahead when you press). Press the same category "
+                           "again for its next page. Guns and bows get their ammo on a small rack to the right.", ::dlvr::kArmoryPageSize);
+        ImGui::TextWrapped(::dlvr::ArmoryRealItems()
+                               ? "REAL ITEMS: working items, like test 16. They stay in the world until you reload - Close cannot clear them."
+                               : "DISPLAY MODELS: only models until you grip one - then that item is made real in your hand. Close, "
+                                 "another category, or walking 8 m away clears everything you did not take (All categories: 15 m).");
+        ImGui::PopFont();
+        {
+            char b[160];
+            snprintf(b, sizeof(b), "Source: %s (tap to change)###armsrc", ::dlvr::ArmorySourceName(::dlvr::ArmorySource()));
+            if (MenuButton(b, ImVec2(620.0f, 52.0f))) {
+                ::dlvr::ArmorySetSource((::dlvr::ArmorySource() + 1) % 3);
+                for (int& pg : s_page) { pg = 0; }
+                s_last = -1;
+            }
+            snprintf(b, sizeof(b), "Rarity: %s (tap to change)###armrar", ::dlvr::ArmoryRarityName(::dlvr::ArmoryRarity()));
+            if (MenuButton(b, ImVec2(620.0f, 52.0f))) {
+                const int r = ::dlvr::ArmoryRarity();
+                ::dlvr::ArmorySetRarity(r >= 5 ? -1 : r + 1);
+                for (int& pg : s_page) { pg = 0; }
+                s_last = -1;
+            }
+        }
+        if (MenuButton(::dlvr::ArmoryRealItems() ? "Mode: REAL ITEMS (tap for display models)###armmode"
+                                                 : "Mode: display models (tap for real items)###armmode", ImVec2(620.0f, 52.0f))) {
+            ::dlvr::ArmorySetRealItems(!::dlvr::ArmoryRealItems());
+        }
+        ImGui::BeginDisabled(!::dlvr::ArmoryRackOpen());
+        if (MenuButton("Close the armory (clear what you did not take)###armclose", ImVec2(620.0f, 52.0f))) {
+            ::dlvr::ArmoryRequestClose();
+            s_last = -1;
+        }
+        ImGui::EndDisabled();
+        for (int c = 0; c < ::dlvr::kArmoryCategoryCount; ++c) {
+            const int n = ::dlvr::ArmoryCategoryItems(c);
+            const int a = ::dlvr::ArmoryCategoryAmmo(c);
+            const int pages = n > 0 ? (n + ::dlvr::kArmoryPageSize - 1) / ::dlvr::kArmoryPageSize : 0;
+            char label[160];
+            if (n < 0) {
+                snprintf(label, sizeof(label), "%s (list not read yet)###arm%d", ::dlvr::ArmoryCategoryName(c), c);
+            } else {
+                const int shown = n - s_page[c] * ::dlvr::kArmoryPageSize;
+                char ammo[32] = "";
+                if (a > 0) { snprintf(ammo, sizeof(ammo), " + %d ammo", a); }
+                snprintf(label, sizeof(label), "%s: %d item%s%s%s###arm%d", ::dlvr::ArmoryCategoryName(c),
+                         shown > ::dlvr::kArmoryPageSize ? ::dlvr::kArmoryPageSize : (shown > 0 ? shown : n), n == 1 ? "" : "s", ammo,
+                         pages > 1 ? " (more pages)" : "", c);
+            }
+            ImGui::BeginDisabled(n <= 0);
+            if (MenuButton(label, ImVec2(620.0f, 52.0f))) {
+                if (s_last == c) { s_page[c] = pages > 0 ? (s_page[c] + 1) % pages : 0; } else { s_page[c] = 0; }
+                s_last = c;
+                ::dlvr::ArmoryRequestSpawn(c, s_page[c]);
+            }
+            ImGui::EndDisabled();
+        }
+        {   // Jay: "a final option that spawns all categories of items"
+            const int n = ::dlvr::ArmoryCategoryItems(::dlvr::kArmoryAll);
+            char label[160];
+            if (n < 0) { snprintf(label, sizeof(label), "All categories (list not read yet)###armall"); }
+            else { snprintf(label, sizeof(label), "ALL CATEGORIES: %d items, two long walls###armall", n); }
+            ImGui::BeginDisabled(n <= 0);
+            if (MenuButton(label, ImVec2(620.0f, 52.0f))) {
+                s_last = -1;
+                ::dlvr::ArmoryRequestSpawn(::dlvr::kArmoryAll, 0);
+            }
+            ImGui::EndDisabled();
+        }
+        if (MenuButton("Read the item list again###armrescan", ImVec2(620.0f, 52.0f))) { ::dlvr::ArmoryRequestRescan(); }
+        ImGui::TreePop();
+    }
     if (!allowed) { ImGui::EndDisabled(); }
     if (drawn == 0) { ImGui::TextDisabled("Nothing here yet."); }
     SaveSettingsIfChanged();
@@ -2937,7 +2860,7 @@ void DrawButtonRow()
     {
         bool& adv = OverlayAdvanced();
         if (MenuButton(adv ? "Advanced -###advanced" : "Basic +###advanced", sz,
-                       adv ? "Showing every setting. Press for the basic menu." : "Showing the basic menu. Press to show every setting.")) {
+                       adv ? "Showing fine tuning too. Press for the basic menu." : "Showing the basic menu. Press for fine tuning.")) {
             adv = !adv;
             SaveSettingsIfChanged();
         }
@@ -4808,6 +4731,28 @@ bool OverlayRenderHolsterSphere(XrSpace appSpace, XrCompositionLayerQuad* out)
 }
 
 namespace {
+void DrawHeadDark(void* drawList, float w, float h, const void* user)
+{
+    const float a = *static_cast<const float*>(user);
+    const ImU32 top = IM_COL32(6, 6, 8, static_cast<int>(a * 165.0f)), low = IM_COL32(6, 6, 8, static_cast<int>(a * 40.0f));
+    ImDrawList* dl = static_cast<ImDrawList*>(drawList);
+    dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(w, 0.45f * h), top);
+    dl->AddRectFilledMultiColor(ImVec2(0.0f, 0.45f * h), ImVec2(w, h), top, top, low, low);
+}
+}  // namespace
+bool OverlayRenderHeadDark(XrSpace viewSpace, XrCompositionLayerQuad* out)
+{
+    const float a = HeadWearDark();
+    if (!(a > 0.004f)) { return false; }
+    if (!g.darkList) { g.darkList = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData()); }
+    XrPosef pose{};
+    pose.orientation = { 0.0f, 0.0f, 0.0f, 1.0f };
+    pose.position = { 0.0f, 0.0f, -0.5f };
+    return RenderCalibQuadInto(g.swapchainDark, g.imagesDark, g.rtvsDark, g.darkTried, "head dark", viewSpace, pose, 3.0f, true, DrawHeadDark, &a, out, g.darkList,
+                               "a bucket over the head does not darken the view");
+}
+
+namespace {
 // A holster ring, option B (plan 2026-11-20 Task 5; renders backups/20261120_holster_ring_renders): a faint disc + an outline, the
 // sphere's colour, both scaled by the ring's alpha (*user = float 0..1). Drawn into the centred square (h x h) of the canvas.
 void DrawHolsterRing(void* drawList, float w, float h, const void* user)
@@ -4829,7 +4774,7 @@ void DrawHolsterRing(void* drawList, float w, float h, const void* user)
 // near a holster: a few distance tests in HolsterRingTargets; per visible ring one ImGui frame + one quad (the grapple quad's path).
 int OverlayRenderHolsterRings(XrSpace appSpace, XrCompositionLayerQuad* out, int maxOut)
 {
-    if (!HolsterRings || maxOut <= 0 || !out || appSpace == XR_NULL_HANDLE) { return 0; }
+    if ((!HolsterRings && !HolsterEditMode) || maxOut <= 0 || !out || appSpace == XR_NULL_HANDLE) { return 0; }
     if (!g.initialised || g.visible || g_holsterShowZone >= 0) { return 0; }
     if (!HolsterRingsAllowed()) { return 0; }
     float centre[3][3], radius[3], alpha[3];
@@ -5508,6 +5453,332 @@ void OverlayRenderToMirror(ID3D11Texture2D* dst)
     ImGui_ImplDX11_RenderDrawData(dd);
 }
 
+// ---- the gravity gloves' arc (Jay 2026-12-18: "An arc of light that shows the weapon the gravity gloves are aimed at. In the heat of combat,
+// it's very difficult to see the weapon flash") ----
+// One image, made once on the CPU: a glowing bow from the bottom-left corner to the bottom-right one, its top in the middle. Each hand's quad
+// is that image stretched from the palm to the thing (fixed aspect: the bow is ~15% of the span), turned about the palm-thing line to face
+// the eyes and bowed upward. A quad layer has no depth: the arc shows over everything, which is the point in a fight.
+namespace {
+constexpr int kArcW = 512, kArcH = 96, kArcPadX = 10, kArcPadY = 10;
+ID3D11Texture2D* MakeArcTex()
+{
+    std::vector<unsigned char> px(static_cast<size_t>(kArcW) * kArcH * 4, 0);
+    const float x0 = kArcPadX, x1 = kArcW - kArcPadX, yb = kArcH - kArcPadY, yt = kArcPadY;
+    constexpr int kS = 600;
+    float sx[kS], sy[kS], st[kS];
+    for (int i = 0; i < kS; ++i) {
+        const float t = static_cast<float>(i) / (kS - 1);
+        st[i] = t;
+        sx[i] = x0 + (x1 - x0) * t;
+        sy[i] = yb - (yb - yt) * 4.0f * t * (1.0f - t);
+    }
+    for (int y = 0; y < kArcH; ++y) {
+        for (int x = 0; x < kArcW; ++x) {
+            float best = 1e9f, bt = 0.0f;
+            for (int i = 0; i < kS; ++i) {
+                const float dx = sx[i] - x;
+                if (dx < -40.0f || dx > 40.0f) { continue; }
+                const float dy = sy[i] - y, d = dx * dx + dy * dy;
+                if (d < best) { best = d; bt = st[i]; }
+            }
+            const float d = sqrtf(best);
+            const float core = d < 1.5f ? 1.0f : d < 3.0f ? (3.0f - d) / 1.5f : 0.0f;
+            const float glow = expf(-d / 3.5f) * 0.75f;
+            const float ends = fminf(fminf(bt / 0.06f, (1.0f - bt) / 0.03f), 1.0f);
+            float a = fminf(1.0f, fmaxf(core, glow)) * (ends < 0.0f ? 0.0f : ends);
+            if (a < 0.004f) { continue; }
+            // white core, electric blue glow (premultiplied, sRGB values)
+            const float r = core * 235.0f + (1.0f - core) * 70.0f, gg = core * 250.0f + (1.0f - core) * 190.0f, b = 255.0f;
+            unsigned char* p = &px[(static_cast<size_t>(y) * kArcW + x) * 4];
+            p[0] = static_cast<unsigned char>(r * a);
+            p[1] = static_cast<unsigned char>(gg * a);
+            p[2] = static_cast<unsigned char>(b * a);
+            p[3] = static_cast<unsigned char>(255.0f * a);
+        }
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = kArcW;
+    td.Height = kArcH;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    D3D11_SUBRESOURCE_DATA sd{ px.data(), kArcW * 4, 0 };
+    ID3D11Texture2D* t = nullptr;
+    if (FAILED(g.device->CreateTexture2D(&td, &sd, &t))) { return nullptr; }
+    return t;
+}
+void Cross(const float a[3], const float b[3], float o[3])
+{
+    o[0] = a[1] * b[2] - a[2] * b[1];
+    o[1] = a[2] * b[0] - a[0] * b[2];
+    o[2] = a[0] * b[1] - a[1] * b[0];
+}
+XrQuaternionf FromAxes(const float x[3], const float y[3], const float z[3])
+{
+    const float tr = x[0] + y[1] + z[2];
+    XrQuaternionf r;
+    if (tr > 0.0f) {
+        const float s = sqrtf(tr + 1.0f) * 2.0f;
+        r.w = 0.25f * s; r.x = (y[2] - z[1]) / s; r.y = (z[0] - x[2]) / s; r.z = (x[1] - y[0]) / s;
+    } else if (x[0] > y[1] && x[0] > z[2]) {
+        const float s = sqrtf(1.0f + x[0] - y[1] - z[2]) * 2.0f;
+        r.w = (y[2] - z[1]) / s; r.x = 0.25f * s; r.y = (y[0] + x[1]) / s; r.z = (z[0] + x[2]) / s;
+    } else if (y[1] > z[2]) {
+        const float s = sqrtf(1.0f + y[1] - x[0] - z[2]) * 2.0f;
+        r.w = (z[0] - x[2]) / s; r.x = (y[0] + x[1]) / s; r.y = 0.25f * s; r.z = (z[1] + y[2]) / s;
+    } else {
+        const float s = sqrtf(1.0f + z[2] - x[0] - y[1]) * 2.0f;
+        r.w = (x[1] - y[0]) / s; r.x = (z[0] + x[2]) / s; r.y = (z[1] + y[2]) / s; r.z = 0.25f * s;
+    }
+    return r;
+}
+// The halo (Jay 2026-12-18: "a very light halo like aura around the weapon we are highlighting"): a soft ring, faint inside, pale blue-white.
+constexpr int kHaloPx = 256;
+constexpr float kHaloM = 0.55f;          // the quad's side: a weapon's length fits in the ring
+ID3D11Texture2D* MakeHaloTex()
+{
+    std::vector<unsigned char> px(static_cast<size_t>(kHaloPx) * kHaloPx * 4, 0);
+    for (int y = 0; y < kHaloPx; ++y) {
+        for (int x = 0; x < kHaloPx; ++x) {
+            const float u = (x + 0.5f) / kHaloPx * 2.0f - 1.0f, v = (y + 0.5f) / kHaloPx * 2.0f - 1.0f, r = sqrtf(u * u + v * v);
+            const float ring = expf(-((r - 0.70f) / 0.10f) * ((r - 0.70f) / 0.10f)) * 0.42f;
+            const float fill = expf(-(r / 0.55f) * (r / 0.55f)) * 0.10f;
+            float a = fminf(1.0f, ring + fill) * (r < 0.98f ? 1.0f : 0.0f);
+            if (a < 0.004f) { continue; }
+            unsigned char* p = &px[(static_cast<size_t>(y) * kHaloPx + x) * 4];   // premultiplied
+            p[0] = static_cast<unsigned char>(200.0f * a);
+            p[1] = static_cast<unsigned char>(230.0f * a);
+            p[2] = static_cast<unsigned char>(255.0f * a);
+            p[3] = static_cast<unsigned char>(255.0f * a);
+        }
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = kHaloPx;
+    td.Height = kHaloPx;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    D3D11_SUBRESOURCE_DATA sd{ px.data(), kHaloPx * 4, 0 };
+    ID3D11Texture2D* t = nullptr;
+    if (FAILED(g.device->CreateTexture2D(&td, &sd, &t))) { return nullptr; }
+    return t;
+}
+// The arc's quad pose and size in appSpace for one hand. False = too short, or looking straight along it.
+bool ArcPose(const GloveArc& a, XrPosef& pose, XrExtent2Df& size)
+{
+    if (!g_declValid) { return false; }
+    const XrQuaternionf& q = g_declL.orientation;
+    const float c[3] = { (g_declL.position.x + g_declR.position.x) * 0.5f, (g_declL.position.y + g_declR.position.y) * 0.5f,
+                         (g_declL.position.z + g_declR.position.z) * 0.5f };
+    float P[3], T[3];
+    ReticleRotate(q, a.palm, P);
+    ReticleRotate(q, a.thing, T);
+    for (int k = 0; k < 3; ++k) { P[k] += c[k]; T[k] += c[k]; }
+    float u[3] = { T[0] - P[0], T[1] - P[1], T[2] - P[2] };
+    const float L = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    if (!std::isfinite(L) || L < 0.25f || L > 12.0f) { return false; }
+    for (float& v : u) { v /= L; }
+    const float M[3] = { (P[0] + T[0]) * 0.5f, (P[1] + T[1]) * 0.5f, (P[2] + T[2]) * 0.5f };
+    float n[3] = { c[0] - M[0], c[1] - M[1], c[2] - M[2] };
+    const float nu = n[0] * u[0] + n[1] * u[1] + n[2] * u[2];
+    for (int k = 0; k < 3; ++k) { n[k] -= u[k] * nu; }
+    const float nl = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (nl < 1e-3f) { return false; }
+    for (float& v : n) { v /= nl; }
+    float b[3];
+    Cross(n, u, b);                  // in the plane facing the eyes, across the line
+    const float s = b[1] < 0.0f ? -1.0f : 1.0f;   // bowed upward
+    float x[3], y[3];
+    for (int k = 0; k < 3; ++k) { x[k] = s * u[k]; y[k] = s * b[k]; }   // x * y = n: the image faces the eyes
+    const float wq = L * kArcW / static_cast<float>(kArcW - 2 * kArcPadX), hq = wq * kArcH / static_cast<float>(kArcW);
+    const float up = hq * 0.5f - hq * kArcPadY / static_cast<float>(kArcH);   // the ends sit kArcPadY above the image's bottom
+    pose.position = { M[0] + y[0] * up, M[1] + y[1] * up, M[2] + y[2] * up };
+    pose.orientation = FromAxes(x, y, n);
+    size = { wq, hq };
+    return true;
+}
+// The halo's quad at the thing, facing the eyes, upright. False = no head pose, or the eyes are at the thing.
+bool HaloPose(const GloveArc& a, XrPosef& pose, XrExtent2Df& size)
+{
+    if (!g_declValid) { return false; }
+    const XrQuaternionf& q = g_declL.orientation;
+    const float c[3] = { (g_declL.position.x + g_declR.position.x) * 0.5f, (g_declL.position.y + g_declR.position.y) * 0.5f,
+                         (g_declL.position.z + g_declR.position.z) * 0.5f };
+    float T[3];
+    ReticleRotate(q, a.thing, T);
+    for (int k = 0; k < 3; ++k) { T[k] += c[k]; }
+    float n[3] = { c[0] - T[0], c[1] - T[1], c[2] - T[2] };
+    const float L = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!std::isfinite(L) || L < 0.2f || L > 12.0f) { return false; }
+    for (float& v : n) { v /= L; }
+    const float up[3] = { 0.0f, 1.0f, 0.0f };
+    float x[3], y[3];
+    Cross(up, n, x);
+    const float xl = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+    if (xl < 1e-3f) { return false; }             // straight above / below it: skipped this frame
+    for (float& v : x) { v /= xl; }
+    Cross(n, x, y);
+    pose.position = { T[0], T[1], T[2] };
+    pose.orientation = FromAxes(x, y, n);
+    size = { kHaloM, kHaloM };
+    return true;
+}
+}  // namespace
+
+int OverlayRenderGloveArcs(XrSpace appSpace, int room, XrCompositionLayerQuad* out)
+{
+    if (!(GravityGloveArc || GravityGloveHalo) || !GravityGloves || !g.initialised || g.visible || !out || room <= 0 || appSpace == XR_NULL_HANDLE) { return 0; }
+    GloveArc arcs[2];
+    bool have[2] = {};
+    for (int h = 0; h < 2; ++h) { have[h] = GravGloveArcRead(h, arcs[h]); }
+    // the halos first (under the arcs): one a hand, the same thing held by both is ringed once
+    int nh = 0;
+    if (GravityGloveHalo) {
+        XrPosef hp[2];
+        XrExtent2Df hs[2];
+        for (int h = 0; h < 2 && nh < room; ++h) {
+            if (!have[h]) { continue; }
+            if (h == 1 && have[0] && fabsf(arcs[0].thing[0] - arcs[1].thing[0]) + fabsf(arcs[0].thing[1] - arcs[1].thing[1]) +
+                fabsf(arcs[0].thing[2] - arcs[1].thing[2]) < 0.02f) { continue; }
+            if (HaloPose(arcs[h], hp[nh], hs[nh])) { ++nh; }
+        }
+        if (nh > 0 && !g.haloTex && !g.haloTried) {
+            g.haloTex = MakeHaloTex();
+            if (!g.haloTex) { g.haloTried = true; LOG("overlay: [GLOVEHALO] *** the halo's image could not be made - no halo this session ***"); }
+        }
+        if (nh > 0 && g.haloTex &&
+            RenderCalibImageInto(g.swapchainHalo, g.imagesHalo, g.rtvsHalo, g.haloTried, "glove halo", "no halo", appSpace, hp, nh, 1.0f, g.haloTex, out)) {
+            for (int k = 0; k < nh; ++k) { out[k].size = hs[k]; }
+            static bool s_haloSaid = false;
+            if (!s_haloSaid) {
+                s_haloSaid = true;
+                // [PROBE: GLOVEHALO] gate=gravity_glove_halo  site=HEADSET  log-only=no
+                LOG("overlay: [GLOVEHALO] FIRST HALO (logged unconditionally) - %d thing(s), %.2f m across", nh, kHaloM);
+            }
+        } else {
+            nh = 0;
+        }
+    }
+    out += nh;
+    room -= nh;
+    if (!GravityGloveArc || room <= 0) { return nh; }
+    XrPosef poses[2];
+    XrExtent2Df sizes[2];
+    int n = 0;
+    for (int h = 0; h < 2 && n < room; ++h) {
+        if (have[h] && ArcPose(arcs[h], poses[n], sizes[n])) { ++n; }
+    }
+    if (n == 0) { return nh; }
+    if (!g.arcTex && !g.arcTried) {
+        g.arcTex = MakeArcTex();
+        if (!g.arcTex) {
+            g.arcTried = true;
+            LOG("overlay: [GLOVEARC] *** the arc's image could not be made - no arc this session ***");
+            return nh;
+        }
+    }
+    if (!g.arcTex) { return nh; }
+    static bool s_said = false;
+    if (!RenderCalibImageInto(g.swapchainArc, g.imagesArc, g.rtvsArc, g.arcTried, "glove arc", "no arc", appSpace, poses, n, 1.0f, g.arcTex, out)) {
+        return nh;
+    }
+    for (int k = 0; k < n; ++k) { out[k].size = sizes[k]; }
+    if (!s_said) {
+        s_said = true;
+        LOG("overlay: [GLOVEARC] FIRST ARC (logged unconditionally) - %d hand(s), %.2f x %.2f m", n, sizes[0].width, sizes[0].height);
+    }
+    return nh + n;
+}
+
+// The capture pop-up (Jay 2026-12-18: "an ingame notification of the screenshot when the button is pressed, and the video with a countdown timer,
+// visible ingame so the users know when it is being recorded, or when their screenshot happened. A simple ui hud pop up that goes away when it is
+// finished"). A small head-locked quad above the middle of the view. It is a layer of its own: the eye images that the picture and the video
+// are made from never have it in them.
+bool OverlayRenderCaptureHud(XrSpace viewSpace, XrCompositionLayerQuad* out)
+{
+    if (!g.initialised || g.visible || !out || viewSpace == XR_NULL_HANDLE) { return false; }
+    float left = 0.0f;
+    const int clipSt = ClipHud(&left), shotSt = ShotHud();
+    if (clipSt == 0 && shotSt == 0) { return false; }
+    constexpr int kW = 512, kH = 112;
+    if (g.swapchainHud == XR_NULL_HANDLE) {
+        if (g.hudTried) { return false; }
+        g.hudTried = true;
+        if (!CreateSwapchainInto(g.swapchainHud, g.imagesHud, g.rtvsHud, "capture pop-up", kW, kH)) {
+            LOG("overlay: [CAPHUD] *** the pop-up's swapchain could not be made - no pop-up this session ***");
+            g.swapchainHud = XR_NULL_HANDLE;
+            return false;
+        }
+    }
+    uint32_t index = 0;
+    XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+    if (XR_FAILED(xrAcquireSwapchainImage_(g.swapchainHud, &ai, &index))) { return false; }
+    XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+    wi.timeout = XR_INFINITE_DURATION;
+    if (XR_FAILED(xrWaitSwapchainImage_(g.swapchainHud, &wi)) || index >= g.rtvsHud.size()) {
+        XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+        xrReleaseSwapchainImage_(g.swapchainHud, &ri);
+        return false;
+    }
+    char line[64];
+    ImU32 dot = 0;
+    if (clipSt == 2) {
+        std::snprintf(line, sizeof(line), "REC  %d", static_cast<int>(ceilf(left)));
+        dot = (GetTickCount64() / 500) % 2 ? IM_COL32(230, 40, 40, 255) : IM_COL32(120, 20, 20, 255);
+    } else if (clipSt == 1) {
+        std::snprintf(line, sizeof(line), "Video starting...");
+    } else if (clipSt == 3) {
+        std::snprintf(line, sizeof(line), "Saving video...");
+    } else if (clipSt == 4) {
+        std::snprintf(line, sizeof(line), "Video saved");
+    } else if (clipSt == 5) {
+        std::snprintf(line, sizeof(line), "Video NOT saved");
+    } else {
+        std::snprintf(line, sizeof(line), shotSt == 1 ? "Screenshot taken" : "Screenshot NOT saved");
+    }
+    ImGui_ImplDX11_NewFrame();
+    ImGui::NewFrame();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    dl->AddRectFilled(ImVec2(4.0f, 4.0f), ImVec2(kW - 4.0f, kH - 4.0f), IM_COL32(16, 16, 16, 215), 20.0f);
+    dl->AddRect(ImVec2(4.0f, 4.0f), ImVec2(kW - 4.0f, kH - 4.0f), IM_COL32(0xdd, 0x8b, 0x1b, 255), 20.0f, 0, 3.0f);
+    ImFont* font = ImGui::GetFont();
+    const float fs = 52.0f;
+    const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, line);
+    const float dotW = dot ? 48.0f : 0.0f;
+    const float x0 = (kW - ts.x - dotW) * 0.5f, y0 = (kH - ts.y) * 0.5f;
+    if (dot) { dl->AddCircleFilled(ImVec2(x0 + 18.0f, kH * 0.5f), 16.0f, dot); }
+    dl->AddText(font, fs, ImVec2(x0 + dotW, y0), IM_COL32(0xe5, 0xe5, 0xe5, 255), line);
+    ImGui::Render();
+    const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    g.context->ClearRenderTargetView(g.rtvsHud[index], clear);
+    g.context->OMSetRenderTargets(1, &g.rtvsHud[index], nullptr);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+    xrReleaseSwapchainImage_(g.swapchainHud, &ri);
+
+    *out = XrCompositionLayerQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
+    out->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    out->space = viewSpace;
+    out->eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    out->subImage.swapchain = g.swapchainHud;
+    out->subImage.imageArrayIndex = 0;
+    out->subImage.imageRect.offset = { 0, 0 };
+    out->subImage.imageRect.extent = { kW, kH };
+    out->pose.orientation = { 0.0f, 0.0f, 0.0f, 1.0f };
+    out->pose.position = { 0.0f, 0.20f, -1.2f };
+    out->size = { 0.26f, 0.26f * kH / kW };
+    static bool s_said = false;
+    if (!s_said) {
+        s_said = true;
+        LOG("overlay: [CAPHUD] FIRST POP-UP (logged unconditionally) - '%s'", line);
+    }
+    return true;
+}
+
 void OverlayShutdown()
 {
     if (!g.initialised) {
@@ -5564,6 +5835,9 @@ void OverlayShutdown()
         xrDestroySwapchain_(g.swapchain4);
         g.swapchain4 = XR_NULL_HANDLE;
     }
+    for (auto* r : g.rtvsDark) { if (r) { r->Release(); } }
+    g.rtvsDark.clear();
+    if (g.swapchainDark != XR_NULL_HANDLE && xrDestroySwapchain_) { xrDestroySwapchain_(g.swapchainDark); g.swapchainDark = XR_NULL_HANDLE; }
     for (auto* r : g.rtvs8) {   // the holster sphere's (place-by-hand Task 4), same as rtvs3 / rtvs4
         if (r) {
             r->Release();
@@ -5633,6 +5907,34 @@ void OverlayShutdown()
     if (g.device) {
         g.device->Release();
         g.device = nullptr;
+    }
+    if (g.swapchainArc != XR_NULL_HANDLE && xrDestroySwapchain_) {
+        xrDestroySwapchain_(g.swapchainArc);
+        g.swapchainArc = XR_NULL_HANDLE;
+    }
+    g.imagesArc.clear();
+    if (g.swapchainHalo != XR_NULL_HANDLE && xrDestroySwapchain_) {
+        xrDestroySwapchain_(g.swapchainHalo);
+        g.swapchainHalo = XR_NULL_HANDLE;
+    }
+    g.imagesHalo.clear();
+    g.haloTried = false;
+    if (g.haloTex) {
+        g.haloTex->Release();
+        g.haloTex = nullptr;
+    }
+    for (auto* r : g.rtvsHud) { if (r) { r->Release(); } }
+    g.rtvsHud.clear();
+    if (g.swapchainHud != XR_NULL_HANDLE && xrDestroySwapchain_) {
+        xrDestroySwapchain_(g.swapchainHud);
+        g.swapchainHud = XR_NULL_HANDLE;
+    }
+    g.imagesHud.clear();
+    g.hudTried = false;
+    g.arcTried = false;
+    if (g.arcTex) {
+        g.arcTex->Release();
+        g.arcTex = nullptr;
     }
     g.initialised = false;
 }

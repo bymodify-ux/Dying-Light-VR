@@ -9119,77 +9119,30 @@ void Stage4Pose(uintptr_t obj)
     InterlockedExchange(&g_s4HaveWritten, 1);
 }
 
-// ---- THE DIRECT CAPTURE (trace 20261220_1835) ----
-// itempos::HookCorrectItem is a live detour on the very function the watch below samples, so it can hand the body over on its first
-// update instead of the watch catching it in 1.5 s out of every 5.5 s. Written by BoneProbeOfferVis, read by the probe thread.
-volatile LONG64 g_offerVis     = 0;   // the local player's current vis, 0 = none offered since the last drop
-volatile LONG64 g_offerSinceMs = 0;   // this vis has been updating without a break since then
-volatile LONG64 g_offerMs      = 0;   // its latest update
-volatile LONG   g_everCaptured = 0;   // 1 after the first capture of the launch
-constexpr LONG64 kOfferFreshMs = 500; // no update for this long = not being updated (dead, a cutscene, a load)
-
-bool CaptureWanted()
-{
-    return DiagBoneDump || DiagRigStage1 || DiagRigStage2 || DiagRigStage3 || DiagRigStage4;
-}
-
-// Probe thread only. Takes the offered body once it has been updating for the settle time. The settle after a drop (death, outfit)
-// is the shortest re-capture the watch ever made (its own 1.5 s window); a first capture could always come any time after the first
-// update. Refuses by name, at most one line per 5 s and one full check per second.
+// THE PLAYER'S BODY STRAIGHT FROM THE GAME (physics-fork-test-1b, 2026-12-17: bare fists at the load, so no CorrectItemPosition hit, so no body and no hands of
+// ours for 27 s: the game's own punching arms). fistswap.cpp's tick has the local player's PlayerFppVis from the level's first update on; its +0x50 is the
+// same object the probe below finds. Taken once it has been the same one for 0.4 s.
+volatile LONG64 g_offerVis = 0, g_offerSince = 0, g_offerAt = 0;
 bool TakeOffer()
 {
-    if (g_done || !RigPlayerLiveGuard || !CaptureWanted()) { return false; }
+    const ULONGLONG now = GetTickCount64();
     const uintptr_t vis = static_cast<uintptr_t>(g_offerVis);
-    if (!vis) { return false; }
-    const LONG64 now    = static_cast<LONG64>(GetTickCount64());
-    const LONG64 settle = g_everCaptured ? 1500 : 500;
-    if (now - g_offerMs > kOfferFreshMs || now - g_offerSinceMs < settle) { return false; }
-    static LONG64 s_nextTryMs = 0;
-    static LONG64 s_nextSayMs = 0;
-    if (now < s_nextTryMs) { return false; }
-    s_nextTryMs = now + 1000;
-
-    const char* refuse = nullptr;
+    if (g_done || !vis || now - static_cast<ULONGLONG>(g_offerAt) > 500 || now - static_cast<ULONGLONG>(g_offerSince) < 400) { return false; }
     int why = -1;
-    const uintptr_t player = RigGamePlayerObject(&why);
-    unsigned int count = 0;
-    char first[96] = {};
-    char cls[128]  = {};
-    if (why != 0 || !player) { refuse = "the game's player object does not read"; }
-    else if (ProbeReadPtr(vis + 0x50) != player || ProbeReadPtr(player + 0x338) != vis) {
-        refuse = "it is no longer the player's current body";
-    }
-    else if (!dlvr::RttiClassNameOf(vis, cls, sizeof(cls)) || !strstr(cls, "PlayerFppVis")) {
-        refuse = "its class is not PlayerFppVis";
-    }
-    else if (!ValidateSkeleton(reinterpret_cast<void*>(player), count, first, sizeof(first))) {
-        refuse = "the player's skeleton does not validate yet";
-    }
-    else if (!DumpSkeleton(reinterpret_cast<void*>(player), "the game's player, taken from its own update")) {
-        refuse = "the player's skeleton could not be read";
-    }
-    if (refuse) {
-        if (now >= s_nextSayMs) {
-            s_nextSayMs = now + 5000;
-            // [PROBE: BONEPROBE] gate=rig_player_live_guard  site=FLAT  log-only=no
-            LOG("boneprobe: DIRECT capture REFUSED - %s (entity %p class %s, the game's player %p chain %d, elements %u). "
-                "Trying again every second; the breakpoint window runs as well.",
-                refuse, reinterpret_cast<void*>(vis), cls[0] ? cls : "<unresolved>", reinterpret_cast<void*>(player), why, count);
-        }
-        return false;
-    }
-    g_model  = reinterpret_cast<void*>(player);
+    const uintptr_t player = RigGamePlayerObject(&why), model = ProbeReadPtr(vis + 0x50);
+    char cls[128] = {}, first[96] = {};
+    unsigned int n = 0;
+    if (why != 0 || !player || model != player || !dlvr::RttiClassNameOf(vis, cls, sizeof(cls)) || !std::strstr(cls, "PlayerFppVis") ||
+        !ValidateSkeleton(reinterpret_cast<void*>(model), n, first, sizeof(first)) || !DumpSkeleton(reinterpret_cast<void*>(model), "the game's player, no item needed")) { return false; }
+    g_model  = reinterpret_cast<void*>(model);
     g_entity = vis;
     InterlockedExchange(&g_done, 1);
-    // [PROBE: BONEPROBE] gate=rig_player_live_guard  site=FLAT  log-only=no
-    LOG("boneprobe: DIRECT capture TAKEN - entity %p class %s, the game's player %p, %u elements, %lld ms after this body's first "
-        "update (settle %lld ms)", reinterpret_cast<void*>(vis), cls, reinterpret_cast<void*>(player), count,
-        static_cast<long long>(now - g_offerSinceMs), static_cast<long long>(settle));
+    LOG("boneprobe: BODY TAKEN from the game's player object %p (%s %p), %llu ms after it was first seen", reinterpret_cast<void*>(model), cls, reinterpret_cast<void*>(vis),
+        static_cast<unsigned long long>(now - static_cast<ULONGLONG>(g_offerSince)));
     return true;
 }
-
-// The probe thread's sleep: ends early once the body is taken.
-void Wait(DWORD ms)
+volatile LONG g_everCaptured = 0;   // 1 after the first capture of the launch (upstream 1.2.5's name; ours keeps its own offer above)
+void Wait(DWORD ms)     // a Sleep that ends when the body is there
 {
     for (DWORD t = 0; t < ms && !g_done && !TakeOffer(); t += 50) { Sleep(50); }
 }
@@ -9291,7 +9244,7 @@ DWORD WINAPI Thread(LPVOID)
         }
         Wait(1500);
         if (useClient2) { dlvr::WatchExec2Stop(); } else { dlvr::WatchExecStop(); }
-        if (g_done) { break; }   // the direct capture took the body during the window
+        if (g_done) { break; }
 
         dlvr::ExecHit hits[32] = {};
         const int n = useClient2 ? dlvr::WatchExec2Get(hits, 32)
@@ -9416,15 +9369,9 @@ DWORD WINAPI Thread(LPVOID)
             Wait(4000);
         }
     }
-
-    // The breakpoint windows are used up (a long wait at the main menu, a long load): keep waiting for the body itself. No breakpoint.
-    if (!g_done && RigPlayerLiveGuard) {
-        // [PROBE: BONEPROBE] gate=rig_player_live_guard  site=FLAT  log-only=no
-        LOG("boneprobe: %d breakpoint windows used without a capture - no more are armed; waiting for the player's own update "
-            "for as long as it takes (a body offered so far: %s).", maxAttempts, g_offerMs ? "yes" : "NO");
-        while (!g_done && RigPlayerLiveGuard) {
-            if (CaptureWanted()) { Wait(1000); } else { Sleep(1000); }
-        }
+    if (!g_done) {   // minutes in the main menu used them up: it still waits for the player, without the watch
+        LOG("boneprobe: %d attempts used up - waiting for the game's player object", maxAttempts);
+        while (!g_done) { Wait(60000); }
     }
 
     if (g_done) {
@@ -9468,6 +9415,12 @@ DWORD WINAPI Thread(LPVOID)
 }  // namespace boneprobe
 
 const void* BoneProbeCapturedModel() { return boneprobe::g_model; }
+void BoneProbeOfferVis(const void* vis)
+{
+    const LONG64 now = static_cast<LONG64>(GetTickCount64()), v = static_cast<LONG64>(reinterpret_cast<uintptr_t>(vis));
+    if (boneprobe::g_offerVis != v || now - boneprobe::g_offerAt > 500) { boneprobe::g_offerSince = now; boneprobe::g_offerVis = v; }
+    boneprobe::g_offerAt = now;
+}
 uintptr_t   BoneProbeCapturedEntity() { return boneprobe::g_entity; }
 
 // Called from ovr2xr.cpp the moment the engine has this frame's head, which is
@@ -12122,27 +12075,6 @@ void BoneProbeDropModel()
     boneprobe::g_model  = nullptr;
     boneprobe::g_entity = 0;
     boneprobe::g_offerVis = 0;   // a new vis at a reused address starts its settle again
-}
-
-// [LOADBEARING: rig_player_live_guard] the direct capture's source (camhook.h). Player-update threads, only while nothing is captured.
-// Identity is the game's own: the local player's object and ITS current vis (+0x338, INV-408) - a co-op partner's body fails both.
-// Store order: first-seen, then the vis, then last-seen, so a reader never pairs a new vis with an older first-seen.
-void BoneProbeOfferVis(uintptr_t vis)
-{
-    if (!vis || !RigPlayerLiveGuard) { return; }
-    int why = -1;
-    const uintptr_t player = RigGamePlayerObject(&why);
-    if (why != 0 || !player || boneprobe::ProbeReadPtr(vis + 0x50) != player ||
-        boneprobe::ProbeReadPtr(player + 0x338) != vis) {
-        return;
-    }
-    const LONG64 now = static_cast<LONG64>(GetTickCount64());
-    const LONG64 v   = static_cast<LONG64>(vis);
-    if (boneprobe::g_offerVis != v || now - boneprobe::g_offerMs > boneprobe::kOfferFreshMs) {
-        InterlockedExchange64(&boneprobe::g_offerSinceMs, now);
-        InterlockedExchange64(&boneprobe::g_offerVis, v);
-    }
-    InterlockedExchange64(&boneprobe::g_offerMs, now);
 }
 
 // ---- Texture-streaming budget (2026-09-05; rewritten 2026-10-16 for F1, INV-580) ----

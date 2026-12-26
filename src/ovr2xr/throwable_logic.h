@@ -29,6 +29,7 @@ struct Params {
     float dropSpeed = 0.5f;     // drop velocity, m/s straight down
     double windowMs = 500, strokeBeforeMs = 100, strokeAfterMs = 40;   // velocity window (Mamfro)
     double readyTimeoutMs = 1500;   // Readying -> no game state 1/2 within this = refused, back to Idle
+    double releaseMinMs = 60;       // Releasing -> game state 0 counts as released from here on
     double releaseTimeoutMs = 1500; // Releasing -> no game release within this = Idle (L2 already 0)
     double cancelTimeoutMs = 500;   // cancelling -> the game still not at state 0 = CancelStuck, request again, KEEP the hold
     double reReadyTimeoutMs = 1000; // after a throwable -> throwable switch passed: the new item not seen within this = ReReadyTimeout
@@ -230,7 +231,8 @@ public:
         case State::Releasing:
             st.withholdL2 = true;
             st.withholdR2 = true;
-            if (in.gameReleased) {
+            // the byte is cleared with the state before a poll sees it (test 46: every throw waited the whole timeout): state 0 is the end
+            if (in.gameReleased || (in.gameState == 0 && in.tMs - stateSinceMs_ >= p.releaseMinMs)) {
                 st.ev = Event::Released;
                 FinishIdle(st, in);
             } else if (in.tMs - stateSinceMs_ >= p.releaseTimeoutMs) {

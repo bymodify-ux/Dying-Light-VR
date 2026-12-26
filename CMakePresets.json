@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "configurePresets": [
+    {
+      "name": "github-projects",
+      "displayName": "Build in D:/Github Projects",
+      "description": "Use this repository's dedicated external build directory.",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "D:/Github Projects/Dying-Light-VR/build"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "github-projects-release",
+      "configurePreset": "github-projects",
+      "configuration": "Release"
+    }
+  ]
+}

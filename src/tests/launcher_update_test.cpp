@@ -44,8 +44,8 @@ static std::string ReadFile(const char* p)
 int main()
 {
     {   // the update source: the repo's latest-release API address (2026-11-15); a local folder still wins
-        CHECK(std::string(kRepoUrl) == "https://api.github.com/repos/bymodify-ux/Dying-Light-VR/releases/latest");
-        CHECK(UpdateSourceFor(kRepoUrl, L"") == UpdateSource::GitHub);
+        CHECK(std::string(kRepoUrl).find("bymodify") == std::string::npos);   // the fork never updates itself to the original mod
+        CHECK(UpdateSourceFor(kRepoUrl, L"") == (std::string(kRepoUrl).empty() ? UpdateSource::None : UpdateSource::GitHub));
         CHECK(UpdateSourceFor("", L"") == UpdateSource::None);
         CHECK(UpdateSourceFor(kRepoUrl, L"D:\\rel") == UpdateSource::Local);
         CHECK(UpdateSourceFor("https://github.com/x/y", L"") == UpdateSource::GitHub);

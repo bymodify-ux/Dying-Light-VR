@@ -36,6 +36,23 @@ struct State {
     bool cinema = false;                // this void is a cutscene's (cutscene_screen): mono, far, the head held
 };
 
+// Between two shots of one scene the game takes the camera back for a moment: the screen stays up over a gap this short, instead of closing
+// and opening again somewhere else (2026-12-25). Only while the setting is on, and never past the gap.
+constexpr unsigned long long kShotGapMs = 250;
+struct ShotBridge {
+    bool up = false;
+    unsigned long long lastMs = 0;
+    int bridged = 0;   // gaps a next shot closed
+    bool gap = false;
+    bool Step(bool setting, bool cutscene, unsigned long long nowMs)
+    {
+        if (setting && cutscene) { if (up && gap) { ++bridged; } up = true; gap = false; lastMs = nowMs; return true; }
+        gap = up;
+        if (!setting || nowMs - lastMs >= kShotGapMs) { up = gap = false; }
+        return up;
+    }
+};
+
 // Final review I3: a void with no picture this long after ON gives the game image back for the rest of that screen.
 constexpr unsigned long long kWatchdogMs = 500;
 

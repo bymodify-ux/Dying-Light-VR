@@ -157,6 +157,12 @@ float* __fastcall PosHook(void* self, float* out)
 }  // namespace
 
 uintptr_t DlgViewLookVtable() { return g_lookVt; }
+// test 37: a dialogue is running (its look point was asked for in the last 500 ms) - B goes to the game ("B Skip"). Any thread.
+bool DlgViewActive()
+{
+    const LONG64 last = InterlockedCompareExchange64(&g_lastMs, 0, 0);
+    return last != 0 && GetTickCount64() - static_cast<ULONGLONG>(last) < 500;
+}
 
 void DlgViewInstall()
 {

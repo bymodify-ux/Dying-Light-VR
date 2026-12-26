@@ -9,6 +9,8 @@
 // controller / lock / level gone or changed) = no write to it, one log line. Every state change logs one [CHEAT] line.
 // Sources: ENGINE_ARCHITECTURE "### CHEATS" rounds 1-3 + the trace's STATIC FACTS (our gamedll 97046bba, engine e9fbfc2c).
 #include "cheats.h"
+#include "xpwatch.h"  // XP1: XpWatchTick, log only
+#include "reload.h"   // A2: ReloadAmmoReserve
 
 #include <windows.h>
 #include <intrin.h>   // _ReturnAddress (the shoulder charge hook)
@@ -19,6 +21,7 @@
 
 #include "cheats_game.h"
 #include "cheats_logic.h"
+#include "blindprobe_logic.h"   // PHYSICS B1: the [BLIND] probe's caller key
 #include "boneblend.h"      // InstallSingleGameDetour - the shared verify / suspend / commit path
 #include "grapplerope.h"    // kRopeStateOff / kRopeTimeOff / kRopeLimitOff / kRopeHookOff / kRopeStatePull (trace 20261205_1510)
 #include "../common/buildrva.h"
@@ -34,6 +37,7 @@ int CheatKickMult = 0;
 bool CheatGodMode = false;
 // [DEP: cheat_unlimited_ammo] required-for=the game's UnlimitedAmmoMode byte (Task B2)  flat-safe=yes  site=UNTRACED
 bool CheatUnlimitedAmmo = false;
+bool CheatBottomlessMag = false;
 // [DEP: cheat_infinite_durability] required-for=ItemParams DurabilityMul 1,000,000 (Task B6)  flat-safe=yes  site=UNTRACED
 bool CheatInfiniteDurability = false;
 // [DEP: cheat_unlimited_fuel] required-for=the buggy's unlimited-fuel byte (Task B3)  flat-safe=yes  site=UNTRACED
@@ -157,6 +161,34 @@ void CheatGodTick(bool allowed)
     __except (EXCEPTION_EXECUTE_HANDLER) { Refuse("god", g_godWhy, "SetHealth faulted"); }
 }
 
+// --- PHYSICS S3: a sharp tip hurts the player (cheats.h CheatsHurtPlayer) ---------------------------------------------------
+bool HurtPlayerImpl(float amount, float* before, float* after, const char** why)
+{
+    const char* w = nullptr;
+    if (before) { *before = -1.0f; }
+    if (after) { *after = -1.0f; }
+    const uintptr_t pl = cg::LocalPlayer();
+    uintptr_t pcVt = 0, setFn = 0;
+    float health = 0.0f;
+    if (!(amount > 0.0f) || !std::isfinite(amount)) { w = "no damage"; }
+    else if (CheatGodMode) { w = "god mode is on"; }
+    else if (!pl) { w = "no local player"; }
+    else if (!cg::ReadPtr(pl + kPcOff, pcVt) || !cg::ReadPtr(pcVt + 8 * kSlotSetHealth, setFn) || setFn != Gd(kSetHealthRva)) {
+        w = "IPlayerCheat slot 4 is not SetHealth";
+    } else if (!cg::ReadF32(pl + kHealthOff, health) || !std::isfinite(health)) {
+        w = "health unreadable";
+    } else if (health <= 1.0f) {
+        w = "health already at 1";
+    }
+    if (w) { if (why) { *why = w; } return false; }
+    const float next = health - amount > 1.0f ? health - amount : 1.0f;
+    __try { reinterpret_cast<SetHealthFn>(setFn)(reinterpret_cast<void*>(pl + kPcOff), next, 0); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { if (why) { *why = "SetHealth faulted"; } return false; }
+    if (before) { *before = health; }
+    if (after) { float h2 = next; cg::ReadF32(pl + kHealthOff, h2); *after = h2; }
+    return true;
+}
+
 // --- B2 / B3: a game byte held at 1 -------------------------------------------------------------------------------------------
 // COST while ON: one guarded byte read per update (+ a write when the game changed it). Off: one bool.
 struct ByteRow {
@@ -246,10 +278,31 @@ void CheatMagTick(bool on, bool allowed)
     LOG("cheats: [CHEAT] ammo clip %s - +DA181D at %p ff ca -> %02X %02X", back ? "ON (the clip no longer counts down)" :
         "*** WRITE FAILED ***", reinterpret_cast<void*>(at), a0, a1);
 }
+// A2 (test 4, Jay: "unlimited ammo does not mean unlimited ammo in the magazine. Instead, it means unlimited ammo in the inventory for
+// that equipped gun. This way, the user still has to reload, grabbing mags off the belt"): the game's UnlimitedAmmoMode byte stays (it
+// spares the reserve); the clip patch above is no longer applied (CheatMagTick(false) only writes `ff ca` back if this process had
+// patched it), so the clip counts down. While ON the held guns' reserve is kept at >= 10 magazines (once a second - a gun picked up
+// with an empty reserve gets mags on the belt); switched OFF by the player: exactly 3 magazines of each held gun (reload.cpp
+// ReloadAmmoReserve). Co-op (not allowed) changes no counts.
+constexpr int kAmmoOnMags = 10, kAmmoOffMags = 3;
 void CheatAmmoTick(bool allowed)
 {
+    const bool was = g_ammo.st.on;
     ByteRowTick(g_ammo, CheatUnlimitedAmmo, allowed, Gd(kDifficultyRva) + kAmmoModeOff);
-    CheatMagTick(g_ammo.st.on, allowed);
+    // Jay 2026-12-18: "a bottomless mag function vs infinite ammo function. The bottomless mag will never require a reload while the
+    // infinite ammo features our reload provision, but infinite inventory ammo." The clip patch is the bottomless magazine's alone.
+    CheatMagTick(CheatBottomlessMag && allowed, allowed);
+    static ULONGLONG s_keepAt = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (g_ammo.st.on && now - s_keepAt >= 1000) {
+        s_keepAt = now;
+        ReloadAmmoReserve(kAmmoOnMags, true, "unlimited ammo on");
+    } else if (was && !g_ammo.st.on && allowed) {
+        const int n = ReloadAmmoReserve(kAmmoOffMags, false, "unlimited ammo switched off");
+        // [PROBE: CHEAT] gate=cheat_unlimited_ammo  site=HEADSET  log-only=no
+        LOG("cheats: [CHEAT] ammo OFF - the held guns' reserve set to %d magazines (%d gun(s) changed%s)", kAmmoOffMags, n < 0 ? 0 : n,
+            n < 0 ? ", the reserve keeper is not ready" : "");
+    }
 }
 void CheatFuelTick(bool allowed) { ByteRowTick(g_fuel, CheatUnlimitedFuel, allowed, Gd(kFuelRva)); }
 
@@ -613,10 +666,40 @@ HiddenFn g_hiddenOrig = nullptr;
 volatile uintptr_t g_invisPlayer = 0;   // the local player while ON, else 0 (written on the game thread, read by AI queries)
 long g_invisInstall = 0;                // 0 not tried, 1 installed, -1 refused
 const char* g_invisWhy = nullptr;
+void* volatile g_blind[8] = {};         // PHYSICS N3: the AIs with something over their head; 0 = free
+volatile LONG g_nBlind = 0, g_blindAsked = 0;
+// PHYSICS B1 probe (2026-12-18, log only): who asks the question, counted per caller - for a blind AI with the caller's caller too, for the
+// others (only while one is blind and the probe is on) the caller alone. CheatHiddenCallers hands the counts over.
+volatile LONG64 g_askKey[blindprobe::kSlots] = {};
+volatile LONG g_askN[blindprobe::kSlots] = {};
+volatile LONG g_askLost = 0, g_askProbe = 0;
+uintptr_t g_gdSize = 0;
+void CountAsk(void* ret, bool flag, bool other)
+{
+    const uintptr_t base = cg::GameBase();
+    if (!base || !g_gdSize) { InterlockedIncrement(&g_askLost); return; }
+    uint32_t parent = 0;
+    if (!other) {
+        void* fr[6] = {};
+        const USHORT n = RtlCaptureStackBackTrace(0, 6, fr, nullptr);
+        for (USHORT i = 0; i + 1 < n; ++i) {
+            if (fr[i] == ret) { parent = blindprobe::Rva(reinterpret_cast<uintptr_t>(fr[i + 1]), base, g_gdSize); break; }
+        }
+    }
+    const uint64_t key = blindprobe::Key(blindprobe::Rva(reinterpret_cast<uintptr_t>(ret), base, g_gdSize), parent, flag, other);
+    const int s = blindprobe::SlotOf(key, [](int i) { return static_cast<uint64_t>(g_askKey[i]); },
+                                     [key](int i) { return InterlockedCompareExchange64(&g_askKey[i], static_cast<LONG64>(key), 0) == 0; });
+    if (s < 0) { InterlockedIncrement(&g_askLost); return; }
+    InterlockedIncrement(&g_askN[s]);
+}
 char __fastcall CheatHiddenFromAi(void* player, void* ai, char flag)
 {
     const char orig = g_hiddenOrig ? g_hiddenOrig(player, ai, flag) : 0;
     const uintptr_t me = g_invisPlayer;
+    if (g_nBlind && ai) {
+        for (void* b : g_blind) { if (b == ai) { InterlockedIncrement(&g_blindAsked); CountAsk(_ReturnAddress(), flag != 0, false); return 1; } }
+        if (g_askProbe) { CountAsk(_ReturnAddress(), flag != 0, true); }
+    }
     return cheats::HiddenAnswer(me != 0, reinterpret_cast<uintptr_t>(player) == me, orig != 0) ? 1 : 0;
 }
 bool InstallHidden()
@@ -630,6 +713,8 @@ bool InstallHidden()
     else if (!cg::ReadPtr(slot, have) || have != Gd(kHiddenRva)) { why = "PlayerDI vtable slot 289 does not hold the game's hidden-from-AI answer"; }
     else if (!VirtualProtect(reinterpret_cast<void*>(slot), sizeof(void*), PAGE_READWRITE, &old)) { why = "VirtualProtect on slot 289 failed"; }
     if (!why) {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(cg::GameBase());   // the module is mapped: its headers are readable
+        g_gdSize = reinterpret_cast<const IMAGE_NT_HEADERS64*>(cg::GameBase() + dos->e_lfanew)->OptionalHeader.SizeOfImage;   // B1 probe
         g_hiddenOrig = reinterpret_cast<HiddenFn>(have);
         MemoryBarrier();
         // The invisibility cheat's hook (not load-bearing for the mod - Jay 2026-12-05, every cheat ships off): PlayerDI vtable
@@ -668,6 +753,38 @@ void CheatInvisibleTick(bool allowed)
     g_invisPlayer = pl;
     g_invisSt = next;
 }
+
+}  // namespace
+bool CheatBlindAi(void* ai, bool blind)
+{
+    if (!ai) { return false; }
+    for (void* volatile& b : g_blind) {
+        if (b != ai) { continue; }
+        if (blind) { return true; }
+        b = nullptr;
+        const LONG left = InterlockedDecrement(&g_nBlind), asked = InterlockedExchange(&g_blindAsked, 0);
+        LOG("cheats: [HEAD] AI %p sees again - the game asked %ld times whether a blind one sees the player%s (%ld still blind)", ai, asked,
+            asked ? "" : " *** NEVER: the question has another AI pointer, or it was not looking ***", left);
+        return true;
+    }
+    if (!blind || !CheatsAllowedNow() || !InstallHidden()) { return false; }
+    for (void* volatile& b : g_blind) { if (!b) { b = ai; InterlockedIncrement(&g_nBlind); return true; } }
+    return false;
+}
+long CheatHiddenCallers(bool probe, unsigned long long* key, long* n, long max, long* lost)
+{
+    InterlockedExchange(&g_askProbe, probe ? 1 : 0);
+    long got = 0;
+    for (int i = 0; i < blindprobe::kSlots; ++i) {
+        if (!g_askKey[i] || !g_askN[i]) { continue; }
+        const LONG c = InterlockedExchange(&g_askN[i], 0);
+        if (c && key && n && got < max) { key[got] = static_cast<unsigned long long>(g_askKey[i]); n[got] = c; ++got; }
+    }
+    const LONG l = InterlockedExchange(&g_askLost, 0);
+    if (lost) { *lost = l; }
+    return got;
+}
+namespace {
 
 // --- B10 kick ----------------------------------------------------------------------------------------------------------------
 // RUN CH4 fix (trace 20261205_1430) - Jay: "Still the same issues for both" + "Read through the mod ... with IDA and find the
@@ -967,6 +1084,11 @@ static int CheatSessionSolo()
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
+bool CheatsHurtPlayer(float amount, float* before, float* after, const char** why)
+{
+    return HurtPlayerImpl(amount, before, after, why);
+}
+
 bool CheatsAllowedNow()
 {
     return cheats::CheatsAllowed(CheatSessionSolo());
@@ -980,7 +1102,8 @@ void CheatCashPress()
 // COST: the session read is skipped while every row is off and nothing is held (the common case: ten bool tests + three compares).
 void CheatsTick()
 {
-    const bool any = CheatGodMode || CheatUnlimitedAmmo || CheatInfiniteDurability || CheatUnlimitedFuel || CheatUnlimitedLockpicks ||
+    XpWatchTick();   // not a cheat: it only needs this per-update game-thread call
+    const bool any = CheatGodMode || CheatUnlimitedAmmo || CheatBottomlessMag || CheatInfiniteDurability || CheatUnlimitedFuel || CheatUnlimitedLockpicks ||
                      CheatInvisible || CheatGrappleRange || CheatGrappleNoCooldown || CheatLowGravity || CheatKickMult != 0;
     const bool held = g_god.on || g_ammo.st.on || g_fuel.st.on || g_durSt.on || g_range.st.on || g_cool.st.on || g_lpSt.on ||
                       g_invisSt.on || g_gravSt.on || g_kickDmg.st.on || g_kickAir.st.on || g_kickDrop.st.on || g_kickIdx != 0 || g_speed.st.on || g_magOn || g_pull.best >= 0.0f || g_pullSaid;

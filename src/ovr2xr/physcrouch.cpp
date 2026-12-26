@@ -68,7 +68,24 @@ float PhysicalCrouchOffDropM = 0.25f;
 //      allowSlide; Jay 2026-11-15: "PLAYER CROUCH TRIGGERS SLIDE - TOGGLE OPTION IN VR COMFORT", "IT WAS ALREADY CAPABLE OF
 //      TRIGGERING SLIDE BEFOREHAND, WE MADE IT SO IT DIDN'T"). Off = no crouch until the sprint ends (spec "No slide"). Live: read
 //      every poll. tree=INERT at physical_crouch_enable=0. HEADSET. DEFAULT OFF - Tier C, Jay: "Off". Trace 20261115_1605.
-bool  PhysicalCrouchSlide = false;
+bool  PhysicalCrouchSlide = true;   // default ON 2026-12-16 (test 45)
+// [DEP: physical_crouch_only] required-for=test 34 (Jay 2026-12-14: "free up the B button ... use physical crouch instead. This will make
+//      us slide while sprinting when we physically duck. This will prevent the character from ducking when using B to exit menus").
+//      On (with physical_crouch_enable): B (Circle) never reaches the game on foot - only in game menus, the mod menu, lockpicking,
+//      vehicles and a zombie's grab (ovr2xr.cpp face buttons) - and a physical crouch while sprinting slides (as physical_crouch_slide).
+//      DEFAULT ON.
+bool  PhysicalCrouchOnly = true;
+// [DEP: physical_crouch_real_view] required-for=test 34 (Jay: "The current duck drops us significantly lower than my physical body
+//      ducks"). While the game is crouched the VIEW (and the hand anchor) is lifted by (the game's drop - your real drop), so the view
+//      sits at your real head; the body and the sneak stay the game's crouch. DEFAULT ON. Off = the game's crouch view (Jay's "2").
+bool  PhysicalCrouchRealView = true;
+// [DEP: physical_crouch_no_game_pose] required-for=test 36 (Jay after test 35: "The only crouching that should be present is from my
+//      headset ... This should only activate the ingame logic for sneaking and sliding, and other crouch related features, not the
+//      actual crouch itself"). On (with physical_crouch_enable): the game's crouch POSE (gamedll +10B6A30, the spine / neck bend by the
+//      smoothed duck amount vis+1332) is skipped for the player - the crouch STATE (MoveController: sneak, slide, the low capsule) stays.
+//      The report lift (option A) is off in this mode: there is no game drop left to cancel. Live once the detour is armed (it is
+//      installed at launch when physical_crouch_enable is on). DEFAULT ON. Off = the test-35 behaviour.
+bool  PhysicalCrouchNoGamePose = true;
 // [DEP: diag_physcrouch_cycle] required-for=[PHYSCROUCH] the FLAT test's synthetic head (no headset): standing 1.70 m for 8 s,
 //      crouched 1.20 m for 4 s, repeating, in place of the head's height. tree=PROBE-ONLY (feeds the real decision and the real
 //      press - physical_crouch_enable must be 1 too). FLAT. DEFAULT OFF - never on in the headset.
@@ -95,6 +112,8 @@ using JoyBtnFn = void(__fastcall*)(void* mgr, int pad, int code, unsigned char p
 crouch::Learner g_learn;
 crouch::Hyst    g_hyst;
 crouch::Arb     g_arb;
+crouch::Bend    g_bend;
+bool            g_bendSaid = false;
 bool       g_armed = false, g_refusedDrops = false, g_held = false, g_haveH = false, g_failSaid = false;
 int        g_heldPad = -1;
 LARGE_INTEGER g_qpf{}, g_lastQpc{};
@@ -119,7 +138,7 @@ ULONGLONG  g_duckMs = 0;
 float      g_standPub = 0.0f;
 bool       g_standPubOk = false;
 // The head report's lift (option A): the engine's job workers -> the pad thread's 5 s line.
-volatile LONG g_liftCalls = 0, g_liftMaxMm = 0;
+volatile LONG g_liftCalls = 0, g_liftMaxMm = 0, g_viewLiftMaxMm = 0;
 // Pad thread -> the HUD panel (the OpenXR submit thread): crouch / stand edges sent (PhysCrouchEdges).
 volatile LONG g_edges = 0;
 // trace 20261129_1115 D7 (climbing item 2): the crouch held for a climb-up into crouch room only, until this tick (climbing.cpp renews
@@ -229,12 +248,14 @@ void FlushWindow(ULONGLONG nowMs, float h)
         LOG_WINDOW(g_lines == 1, "[PHYSCROUCH] 5 s | polls %ld | head h %.3f (min %.3f max %.3f) learned standing %.3f, crouch below %.3f, stand above "
             "%.3f | head wants %d, from head %d, pressed %d | game duck %.3f | crouches %ld stands %ld | held back: no head %ld, "
             "no game reading %ld, menu %ld, sprinting %ld | re-seeds %ld | refused %ld (last: %s) | head report lifted on %ld "
-            "calls, max %.3f m%s",
+            "calls, max %.3f m | VIEW lifted to the real head max %.3f m (physical_crouch_real_view %d)%s",
             w_polls, h, w_hMin < 1e8f ? w_hMin : 0.0f, w_hMax > -1e8f ? w_hMax : 0.0f, g_learn.standM,
             g_learn.standM - PhysicalCrouchOnDropM, g_learn.standM - PhysicalCrouchOffDropM, g_hyst.on ? 1 : 0,
             g_arb.fromHead ? 1 : 0, g_held ? 1 : 0, duck, w_crouch, w_stand, w_noHead, w_noGame, w_menu, w_sprintHeld, w_reseed,
             w_refused, g_lastRefusal, static_cast<long>(InterlockedExchange(&g_liftCalls, 0)),
-            0.001 * static_cast<double>(InterlockedExchange(&g_liftMaxMm, 0)), g_lines == kMaxLines ? " | LAST PHYSCROUCH line" : "");
+            0.001 * static_cast<double>(InterlockedExchange(&g_liftMaxMm, 0)),
+            0.001 * static_cast<double>(InterlockedExchange(&g_viewLiftMaxMm, 0)), PhysicalCrouchRealView ? 1 : 0,
+            g_lines == kMaxLines ? " | LAST PHYSCROUCH line" : "");
     }
     w_polls = w_noHead = w_noGame = w_menu = w_sprintHeld = w_reseed = w_crouch = w_stand = w_refused = 0;
     w_hMin = 1e9f; w_hMax = -1e9f;
@@ -254,6 +275,8 @@ int ReadNativeSprint(std::uintptr_t player)
 // COST per poll while on: one head pose read + NeckPivotReportedPos, a few dozen flops, one SRW shared read, ~6 guarded reads for
 // the sprint byte; at an edge only: ~5 guarded reads, one game call (slot 148), and once per manager pointer one RTTI name read.
 // Off: one bool test (and a release if a press is still held). scePad poll thread.
+bool PhysCrouchHeld() { return *const_cast<const volatile bool*>(&g_held); }
+
 void PhysCrouchForceUntil(unsigned long long untilMs)
 {
     InterlockedExchange64(&g_forceUntilMs, static_cast<LONG64>(untilMs));
@@ -321,7 +344,7 @@ void PhysCrouchPoll(bool gameMenu)
     const ULONGLONG nowMs = GetTickCount64();
 
     // The height.
-    float h = NAN;
+    float h = NAN, pitchDown = NAN, nx = NAN, nz = NAN;
     if (DiagPhyscrouchCycle) {
         if (g_cycleT0 < 0.0) { g_cycleT0 = t; }
         const double ph = std::fmod(t - g_cycleT0, kCycleStandS + kCycleCrouchS);
@@ -331,7 +354,12 @@ void PhysCrouchPoll(bool gameMenu)
         // B13 (trace 20261115_1545): not before the runtime has located the head once - before that the pose is the session's
         // XrIdentity() start value (h = 0.000), and a level learned from it held a seated tester crouched all session.
         if (HeadPoseLocatedOnce() && GetHeadPose(head)) {
-            h = NeckPivotReportedPos(head).y;
+            const XrVector3f neck = NeckPivotReportedPos(head);
+            h = neck.y;
+            nx = neck.x;
+            nz = neck.z;
+            const XrQuaternionf& o = head.orientation;   // the y of the view direction (0 0 -1): down = positive pitch
+            pitchDown = 57.29578f * std::asin(std::fmax(-1.0f, std::fmin(1.0f, 2.0f * (o.y * o.z - o.w * o.x))));
             static bool s_saidLocated = false;
             if (!s_saidLocated && std::isfinite(h)) {
                 s_saidLocated = true;
@@ -353,6 +381,7 @@ void PhysCrouchPoll(bool gameMenu)
         const float was = g_learn.standM;
         g_learn = crouch::Learner{};
         g_hyst = crouch::Hyst{};
+        g_bend = crouch::Bend{};
         AcquireSRWLockExclusive(&g_lock);
         g_standPubOk = false;
         ReleaseSRWLockExclusive(&g_lock);
@@ -364,7 +393,15 @@ void PhysCrouchPoll(bool gameMenu)
     g_lastH = h;
     g_lastHs = t;
     crouch::Learn(g_learn, h, g_hyst.on, dt, PhysicalCrouchOffDropM);
-    const bool wants = crouch::HystStep(g_hyst, h, g_learn.standM, PhysicalCrouchOnDropM, PhysicalCrouchOffDropM);
+    const bool may = g_hyst.on || crouch::MayCrouch(g_bend, g_learn.standM - h, PhysicalCrouchOnDropM, pitchDown, nx, nz, dt, ReadSprint() == 1);
+    const bool wants = may && crouch::HystStep(g_hyst, h, g_learn.standM, PhysicalCrouchOnDropM, PhysicalCrouchOffDropM);
+    const bool bending = !wants && g_bend.bent && g_learn.standM - h > PhysicalCrouchOnDropM;
+    if (bending && !g_bendSaid && g_lines < kMaxLines) {
+        ++g_lines;
+        // [PROBE: PHYSCROUCH] gate=physical_crouch_enable  site=HEADSET  log-only=yes
+        LOG("[PHYSCROUCH] BEND, not a crouch | drop %.3f, looking %.0f deg down, neck %.2f m from where you stood", g_learn.standM - h, pitchDown, g_bend.movedM);
+    }
+    if (bending) { g_bendSaid = true; } else if (g_learn.standM - h < PhysicalCrouchOffDropM) { g_bendSaid = false; }
     if (!DiagPhyscrouchCycle) {   // the synthetic head is not in the head report's space - never publish it
         AcquireSRWLockExclusive(&g_lock);
         g_standPub = g_learn.standM;
@@ -386,7 +423,7 @@ void PhysCrouchPoll(bool gameMenu)
     } else {
         const int sprint = ReadSprint();
         const bool sprinting = sprint == 1;
-        const bool allowSlide = PhysicalCrouchSlide;   // physical_crouch_slide, read once per poll
+        const bool allowSlide = PhysicalCrouchSlide || PhysicalCrouchOnly;   // physical_crouch_slide / _only, read once per poll
         if (wants && sprinting && !allowSlide && !g_arb.fromHead) { ++w_sprintHeld; }
         const crouch::Act act = crouch::Decide(g_arb, wants, duck > 0.0f, sprinting, allowSlide);
         const bool want = g_arb.fromHead || forced;   // trace 20261129_1115 D7: or held for a climb-up into crouch room only
@@ -425,7 +462,7 @@ void PhysCrouchPoll(bool gameMenu)
 // read, a few flops, at most two interlocked ops while lifting. Off / standing / no learned level: one bool test or one read.
 float PhysCrouchReportLiftY(float headY)
 {
-    if (!PhysicalCrouchEnable) { return 0.0f; }
+    if (!PhysicalCrouchEnable || PhysicalCrouchNoGamePose) { return 0.0f; }   // test 36: no game pose -> nothing to cancel
     float stand, duck;
     bool ok;
     ULONGLONG duckMs;
@@ -442,6 +479,36 @@ float PhysCrouchReportLiftY(float headY)
     LONG prev = g_liftMaxMm;
     while (mm > prev) {
         const LONG seen = InterlockedCompareExchange(&g_liftMaxMm, mm, prev);
+        if (seen == prev) { break; }
+        prev = seen;
+    }
+    return lift;
+}
+
+// test 34 (physical_crouch_real_view): the game crouch drops the eye by ~duck x kGameDropM; the report lift above takes the real drop
+// out of the head up to that. So the view sits at standing - cap whatever the real drop below the cap. Lifting the VIEW by
+// cap - max(drop, 0) puts it at the real head (standing - drop); past the cap the lift is 0 (the head already goes lower).
+float PhysCrouchViewLiftY()
+{
+    if (!PhysicalCrouchEnable || !PhysicalCrouchRealView) { return 0.0f; }
+    float stand, duck;
+    bool ok;
+    ULONGLONG duckMs;
+    AcquireSRWLockShared(&g_lock);
+    stand = g_standPub; ok = g_standPubOk; duck = g_duck; duckMs = g_duckMs;
+    ReleaseSRWLockShared(&g_lock);
+    if (!ok || !(duck > 0.0f) || duckMs == 0 || GetTickCount64() - duckMs > 500) { return 0.0f; }
+    XrPosef head{};
+    if (!HeadPoseLocatedOnce() || !GetHeadPose(head)) { return 0.0f; }
+    const float h = NeckPivotReportedPos(head).y;
+    if (!std::isfinite(h)) { return 0.0f; }
+    const float drop = stand - h > 0.0f ? stand - h : 0.0f;
+    const float cap = duck * kGameDropM;
+    const float lift = cap > drop ? cap - drop : 0.0f;
+    const LONG mm = static_cast<LONG>(lift * 1000.0f);
+    LONG prev = g_viewLiftMaxMm;
+    while (mm > prev) {
+        const LONG seen = InterlockedCompareExchange(&g_viewLiftMaxMm, mm, prev);
         if (seen == prev) { break; }
         prev = seen;
     }

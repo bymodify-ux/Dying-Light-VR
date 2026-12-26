@@ -284,6 +284,25 @@ void BreakoutPoll()
     }
 }
 
+// Round B (physics combat plan, Jay 2026-12-12: "when the zombies attempt to grab the player ... I should be able to grab their body
+// parts to get out of that move, instead of smashing really fast"): a hand that closed on the grabbing zombie and wrenched it away
+// (pushgrab.cpp, bodycombat_logic.h EscapeGrip) counts as one shove - the same queue the two-handed shove detector feeds, so the game's
+// own escape (zombie: the KICK path's phase 8; volatile: the taps) runs exactly as for a shove. Any thread.
+void BreakoutInjectShove(const char* why)
+{
+    if (!BreakoutPhysical || !g_grabbed) { return; }
+    const double now = NowS();
+    AcquireSRWLockExclusive(&g_lock);
+    g_shoveT = now;
+    g_shoveInfo = breakout::ShoveInfo{};
+    ++g_seq;
+    ReleaseSRWLockExclusive(&g_lock);
+    if (EventLine()) {
+        // [PROBE: BREAKOUT] gate=breakout_physical  site=HEADSET  log-only=no
+        LOG("breakout: [BREAKOUT] GRIP ESCAPE - %s: counted as a shove", why ? why : "a grip wrench");
+    }
+}
+
 // Player-update tail, after the frame's grab update (Build constants (a)). COST: off = one bool test; on, not grabbed = 5 guarded
 // reads; grabbed = + 2 virtual calls on the grab's edges; a pending shove = <= 3 virtual calls + one game call, once per shove.
 void BreakoutTick(void* playerVis)

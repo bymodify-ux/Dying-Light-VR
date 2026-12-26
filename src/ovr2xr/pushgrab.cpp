@@ -15,11 +15,17 @@
 #include <cstdio>
 #include <cstring>
 
+#include "headwear.h"   // HeadWearAtHand
+#include "xpwatch.h"
 #include "pushgrab.h"
+#include "physdmg.h"       // PhysicalArmKg
 #include "pushgrab_logic.h"
 #include "handcoll.h"
 #include "bodygrab.h"
 #include "looting.h"
+#include "impact.h"      // ImpactNoteTouch - a shoved enemy's fall / slam is the player's (Round A)
+#include "bodycombat.h"         // FistState
+#include "bodycombat_logic.h"   // Round B: the live grip's leverage, the grab-attack escape grip
 #include "controllers.h"
 #include "breakout.h"
 #include "headpose.h"       // GetHeadPose - the arm-only shove speed (hand minus head)
@@ -89,6 +95,21 @@ float PushGrabIntentSqueeze = 0.20f;
 //      tree=LOADBEARING at enemy_push_grab=1 (the push / grab cannot reach a zombie without it); INERT at 0 (the detour returns the
 //      game's value at one bool test). HEADSET: live zombies attacking the player.
 float PushZombieMeleeRangeM = 2.5f;   // 2026-11-03: Jay's disk value (Jay: "2.5 (your disk)"; was 0.70, verified 10-31)
+
+// [DEP: grab_live_grip] required-for=Round B (physics combat plan; Jay 2026-12-12: "I do not want a grab to instantly turn the zombie
+//      into a ragdoll. But I would like to be able to grab and manipulate a zombie some, during a fight"): a squeeze on a STANDING enemy
+//      holds the bone it closed on - the drawn hand rides that bone - and the hand's leverage acts through the game's own reactions:
+//      dragged off balance (the body bump in the pull's direction), pulled down hard = thrown to the ground (SetShouldFall, then the
+//      ragdoll is held as before), holding its arm keeps flinching it out of swinging that arm. A heavy enemy only staggers. Release
+//      fast = shoved off. 0 = the old grab (SetShouldFall at once, the ragdoll held). tree=FEATURE.
+bool  GrabLiveGrip = true;
+float GripPullM = 0.22f;          // grip_pull_m
+float GripThrowDownMps = 1.5f;    // grip_throw_down_mps
+bool  GripArmControl = true;      // grip_arm_control
+// [DEP: breakout_grip_escape] required-for=Round B: while a zombie grabs the player, a hand that closes on it (within push_grab_reach_m)
+//      and wrenches it breakout_grip_pull_m away counts as a shove for the game's own escape (breakout.cpp BreakoutInjectShove).
+bool  BreakoutGripEscape = true;
+float BreakoutGripPullM = 0.20f;  // breakout_grip_pull_m
 
 namespace {
 
@@ -167,7 +188,7 @@ ArmState g_a[2];
 
 // ---- the grab (plan Task 4). Arm index = handcoll's: 0 = RIGHT, 1 = LEFT; body grab's hand = 1 - arm. ----
 // Game -> pad: this update's contact per arm (seqlocked; the pad thread decides "in contact" from its age).
-struct PubContact { void* ai; int id; void* player; float point[3]; double tS; float gapM; };
+struct PubContact { void* ai; int id; void* player; float point[3]; double tS; float gapM; int bone; };
 volatile LONG g_pubSeq[2] = {};
 PubContact g_pub[2] = {};
 // Pad -> game: 1 = START (with g_startC), 2 = RELEASE, 3 = BREAK-FREE. The game thread takes it with InterlockedExchange.
@@ -180,7 +201,7 @@ volatile LONG g_canGrab[2] = {};          // pad: a press on this hand could sta
 // Final review I2: the controller's own horizontal speed in its tracking space (game thread), for the push tier.
 struct Tracked { bool have = false; pushgrab::ArmSpeedMeter meter; float speed = 0.0f; };
 Tracked g_trk[2];
-enum class Phase { Idle, Waiting, Holding, ThrowPending };
+enum class Phase { Idle, Waiting, Holding, ThrowPending, LiveGrip };
 struct GrabState {                        // game thread only
     Phase phase = Phase::Idle;
     PubContact c = {};
@@ -188,7 +209,31 @@ struct GrabState {                        // game thread only
     bool seenActive = false, throwIt = false;
     float vel[3] = {};
     const char* endWhy = "";
+    // Round B: the live grip
+    float local[3] = {};          // the gripped point in the bone's frame
+    float gripOff[3] = {};        // the controller grip minus the fingertip at the grab (the pin puts the palm, not the tip, there)
+    bool  heavy = false;
+    double lastAct = 0.0, lastArm = 0.0, lastBoneOk = 0.0;
+    bool  throwDown = false;
+    float throwVel[3] = {};
 };
+// Round B: the live grip's hand pin (game thread writes, the arm solve reads - kPinGrip: pos = the grip point, rot = the grip basis)
+SRWLOCK g_gpLock = SRWLOCK_INIT;
+bool g_gpOn[2] = {};
+float g_gpPos[2][3] = {}, g_gpRot[2][9] = {};
+ULONGLONG g_gpMs[2] = {};
+void GripPin(int a, const float pos[3], const float rot[9])
+{
+    AcquireSRWLockExclusive(&g_gpLock);
+    g_gpOn[a] = pos != nullptr;
+    if (pos) {
+        for (int i = 0; i < 3; ++i) { g_gpPos[a][i] = pos[i]; }
+        for (int i = 0; i < 9; ++i) { g_gpRot[a][i] = rot[i]; }
+        g_gpMs[a] = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&g_gpLock);
+}
+bodycombat::EscapeGrip g_esc[2];   // game thread
 GrabState g_gs[2];
 volatile LONG g_gameActive[2] = {};       // game: phase != Idle
 int BgHand(int arm) { return 1 - arm; }
@@ -263,9 +308,9 @@ int CallIsEnemy(void* ai, void* player)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
-bool CallHit(void* meleeCtl, void* ai, void* item, const float origin[3])
+bool CallHit(void* meleeCtl, void* ai, void* item, const float origin[3], float strength = 1.0f)
 {
-    __try { g_hit(meleeCtl, ai, item, 1.0f, origin); return true; }
+    __try { g_hit(meleeCtl, ai, item, strength, origin); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 // The influence of PUSH for this AI (its logic module). -1 = not readable (the knock-down is then not made).
@@ -289,6 +334,7 @@ int SessionSolo(uintptr_t* vt, int* flag)
 {
     *vt = 0;
     *flag = -1;
+    if (!g_gdBase) { return -1; }   // V1.2, 2026-12-19 12:35:37: asked by the gravity gloves before the base was known - a caught fault
     __try {
         const uintptr_t gdi = *reinterpret_cast<const uintptr_t*>(g_gdBase + DLVR_PG_GD_RVA(kGameDiRva));
         if (!gdi) { return -1; }
@@ -567,6 +613,16 @@ void* LightShoveItem()
     return nullptr;
 }
 
+// F1: "an open hand only slaps". A shove goes away from the player; a fast hand that goes across is a slap (weaponbody.cpp).
+constexpr float kSlapMps = 4.0f, kShoveCos = 0.82f;   // 35 degrees
+bool Across(const HandContact& c, const float dir[3])
+{
+    float me[3];
+    if (!HandCollisionWorldPos(c.player, me)) { return false; }
+    const float x = c.point[0] - me[0], z = c.point[2] - me[2], l = std::sqrt(x * x + z * z);
+    return l > 0.1f && (dir[0] * x + dir[2] * z) / l < kShoveCos;
+}
+
 void Skip(int a, const HandContact& c, const char* why)
 {
     ++g_a[a].skips;
@@ -594,6 +650,7 @@ void Push(int a, const HandContact& c, const pg::PushResult& r, bool haveSq, flo
     void* const light = (r.tier == pg::PushTier::Shove && r.speed < PushHardMps) ? LightShoveItem() : nullptr;
     void* const item = light ? light : g_crowdBump;
     const bool hitOk = CallHit(reinterpret_cast<void*>(meleeCtl), c.ai, item, origin);
+    if (hitOk) { ImpactNoteTouch(c.ai); }
     float infl = -2.0f;
     bool fell = false;
     if (hitOk && r.tier == pg::PushTier::KnockDown) {
@@ -625,8 +682,178 @@ void GrabLine(int a, const char* what, const PubContact& c, const char* detail)
 
 void GrabIdle(int a)
 {
+    GripPin(a, nullptr, nullptr);
     g_gs[a] = GrabState{};
     InterlockedExchange(&g_gameActive[a], 0);
+}
+
+// ---- Round B: the live grip ----
+bool Inv34(const float m[12], const float p[3], float out[3])   // R^-1 (p - t) for an mtx34 (rows)
+{
+    const float a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+    const float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if (!(std::fabs(det) > 1e-9f)) { return false; }
+    const float q[3] = { p[0] - m[3], p[1] - m[7], p[2] - m[11] };
+    const float inv[9] = { (e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det,
+                           (f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det,
+                           (d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det };
+    for (int r = 0; r < 3; ++r) { out[r] = inv[3 * r] * q[0] + inv[3 * r + 1] * q[1] + inv[3 * r + 2] * q[2]; }
+    return true;
+}
+void Xf34(const float m[12], const float l[3], float out[3])
+{
+    for (int r = 0; r < 3; ++r) { out[r] = m[4 * r] * l[0] + m[4 * r + 1] * l[1] + m[4 * r + 2] * l[2] + m[4 * r + 3]; }
+}
+bodycombat::GripConfig GripCfg()
+{
+    bodycombat::GripConfig g;
+    g.pullM = GripPullM;
+    g.downMps = GripThrowDownMps;
+    return g;
+}
+bool HitWith(void* ai, void* player, void* item, const float origin[3])
+{
+    uintptr_t meleeCtl = 0;
+    if (!item || !ReadPtr(reinterpret_cast<uintptr_t>(player) + kMeleeCtlOff, &meleeCtl) || !meleeCtl) { return false; }
+    return CallHit(reinterpret_cast<void*>(meleeCtl), ai, item, origin);
+}
+
+void LiveGripStart(int a, const PubContact& c, double now)
+{
+    GrabState& s = g_gs[a];
+    float M[12];
+    if (!CrowdBumpItem()) { GrabLine(a, "REFUSED", c, "Melee_CrowdBump is not resolved"); return; }
+    if (!HandCollisionBoneWorld(c.ai, c.id, c.bone, M) || !Inv34(M, c.point, s.local)) {
+        GrabLine(a, "REFUSED", c, "the gripped bone is not readable (not tracked by the hand collision this update)");
+        return;
+    }
+    float tip[3] = { c.point[0], c.point[1], c.point[2] }, gp[3], gc[9];
+    HandCollisionArmTip(a, tip);
+    if (RigGripWorldRead(a, gp, gc, nullptr)) { for (int i = 0; i < 3; ++i) { s.gripOff[i] = gp[i] - tip[i]; } }
+    s.heavy = HandCollisionHeavyOf(c.ai) == 1;
+    s.phase = Phase::LiveGrip;
+    s.c = c;
+    s.startS = s.lastBoneOk = now;
+    s.lastAct = s.lastArm = now;
+    InterlockedExchange(&g_gameActive[a], 1);
+    ImpactNoteTouch(c.ai);
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "LIVE GRIP on its %s (%s)%s - it stays on its feet; pull to drag it, pull down hard to throw it "
+                  "down, let go fast to shove it off", HandCollisionBoneName(c.bone),
+                  bodycombat::RegionName(bodycombat::RegionOfBone(c.bone)), s.heavy ? " | HEAVY: staggers only" : "");
+    GrabLine(a, "START", c, detail);
+}
+
+// Per update while gripping a standing enemy.
+void LiveGripTick(int a, double now)
+{
+    GrabState& s = g_gs[a];
+    char buf[200];
+    const int st = HandCollisionAiState(s.c.ai, s.c.id, s.c.player);
+    if (st < 0 || st == 2) { GrabLine(a, "END", s.c, st < 0 ? "the enemy is gone" : "the enemy died in the grip"); GrabIdle(a); return; }
+    float tip[3] = {}, vel[3] = {};
+    const bool haveTip = HandCollisionArmTip(a, tip);
+    HandCollisionArmVelocity(a, vel);
+    if (st == 1) {   // it went down (a sweep, a strike, the throw-down): hold its ragdoll now, as the old grab did
+        GripPin(a, nullptr, nullptr);
+        if (haveTip && BodyGrabBeginLive(BgHand(a), s.c.ai, tip)) {
+            GrabLine(a, "HOLD", s.c, "it went down in the grip - body grab holds its ragdoll at the hand");
+            s.phase = Phase::Holding;
+            s.holdS = now;
+            s.seenActive = false;
+        } else {
+            GrabLine(a, "END", s.c, "it went down and body grab refused the ragdoll");
+            GrabIdle(a);
+        }
+        return;
+    }
+    float M[12];
+    if (!HandCollisionBoneWorld(s.c.ai, s.c.id, s.c.bone, M)) {
+        if (now - s.lastBoneOk > 0.3) { GrabLine(a, "END", s.c, "its bone left the tracked set for 0.3 s"); GrabIdle(a); }
+        return;
+    }
+    s.lastBoneOk = now;
+    float grip[3];
+    Xf34(M, s.local, grip);
+    const dlvr::impact::V3 pull = { tip[0] - grip[0], tip[1] - grip[1], tip[2] - grip[2] };
+    // the drawn hand rides the bone: the palm where it closed, given a little slack toward the real hand
+    float gp[3], gc[9];
+    if (haveTip && RigGripWorldRead(a, gp, gc, nullptr)) {
+        const float pl = dlvr::impact::Len(pull), k = pl > 0.08f ? 0.08f / pl : 1.0f;
+        const float pin[3] = { grip[0] + s.gripOff[0] + pull.x * k, grip[1] + s.gripOff[1] + pull.y * k, grip[2] + s.gripOff[2] + pull.z * k };
+        GripPin(a, pin, gc);
+    }
+    if (!haveTip) { return; }
+    const bodycombat::Region region = bodycombat::RegionOfBone(s.c.bone);
+    if (now - s.lastAct >= 0.6) {
+        const bodycombat::GripOut o = bodycombat::GripLeverage(GripCfg(), pull, { vel[0], vel[1], vel[2] }, region, s.heavy);
+        if (o.action == bodycombat::GripAction::Stumble) {
+            float origin[3];
+            const float dir[3] = { o.dir.x, o.dir.y, o.dir.z };
+            pg::OriginForDirection(grip, dir, kOriginBackM, origin);
+            const bool ok = HitWith(s.c.ai, s.c.player, g_crowdBump, origin);
+            ImpactNoteTouch(s.c.ai);
+            s.lastAct = now;
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE, "%s - %s: pulled %.2f m at %.1f m/s toward (%.2f %.2f) | body bump %s", "STUMBLE", o.why,
+                        dlvr::impact::Len(pull), std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]), o.dir.x, o.dir.z,
+                        ok ? "sent" : "FAULTED");
+            GrabLine(a, "LEVER", s.c, buf);
+        } else if (o.action == bodycombat::GripAction::ThrowDown) {
+            const bool ok = CallShouldFall(s.c.ai);
+            ImpactNoteTouch(s.c.ai);
+            s.lastAct = now;
+            GripPin(a, nullptr, nullptr);
+            if (ok) {
+                s.phase = Phase::Waiting;
+                s.startS = now;
+                s.throwDown = true;
+                for (int i = 0; i < 3; ++i) { s.throwVel[i] = vel[i]; }
+            }
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE, "THROW-DOWN - pulled %.2f m down at %.1f m/s | SetShouldFall %s", -pull.y, -vel[1],
+                        ok ? "sent - holding the ragdoll when it comes up" : "FAULTED");
+            GrabLine(a, "LEVER", s.c, buf);
+            return;
+        }
+    }
+    // holding its arm keeps it from swinging that arm: a small flinch now and then
+    if (GripArmControl && region == bodycombat::Region::Arm && now - s.lastArm >= GripCfg().armControlS) {
+        s.lastArm = now;
+        float to[3] = { grip[0] - tip[0], 0.0f, grip[2] - tip[2] };   // away from the hand
+        const float tl = std::sqrt(to[0] * to[0] + to[2] * to[2]);
+        if (tl > 1e-3f) {
+            to[0] /= tl; to[2] /= tl;
+            float origin[3];
+            pg::OriginForDirection(grip, to, kOriginBackM, origin);
+            void* light = LightShoveItem();
+            HitWith(s.c.ai, s.c.player, light ? light : g_crowdBump, origin);
+        }
+    }
+}
+
+void LiveGripEnd(int a, bool release)
+{
+    GrabState& s = g_gs[a];
+    float v[3] = {};
+    const bool haveV = HandCollisionArmVelocity(a, v);
+    const float sp = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    const char* what = release ? "let go" : "it broke free of the grip (grab_break_free_s)";
+    bool shoved = false;
+    if (release && haveV && sp >= 2.0f) {   // let go while moving fast: shoved off
+        float tip[3] = { s.c.point[0], s.c.point[1], s.c.point[2] };
+        HandCollisionArmTip(a, tip);
+        const float h = std::sqrt(v[0] * v[0] + v[2] * v[2]);
+        if (h > 0.5f) {
+            const float dir[3] = { v[0] / h, 0.0f, v[2] / h };
+            float origin[3];
+            pg::OriginForDirection(tip, dir, kOriginBackM, origin);
+            shoved = HitWith(s.c.ai, s.c.player, g_crowdBump, origin);
+            ImpactNoteTouch(s.c.ai);
+        }
+    }
+    char buf[160];
+    _snprintf_s(buf, sizeof(buf), _TRUNCATE, "%s after %.1f s%s", what, NowS() - s.startS, shoved ? " - SHOVED OFF (released at speed)" : "");
+    GrabLine(a, "END", s.c, buf);
+    GrabIdle(a);
 }
 
 // A grip press on a contact: re-check, the co-op and enemy tests, then ask the game to knock the enemy down. COST (per press): the
@@ -659,6 +886,7 @@ void GrabStart(int a, const PubContact& c, double now)
         GrabLine(a, "REFUSED", c, why);
         return;
     }
+    if (GrabLiveGrip) { LiveGripStart(a, c, now); return; }
     if (!CallShouldFall(c.ai)) { GrabLine(a, "REFUSED", c, "SetShouldFall faulted"); return; }
     s.phase = Phase::Waiting;
     s.c = c;
@@ -673,6 +901,7 @@ void GrabStart(int a, const PubContact& c, double now)
 void GrabEnd(int a, bool release, double now)
 {
     GrabState& s = g_gs[a];
+    if (s.phase == Phase::LiveGrip) { LiveGripEnd(a, release); return; }
     if (s.phase == Phase::Waiting) {
         GrabLine(a, "END", s.c, release ? "let go before the ragdoll came up (the enemy still falls)" : "broke free before the ragdoll came up");
         GrabIdle(a);
@@ -694,8 +923,13 @@ void GrabTick(int a, double now)
 {
     GrabState& s = g_gs[a];
     char buf[160];
+    if (s.phase == Phase::LiveGrip) { LiveGripTick(a, now); return; }
     if (s.phase == Phase::Waiting) {
         const int st = HandCollisionAiState(s.c.ai, s.c.id, s.c.player);
+        if (st == 1 && s.throwDown) {   // Round B: the throw-down carries the hand's downward swing into the ragdoll
+            s.throwDown = false;
+            CallAddLinVel(s.c.ai, s.throwVel);
+        }
         if (st == 1) {
             float at[3] = { s.c.point[0], s.c.point[1], s.c.point[2] };
             HandCollisionArmTip(a, at);   // the hand NOW (the body has moved since the press); the press point if none
@@ -766,6 +1000,7 @@ void PushGrabTick()
             g_trk[a].have = false;
             g_trk[a].meter.Reset();
             if (g_gs[a].phase == Phase::Holding) { BodyGrabEnd(BgHand(a), "enemy_push_grab or a needed switch went off"); }
+            GripPin(a, nullptr, nullptr);
             if (g_gs[a].phase != Phase::Idle) { GrabIdle(a); }
             InterlockedExchange(&g_cmd[a], 0);
         }
@@ -797,9 +1032,24 @@ void PushGrabTick()
         }
         HandContact c{};
         const bool in = HandCollisionContact(a, &c);
+        // Round B: while a zombie holds the player, a hand that closes on it and wrenches it away counts as a shove (the escape)
+        if (playerGrabbed && BreakoutGripEscape && tk.have) {
+            float sq = 0.0f;
+            const bool gripping = GetControllerSqueeze(a == 0 ? kRightHand : kLeftHand, sq) && sq >= kGripPress;
+            const dlvr::impact::V3 rel = { pose.position.x - headPose.position.x, pose.position.y - headPose.position.y,
+                                           pose.position.z - headPose.position.z };
+            if (g_esc[a].Update(gripping, in && c.gapM <= PushGrabReachM, rel, tk.speed, BreakoutGripPullM, 0.8f)) {
+                char why[96];
+                std::snprintf(why, sizeof(why), "the %s hand closed on the zombie and wrenched it %.2f m away", ArmName(a),
+                              static_cast<double>(BreakoutGripPullM));
+                BreakoutInjectShove(why);
+            }
+        } else {
+            g_esc[a].Update(false, false, {}, 0.0f, 1.0f, 1.0f);
+        }
         if (in) {   // for the pad thread's grab machine
             InterlockedIncrement(&g_pubSeq[a]);
-            g_pub[a] = PubContact{ c.ai, c.aiId, c.player, { c.point[0], c.point[1], c.point[2] }, c.tS, c.gapM };
+            g_pub[a] = PubContact{ c.ai, c.aiId, c.player, { c.point[0], c.point[1], c.point[2] }, c.tS, c.gapM, c.bodyIndex };
             InterlockedIncrement(&g_pubSeq[a]);
         }
         // the grab: the pad thread's command first, then this update's step
@@ -826,6 +1076,10 @@ void PushGrabTick()
                 std::snprintf(why, sizeof(why), "grip closing, squeeze %.2f >= %.2f - a grab, not a push", static_cast<double>(sq),
                               static_cast<double>(PushGrabIntentSqueeze));
                 Skip(a, c, why);
+            } else if (FistState(reinterpret_cast<uintptr_t>(c.player), a) == 2) {
+                Skip(a, c, "a closed fist: the punch is its one hit (F1)");   // test 45: it was shoved to the ground on top of it
+            } else if (r.speed >= kSlapMps && Across(c, r.dir)) {
+                Skip(a, c, "an open hand across it: a slap (F1), not a shove");
             } else {
                 Push(a, c, r, haveSq, sq);
             }
@@ -949,7 +1203,7 @@ void PushGrabPoll(bool vrGrip, bool leftOwned, bool rightOwned, bool& withholdL1
             const LONG s0 = g_pubSeq[a];
             if (s0 & 1) { continue; }
             c = g_pub[a];
-            if (g_pubSeq[a] == s0) { fresh = c.ai && now - c.tS <= kContactFreshS; break; }
+            if (g_pubSeq[a] == s0) { fresh = c.ai && now - c.tS <= kContactFreshS && !HeadWearAtHand(a); break; }   // PHYSICS N3: the grip is for the bucket on its head
         }
         // a press another feature owns is never a grab; once holding, the grip is ours until it opens
         const bool gripDown = g_m[a].Holding() ? grip : (grip && !owned);
@@ -985,6 +1239,139 @@ bool PushGrabHandActive(int bodyGrabHand)
     if (bodyGrabHand < 0 || bodyGrabHand > 1) { return false; }
     const int a = 1 - bodyGrabHand;
     return g_gameActive[a] != 0 || g_padHolding[a] != 0;
+}
+
+bool PushGrabStagger(void* ai, void* player, const float origin[3], const char** why)
+{
+    const char* dummy = nullptr;
+    if (!why) { why = &dummy; }
+    if (!ai || !player) { *why = "no enemy / player"; return false; }
+    if (!Resolve()) { *why = "the push's game calls are not resolved (pushgrab not READY)"; return false; }
+    const int enemy = CallIsEnemy(ai, player);
+    if (enemy != 1) { *why = enemy < 0 ? "the enemy test faulted" : "not an enemy of the player"; return false; }
+    if (!CrowdBumpItem()) { *why = "Melee_CrowdBump is not resolved"; return false; }
+    uintptr_t meleeCtl = 0;
+    if (!ReadPtr(reinterpret_cast<uintptr_t>(player) + kMeleeCtlOff, &meleeCtl) || !meleeCtl) { *why = "the melee controller is unreadable"; return false; }
+    if (!CallHit(reinterpret_cast<void*>(meleeCtl), ai, g_crowdBump, origin)) { *why = "the body bump faulted"; return false; }
+    *why = "sent";
+    return true;
+}
+
+// Round A (impact.cpp, physics combat plan R1). +DC7190's 4th argument (strength) reaches the hit builder +C4D920 as its 6th, which
+// multiplies BOTH the item's damage (vfunc +9E0) and its force (vfunc +990) by it (disassembled 2026-12-12: C4DCCE..C4DCD2 / C4DD15).
+// So the game's own Special_CollisionDamage (Damage 1.0, Blunt, no Force line, PhysicsDamageMul 1.0 - the game's collision item)
+// with strength = our damage delivers OUR number through the game's own hit: its reaction, blood, death, co-op hit request.
+namespace {
+void* g_collisionItem = nullptr;
+bool  g_collisionSaid = false;
+void* CollisionItem()
+{
+    if (g_collisionItem) { return g_collisionItem; }
+    void* it = nullptr;
+    const bool ok = CallItemByName("Special_CollisionDamage", &it);
+    if (ok && it) { g_collisionItem = it; }
+    if (!g_collisionSaid) {
+        g_collisionSaid = true;
+        LOG("pushgrab: [IMPACT] item Special_CollisionDamage %s (logged once) - %p", g_collisionItem ? "resolved" : ok ? "NOT FOUND" : "lookup FAULTED", it);
+    }
+    return g_collisionItem;
+}
+}  // namespace
+
+bool PushGrabImpactHit(void* ai, void* player, float damage, const float origin[3], const char** why)
+{
+    const char* dummy = nullptr;
+    if (!why) { why = &dummy; }
+    if (!ai || !player || !origin) { *why = "no enemy / player"; return false; }
+    if (!(damage > 0.0f) || !std::isfinite(damage)) { *why = "no damage"; return false; }
+    if (!Resolve()) { *why = "the push's game calls are not resolved (pushgrab not READY)"; return false; }
+    const int enemy = CallIsEnemy(ai, player);
+    if (enemy != 1) { *why = enemy < 0 ? "the enemy test faulted" : "not an enemy of the player"; return false; }
+    void* item = CollisionItem();
+    if (!item) { *why = "Special_CollisionDamage is not resolved"; return false; }
+    uintptr_t meleeCtl = 0;
+    if (!ReadPtr(reinterpret_cast<uintptr_t>(player) + kMeleeCtlOff, &meleeCtl) || !meleeCtl) { *why = "the melee controller is unreadable"; return false; }
+    XpWatchNoteOurHit(ai);   // before the call: the death and its XP happen inside it
+    if (!CallHit(reinterpret_cast<void*>(meleeCtl), ai, item, origin, damage)) { *why = "the hit faulted"; return false; }
+    *why = "sent";
+    return true;
+}
+
+bool PushGrabKnockDown(void* ai, void* player, const char** why)
+{
+    const char* dummy = nullptr;
+    if (!why) { why = &dummy; }
+    if (!ai || !player) { *why = "no enemy / player"; return false; }
+    if (!Resolve()) { *why = "pushgrab not READY"; return false; }
+    const int enemy = CallIsEnemy(ai, player);
+    if (enemy != 1) { *why = enemy < 0 ? "the enemy test faulted" : "not an enemy of the player"; return false; }
+    const float infl = CallInfluence(ai);
+    if (infl < 0.0f) { *why = "PUSH influence unreadable"; return false; }
+    if (infl == 0.0f) { *why = "this enemy's PUSH influence is 0 (does not fall)"; return false; }
+    if (!CallShouldFall(ai)) { *why = "SetShouldFall faulted"; return false; }
+    *why = "knocked down";
+    return true;
+}
+
+// ---- Round B (bodycombat.cpp): the reactions a limb strike chooses ----
+bool PushGrabShove(void* ai, void* player, const float origin[3], bool hard, const char** why)
+{
+    const char* dummy = nullptr;
+    if (!why) { why = &dummy; }
+    if (!ai || !player || !origin) { *why = "no enemy / player"; return false; }
+    if (!Resolve()) { *why = "pushgrab not READY"; return false; }
+    const int enemy = CallIsEnemy(ai, player);
+    if (enemy != 1) { *why = enemy < 0 ? "the enemy test faulted" : "not an enemy of the player"; return false; }
+    if (!CrowdBumpItem()) { *why = "Melee_CrowdBump is not resolved"; return false; }
+    void* light = hard ? nullptr : LightShoveItem();
+    if (!HitWith(ai, player, light ? light : g_crowdBump, origin)) { *why = "the hit faulted"; return false; }
+    *why = light ? "sent (light - Melee_VRShove)" : "sent (medium - Melee_CrowdBump)";
+    return true;
+}
+bool PushGrabRagdollVel(void* ai, const float vel[3]) { return ai && vel && Resolve() && CallAddLinVel(ai, vel); }
+bool PushGrabHandPin(int side, float pos[3], float rot[9], int* mode)
+{
+    if (side < 0 || side > 1 || !EnemyPushGrab) { return false; }
+    AcquireSRWLockShared(&g_gpLock);
+    const bool ok = g_gpOn[side] && GetTickCount64() - g_gpMs[side] < 150;
+    if (ok) {
+        for (int i = 0; i < 3; ++i) { pos[i] = g_gpPos[side][i]; }
+        for (int i = 0; i < 9; ++i) { rot[i] = g_gpRot[side][i]; }
+    }
+    ReleaseSRWLockShared(&g_gpLock);
+    if (ok && mode) { *mode = 1; }   // kPinGrip
+    return ok;
+}
+
+bool PushGrabIsEnemy(void* ai, void* player) { return ai && player && CallIsEnemy(ai, player) == 1; }
+
+float PushGrabArmMps(int hand) { return hand >= 0 && hand <= 1 && g_trk[hand].have ? g_trk[hand].speed : 0.0f; }
+
+bool PushGrabGunBash(int hand, void* ai, void* player, bool fresh, const float at[3], const float dir[3], float into, float handInto, float kg, char* said, int n)
+{
+    if (said && n > 0) { said[0] = 0; }
+    if (!EnemyPushGrab || hand < 0 || hand > 1 || !ai || !player || !said || n <= 0) { return false; }
+    static double s_last[2] = { -1e9, -1e9 };
+    const double now = NowS(), since = now - s_last[hand];
+    if (since < (fresh ? pg::kExitS : static_cast<double>(PushRearmS))) { return false; }
+    const Tracked& tk = g_trk[hand];
+    if (!tk.have || BreakoutPlayerGrabbed()) { return false; }
+    const pg::Bash b = pg::ClassifyBash(into, handInto, tk.speed, kg, PhysicalArmKg, PushMinMps, PushHardMps, PushKnockdownMps);
+    const float hl = std::sqrt(dir[0] * dir[0] + dir[2] * dir[2]);
+    if (b.tier == pg::PushTier::None || !(hl > 1e-3f)) { return false; }
+    s_last[hand] = now;
+    const float flat[3] = { dir[0] / hl, 0.0f, dir[2] / hl };
+    float origin[3];
+    pg::OriginForDirection(at, flat, kOriginBackM, origin);
+    const char *why = "?", *down = "";
+    const bool ok = PushGrabShove(ai, player, origin, b.hard, &why);
+    if (ok) {
+        ImpactNoteTouch(ai);
+        if (b.tier == pg::PushTier::KnockDown) { PushGrabKnockDown(ai, player, &down); }
+    }
+    std::snprintf(said, static_cast<size_t>(n), "%.1f m/s of its own (arm %.1f), %.1f kg -> as a hand at %.1f m/s: shove %s%s%s", static_cast<double>(b.own),
+                  static_cast<double>(tk.speed), static_cast<double>(kg), static_cast<double>(b.speed), why, down[0] ? ", " : "", down);
+    return ok;
 }
 
 }  // namespace dlvr

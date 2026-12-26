@@ -86,6 +86,20 @@ static void TestItemRelease()
     Check(lh::OnItemRelease(false, 1, lh::ItemKind::Chest) == lh::ItemRelease::Drop, "away from the shoulder = Drop (was GiveBack)");
 }
 
+static void TestVestStowRelease()
+{
+    using K = lh::ItemKind;
+    using R = lh::ItemRelease;
+    for (int zone = 0; zone < 4; ++zone) {
+        Check(lh::OnVestStowRelease(false, zone, 1, K::Chest) == R::Stow, "vest zone stows accepted item");
+        Check(lh::OnVestStowRelease(false, zone, 23, K::Chest) == R::GiveBack, "vest zone respects refused pickup");
+        Check(lh::OnVestStowRelease(false, zone, 1, K::Carriable) == R::Drop, "vest zone never stows carriables");
+    }
+    Check(lh::OnVestStowRelease(false, -1, 1, K::Dropped) == R::Drop, "vest miss preserves normal drop");
+    Check(lh::OnVestStowRelease(false, 4, 1, K::Dropped) == R::Drop, "invalid vest zone does not stow");
+    Check(lh::OnVestStowRelease(true, -1, 1, K::Chest) == R::Stow, "shoulder stow still works");
+}
+
 // (h) plan 2026-11-20-world-items-by-hand Task 3 (Jay: "Just do the physics then instead", "chest items drop with physics too"): the
 //     release by kind. Shoulder + action 1 = Stow; inventory refuses (23) or unread (-1) = GiveBack for an item with a home (Chest,
 //     Spawner), Drop for a DroppedItem (no home - it falls); anything else = Drop.
@@ -286,6 +300,30 @@ static void TestInvDeltaMatch(bool deliberateMiss)
     // the item's id never seen / never raised -> -1 (taken as a normal pickup); an unread want -> -1
     Check(lh::InvDeltaMatch(bp, bc, 3, ap, ac, aid, 3, 99, &count) == -1, "inv_delta_match_none");
     Check(lh::InvDeltaMatch(bp, bc, 3, ap, ac, aid, 3, lh::kNoId, &count) == -1, "inv_delta_match_unread_id");
+}
+
+static void TestUniqueInvDeltaMatch()
+{
+    int a = 0, b = 0, c = 0;
+    const void* before[] = { &a, &b };
+    const int oldCounts[] = { 1, 1 };
+    const void* after[] = { &a, &b, &c };
+    const int ids[] = { 7, 7, 7 };
+    int count = -1;
+    const int one[] = { 1, 1, 0 };
+    Check(lh::UniqueInvDeltaMatch(before, oldCounts, 2, after, one, ids, 3, 7, &count) == 2 && count == 1,
+          "unique_delta_nonstacking_candidate");
+    const int two[] = { 2, 1, 0 };
+    Check(lh::UniqueInvDeltaMatch(before, oldCounts, 2, after, two, ids, 3, 7, &count) == -2 && count == 0,
+          "unique_delta_multiple_same_id_refused");
+    const int otherIds[] = { 8, 7, 7 };
+    Check(lh::UniqueInvDeltaMatch(before, oldCounts, 2, after, two, otherIds, 3, 7, &count) == 2 && count == 1,
+          "unique_delta_ignores_changed_other_item");
+    const int unchanged[] = { 1, 1 };
+    Check(lh::UniqueInvDeltaMatch(before, oldCounts, 2, after, unchanged, ids, 2, 7, &count) == -1 && count == 0,
+          "unique_delta_no_change_refused");
+    Check(lh::UniqueInvDeltaMatch(before, oldCounts, 2, after, one, ids, 3, lh::kNoId, &count) == -1 && count == 0,
+          "unique_delta_unread_id_refused");
 }
 
 // (g) trace 20261120_2057 - the per-item pose row by the item's mesh as GetMeshName reports it (folder, case, ".msh" all vary): the key is
@@ -686,6 +724,7 @@ int main()
     TestOpenPointAndClamp();
     TestNearest();
     TestItemRelease();
+    TestVestStowRelease();
     TestItemReleaseByKind();
     TestCarriableRelease();
     TestCarriableGrabbable();
@@ -696,6 +735,7 @@ int main()
     TestInvDelta();
     TestInvDeltaMatch(false);
     TestInvDeltaMatch(true);
+    TestUniqueInvDeltaMatch();
     TestPoseFind();
     TestCheckSlot(false);
     TestCheckSlot(true);

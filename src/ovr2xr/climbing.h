@@ -4,7 +4,8 @@
 #include <openxr/openxr.h>
 
 namespace dlvr {
-extern bool ClimbingEnable; // Default false. Requires the exact verified Steam engine.
+extern bool ClimbingEnable;
+extern bool ClimbWallGrip;  // climb_wall_grip - any steep static wall is a hold (VR Climbing's grab-anywhere; test vest-25) // Default false. Requires the exact verified Steam engine.
 extern bool SkillUnlock;    // skill_unlock - default false (Jay 2026-12-06 "Ship off"); the bootstrap acts on it at the next launch (skillpatch.cpp), the layer never
 // Legacy compatibility gate. Tracking data now comes from controllers' coherent head/grip frame.
 void ClimbPublishHead(const XrPosef& pose, XrTime displayTime, XrSpace appSpace, bool allowed);
@@ -53,4 +54,9 @@ bool ClimbAimAnchor(uintptr_t player, float out[3], float edge[3]);
 bool ClimbPoleHidesPrompt(void* trigger);
 // trace 20261129_2140: the jump press edge while climbing owns the input (pad thread); a pole hold jumps off toward the head's look.
 void ClimbPoleJumpPress();
+// leapassist.cpp (test 51), game thread. The feet (the game's GetSimPos); full air control while a landing is helped (the game's own setter with our
+// token; off = given back); any surface between two points <= 0.6 m apart, the player left out.
+bool ClimbPlayerFeet(uintptr_t player, float out[3]);
+void ClimbAirHold(uintptr_t player, bool on);
+bool ClimbAnyRay(uintptr_t player, const float from[3], const float to[3]);
 }

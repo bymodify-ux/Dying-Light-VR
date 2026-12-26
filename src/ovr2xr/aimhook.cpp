@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "../common/buildrva.h"   // the aim family's EGL rvas on the Epic build (tier 2)
+#include "armwatch_logic.h"       // WEAPONS WP6: the watcher re-arms only new threads, all of them every 5 s
 #include "../common/iathook.h"
 #include "../common/log.h"
 #include "boneblend.h"    // PatchGameBytes - fire_move_penalty_off's 2-byte patch, threads suspended for the write
@@ -125,6 +126,11 @@ bool BowFireLatched = true;   // DEFAULT ON 2026-10-08 (Tier A: Jay "That seems 
 bool DiagAimWfcrScan = false;
 #endif
 
+struct ShootRec { volatile uintptr_t wfc; volatile LONG64 seq; };
+extern ShootRec g_shootRec;               // test 29: written by the Shoot thunk (defined at the end of the file)
+extern volatile LONG64 g_leftShotUntil;   // test vest-23: the left shot window (defined at the end of the file)
+void ShotNoteCounted(int hand);           // test 29: one count per Shoot call, by hand (defined at the end of the file)
+int ShotHandNow();                        // test 29: the hand of the shot being fired (defined at the end of the file)
 namespace {
 
 CRITICAL_SECTION g_cs;
@@ -780,12 +786,38 @@ void ProcessShootDirHit(float* vec, LONG hitNum, const char* label)
         // within a single shot land within a few milliseconds of each other,
         // so they naturally agree without needing to be frozen.
         float aim[3];
-        const bool haveCtl = ComputeAbsoluteAim(origX, origY, origZ, aim);
+        // Test vest-25 (Jay: "Guns in the left hand would fire at odd angles, not out of the barrel ... the grapple aim crosshairs ...
+        // was exactly where left hand bullets were going"): the HIT direction of a LEFT shot came from here with the RIGHT controller /
+        // the right gun's bore - only the tracer (BulletInitHook) followed the left hand. Inside the left shot window the hit takes
+        // the LEFT controller's aim, the same mapping the left tracer uses, and never the right gun's bore.
+        // Test 29: the hand comes from the controller the game is shooting with (ShotHandNow), not the left-press window.
+        const bool leftShot = ShotHandNow() == 1;
+        const bool haveCtl = ComputeAbsoluteAim(origX, origY, origZ, aim, leftShot ? kLeftHand : kRightHand);
+        if (leftShot) {
+            static volatile LONG s_leftHits = 0;
+            if (InterlockedIncrement(&s_leftHits) <= 20) {
+                LOG("aimhook[%s]: [FIREAIM] LEFT shot - the hit goes down the LEFT gun's bore (left controller %s(%.4f %.4f %.4f) only a fallback)",
+                    label, haveCtl ? "" : "UNAVAILABLE ", aim[0], aim[1], aim[2]);
+            }
+        }
         // fire_aim_from_barrel: the gun's bore, published by boneblend's HookTail - a plain seqlock read, no engine call.
         float bore[3] = {};
         unsigned boreAge = 0;
         const char* boreWhy = "setting off";
-        const bool useBore = FireAimFromBarrel && GetPublishedBarrelBore(bore, &boreAge, &boreWhy);
+        // Test vest-26 (Jay: "Bullets fire from the barrels au natural. I do not want bullet tracking to have anything to do with hands"):
+        // BOTH hands' hits go along their own gun's bore - the left gun's published by boneblend (PublishLeftBore). The controller is
+        // only a fallback (no bore) and a sign check: a bore read pointing BEHIND the hand's aim (a flipped axis) is reversed.
+        bool useBore = false;
+        if (FireAimFromBarrel) {
+            useBore = leftShot ? GetPublishedBarrelBoreLeft(bore, &boreAge, &boreWhy) : GetPublishedBarrelBore(bore, &boreAge, &boreWhy);
+            if (useBore && haveCtl && bore[0] * aim[0] + bore[1] * aim[1] + bore[2] * aim[2] < -0.3f) {
+                for (float& b : bore) { b = -b; }
+                static volatile LONG s_flipSaid = 0;
+                if (InterlockedIncrement(&s_flipSaid) <= 5) {
+                    LOG("aimhook[%s]: [FIREAIM] %s bore read pointed BACKWARD - reversed (the barrel helper's axis sign)", label, leftShot ? "LEFT" : "RIGHT");
+                }
+            }
+        }
         if (FireAimFromBarrel) {
             const LONG k = useBore ? InterlockedIncrement(&g_boreUsed) : InterlockedIncrement(&g_boreFallback);
             float offDeg = -1.0f;
@@ -1222,26 +1254,100 @@ bool ArmThread(DWORD tid, uintptr_t addr, bool on, int slot)
     return ok;
 }
 
-int ArmAll(uintptr_t addr, bool on, int slot)
+// WEAPONS WP6 (round 17b, armwatch_logic.h): this process's threads only (NtGetNextThread, as boneblend.cpp's SuspendOthersFast - the toolhelp
+// snapshot lists every thread of the PC, 4263 on Jay's), and a thread is known by (id, creation time). Toolhelp stays the fallback.
+using NtGetNextThreadFn = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+unsigned long long CreatedOf(HANDLE h)
 {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) {
-        return 0;
+    FILETIME c{}, e{}, k{}, u{};
+    if (!GetThreadTimes(h, &c, &e, &k, &u)) { return 0; }
+    return (static_cast<unsigned long long>(c.dwHighDateTime) << 32) | c.dwLowDateTime;
+}
+template <class F>
+void ForEachOwnThread(F f)
+{
+    static const auto next = reinterpret_cast<NtGetNextThreadFn>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtGetNextThread"));
+    if (next) {
+        HANDLE cur = nullptr, nxt = nullptr;
+        while (next(GetCurrentProcess(), cur, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &nxt) == 0) {
+            if (cur) { CloseHandle(cur); }
+            cur = nxt;
+            f(GetThreadId(nxt), CreatedOf(nxt));
+        }
+        if (cur) { CloseHandle(cur); }
+        return;
     }
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) { return; }
     THREADENTRY32 te{};
     te.dwSize = sizeof(te);
     const DWORD pid = GetCurrentProcessId();
-    int n = 0;
     if (Thread32First(snap, &te)) {
         do {
-            if (te.th32OwnerProcessID == pid && ArmThread(te.th32ThreadID, addr, on, slot)) {
-                ++n;
+            if (te.th32OwnerProcessID == pid) {
+                unsigned long long created = 0;
+                if (HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID)) { created = CreatedOf(h); CloseHandle(h); }
+                f(te.th32ThreadID, created);
             }
             te.dwSize = sizeof(te);
         } while (Thread32Next(snap, &te));
     }
     CloseHandle(snap);
+}
+SRWLOCK g_armLock = SRWLOCK_INIT;            // ArmAll runs from the install, the watcher and the uninstall
+armwatch::Armed<512> g_armedSet[2];          // slot 2 -> [0], slot 3 -> [1]
+volatile LONG64 g_wPasses = 0, g_wFull = 0, g_wSeen = 0, g_wArmed = 0, g_wSkipped = 0, g_wFailed = 0, g_wTicks = 0;
+
+// full = arm every thread (the install, every armwatch::kFullMs, the disarm); else only the threads this slot has not armed yet.
+// Returns the threads armed (or disarmed) by this pass.
+int ArmAll(uintptr_t addr, bool on, int slot, bool full = true)
+{
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    AcquireSRWLockExclusive(&g_armLock);
+    armwatch::Armed<512>& was = g_armedSet[slot == 3 ? 1 : 0];
+    static armwatch::Pass<512> p;   // under g_armLock (8 KB: not on the stack)
+    p = armwatch::Pass<512>{};
+    p.full = full || !on;
+    ForEachOwnThread([&](DWORD tid, unsigned long long created) {
+        armwatch::Key k;
+        k.tid = tid;
+        k.created = created;
+        const bool want = created == 0 || p.Want(was, k);   // no creation time: never trusted as known
+        const bool ok = want && ArmThread(tid, addr, on, slot);
+        p.Done(k, want, ok);
+    });
+    if (on) { was = p.next; } else { was = armwatch::Armed<512>{}; }
+    const int n = static_cast<int>(p.armed);
+    InterlockedIncrement64(&g_wPasses);
+    if (p.full) { InterlockedIncrement64(&g_wFull); }
+    InterlockedAdd64(&g_wSeen, p.seen);
+    InterlockedAdd64(&g_wArmed, p.armed);
+    InterlockedAdd64(&g_wSkipped, p.skipped);
+    InterlockedAdd64(&g_wFailed, p.failed);
+    ReleaseSRWLockExclusive(&g_armLock);
+    QueryPerformanceCounter(&t1);
+    InterlockedAdd64(&g_wTicks, t1.QuadPart - t0.QuadPart);
     return n;
+}
+
+// The watcher's minute: passes, threads suspended to arm them, threads left alone, the time spent. Watcher thread only.
+void SayWatch(ULONGLONG now)
+{
+    static ULONGLONG s_at = 0;
+    static int s_lines = 0;
+    if (!s_at) { s_at = now; return; }
+    if (now - s_at < 60000 || s_lines >= 120) { return; }
+    ++s_lines;
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    const double ms = static_cast<double>(InterlockedExchange64(&g_wTicks, 0)) * 1000.0 / static_cast<double>(f.QuadPart);
+    // [PROBE: AIMHOOK] gate=aim hook installed  site=HEADSET  log-only=yes
+    LOG("aimhook: [AIMHOOK] WATCH %.0f s: %lld pass(es), %lld full | threads seen %lld, suspended to arm %lld (failed %lld), left alone (armed "
+        "already) %lld | %.1f ms spent", static_cast<double>(now - s_at) / 1000.0, InterlockedExchange64(&g_wPasses, 0),
+        InterlockedExchange64(&g_wFull, 0), InterlockedExchange64(&g_wSeen, 0), InterlockedExchange64(&g_wArmed, 0),
+        InterlockedExchange64(&g_wFailed, 0), InterlockedExchange64(&g_wSkipped, 0), ms);
+    s_at = now;
 }
 
 struct SelfArmArgs {
@@ -1286,9 +1392,15 @@ volatile LONG g_watcherRunning = 0;
 
 DWORD WINAPI WatcherThread(LPVOID)
 {
+    ULONGLONG lastFull = GetTickCount64();   // the install's pass was full
     while (g_active && !g_expired) {
-        ArmAll(g_addr, true, 2);
-        ArmAll(g_addr2, true, 3);
+        // WEAPONS WP6: new threads every 250 ms (the CreateThread hook arms most at birth), every thread again every 5 s
+        const ULONGLONG now = GetTickCount64();
+        const bool full = armwatch::FullDue(now, lastFull);
+        if (full) { lastFull = now; }
+        ArmAll(g_addr, true, 2, full);
+        ArmAll(g_addr2, true, 3, full);
+        SayWatch(now);
         Sleep(250);
     }
     InterlockedExchange(&g_watcherRunning, 0);
@@ -1378,6 +1490,40 @@ using BulletInitFn = void(__fastcall*)(void*);
 BulletInitFn g_trueBulletInit = nullptr;
 uintptr_t g_fireInitRet = 0;              // gamedll+0xDA16DF
 volatile LONG g_barrelTried = 0;
+
+// Test 29 (test 28d: Jay "shots did NOT leave the left barrel"; the shot's hand was a 250 ms window opened by the left trigger, so
+// with two guns a RIGHT gun's shot inside it was moved to the left barrel, and a left shot outside it started at the right one).
+// Shoot +DA0160 (rcx = the WeaponFireController shooting; its +0x158 = slot, 0 right / 1 left) is entered through a 33-byte thunk
+// that stores rcx and bumps a sequence number, then tail-jumps to the trampoline - no register but rax touched, so the
+// signature never matters. ComputeShootDir (DR2 +DA0B89) and Bullet::Init (+DA16DA) both run INSIDE Shoot, so they read the
+// controller of the shot they belong to. Prologue (our gamedll): mov [rsp+10h],rdx | push rbp,rbx,rsi,rdi,r12,r13,r15 = 15 bytes,
+// no RIP-relative operand.
+const unsigned char kShootBytes[15] = { 0x48, 0x89, 0x54, 0x24, 0x10, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x57 };
+void* g_trueShoot = nullptr;
+volatile LONG g_shootThunkOk = 0;
+void InstallShootThunk(uintptr_t g)
+{
+    unsigned char* t = static_cast<unsigned char*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!t) { LOG("aimhook: [SHOTHAND] *** thunk memory refused - shots fall back to the left-press window ***"); return; }
+    const uint64_t rec = reinterpret_cast<uint64_t>(&g_shootRec), tru = reinterpret_cast<uint64_t>(&g_trueShoot);
+    size_t n = 0;
+    t[n++] = 0x48; t[n++] = 0xB8; memcpy(t + n, &rec, 8); n += 8;            // mov rax, &g_shootRec
+    t[n++] = 0x48; t[n++] = 0x89; t[n++] = 0x08;                             // mov [rax], rcx        (the controller)
+    t[n++] = 0xF0; t[n++] = 0x48; t[n++] = 0xFF; t[n++] = 0x40; t[n++] = 0x08;  // lock inc qword [rax+8] (the shot number)
+    t[n++] = 0x48; t[n++] = 0xB8; memcpy(t + n, &tru, 8); n += 8;            // mov rax, &g_trueShoot
+    t[n++] = 0xFF; t[n++] = 0x20;                                            // jmp qword [rax]       (the trampoline)
+    DWORD old = 0;
+    VirtualProtect(t, 64, PAGE_EXECUTE_READ, &old);
+    FlushInstructionCache(GetCurrentProcess(), t, 64);
+    int attempts = 0;
+    const bool ok = InstallSingleGameDetour(g + 0xDA0160, kShootBytes, sizeof(kShootBytes), t, &g_trueShoot, "shot hand (Shoot)",
+                                            &attempts);
+    InterlockedExchange(&g_shootThunkOk, ok ? 1 : 0);
+    // [PROBE: SHOTHAND] gate=fire_barrel_origin  site=FLAT  log-only=no
+    LOG("aimhook: [SHOTHAND] Shoot +DA0160 thunk %s (%d attempt(s)) - %s", ok ? "INSTALLED" : "*** NOT INSTALLED ***", attempts,
+        ok ? "every shot's hand = the fire controller the game shoots with (+0x158 slot)"
+           : "prologue mismatch or commit failure: the shot's hand falls back to the left-press window");
+}
 // Counters since the last window line (shared by every thread; a lost increment costs a count, never a shot).
 volatile LONG g_orgMoved = 0, g_orgRefused = 0, g_orgFirst = 0;
 const char* volatile g_orgLastWhy = "none";
@@ -1640,6 +1786,10 @@ bool FbShotIsLocal(void* bullet)
     return iface == local + 2336;
 }
 
+// Test vest-23 (Jay after test 22: "I believe I got the left trigger to fire once, but I think the bullet actually came out of my other
+// hand"): a shot the LEFT fire controller was just asked for (leftfire.cpp AimNoteLeftShot) starts at the LEFT gun's barrel and runs down
+// its bore. A window, not one bullet: a shotgun's pellets are several inits.
+
 void __fastcall BulletInitHook(void* bullet)
 {
     if (BowAimFromBow && g_bowInitRet && reinterpret_cast<uintptr_t>(_ReturnAddress()) == g_bowInitRet) {
@@ -1663,6 +1813,10 @@ void __fastcall BulletInitHook(void* bullet)
         // [LOADBEARING: rig_two_hand_haptic] a player gun shot - pulse both controllers while two-handing. One interlocked
         // read when not gripping; PulseController is one interlocked store (applied on the frame thread, controllers.cpp:715).
         TwoHandNoteShot();
+        // Test 29: the shot's hand is the fire controller the game is shooting with (Shoot +DA0160 thunk), not the left-press window.
+        const int shotHand = ShotHandNow();
+        ShotNoteCounted(shotHand);
+        BoneblendNoteShot(shotHand);   // test vest-25: the visual recoil
         // [LOADBEARING: left gun shot hand] a revolver wielded LEFT plays its per-shot hand from now (one interlocked read when none is).
         GunWieldNoteShot();
         // The REAL barrel: the held gun's own "barrel" element (INV-189 lists it on the ARs), NOT bullet+220, which the
@@ -1672,8 +1826,9 @@ void __fastcall BulletInitHook(void* bullet)
         int id = -1;
         const char* why = "?";
         // fire_barrel_helper: a crossbow's start is its bolt_pose (the game's own barrel point, INV-494), not "barrel".
-        const bool have = FireBarrelHelper ? HeldItemBarrelHelper(0, m, &item, &id, nullptr, nullptr, &why)
-                                           : HeldItemElementWorld(0, "barrel", m, &item, &id, &why);
+        int boreAxis = -1;
+        const bool have = FireBarrelHelper ? HeldItemBarrelHelper(shotHand, m, &item, &id, nullptr, &boreAxis, &why)
+                                           : HeldItemElementWorld(shotHand, "barrel", m, &item, &id, &why);
         bool ok = false;
         float s[3] = {}, g[3] = {}, dir[3] = {}, dStart = 0.0f, dGame = 0.0f, ang[3] = { -1.0f, -1.0f, -1.0f };
         if (have) {
@@ -1690,6 +1845,73 @@ void __fastcall BulletInitHook(void* bullet)
                     dir[0] = p[18] / vl; dir[1] = p[19] / vl; dir[2] = p[20] / vl;
                     p[15] = bx; p[16] = by; p[17] = bz;        // the hit ray starts at the muzzle
                     p[55] = bx; p[56] = by; p[57] = bz;        // and so does the tracer
+                    // Test 32 plan P2.1 (test 31: every left shot "aimed by the LEFT gun's BARREL line - 80..89 deg from the game's own
+                    // direction", Jay: bullets at random angles, not from the barrel). The element read above runs INSIDE the game's update,
+                    // before boneblend's ItemCtlPlace writes OUR hold - so it reads the ENGINE's own pose of the gun, and for a gun in the
+                    // left hand that is the animated support pose, turned the same ~86 deg the left capture is ([LEFT-GRIP] SOURCE). The
+                    // shot now takes its start AND its line from the barrel as DRAWN: the bore boneblend publishes after ItemCtlPlace and
+                    // ReloadTick (PublishBarrelBore / PublishLeftBore, <= one update old), for BOTH hands. The engine's read is only the
+                    // fallback, and is logged beside it so the gap stays visible. The controller is the sign check only.
+                    float dB[3] = {}, pB[3] = {};
+                    unsigned ageB = 0;
+                    const char* whyB = "?";
+                    const bool drawn = FireAimFromBarrel &&
+                        (shotHand == 1 ? GetPublishedBarrelBoreLeft(dB, &ageB, &whyB, pB) : GetPublishedBarrelBore(dB, &ageB, &whyB, pB));
+                    float ctl[3] = {};
+                    const bool haveCtl = ComputeAbsoluteAim(dir[0], dir[1], dir[2], ctl, shotHand == 1 ? kLeftHand : kRightHand);
+                    // the engine's own barrel line at this moment (the old source), for the log
+                    float eL[3] = { boreAxis == 2 ? m[2] : -m[0], boreAxis == 2 ? m[6] : -m[4], boreAxis == 2 ? m[10] : -m[8] };
+                    {
+                        const float l = sqrtf(eL[0] * eL[0] + eL[1] * eL[1] + eL[2] * eL[2]);
+                        if (l > 1e-6f && std::isfinite(l)) { for (float& e : eL) { e /= l; } } else { eL[0] = eL[1] = eL[2] = 0.0f; }
+                    }
+                    auto degOf = [](const float* u, const float* v) {
+                        const float c = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+                        return acosf(c > 1.0f ? 1.0f : c < -1.0f ? -1.0f : c) * 57.2958f;
+                    };
+                    const float gameDir[3] = { dir[0], dir[1], dir[2] };
+                    float shot[3] = { dir[0], dir[1], dir[2] };
+                    const char* src = "*** the game's own direction (no drawn barrel) ***";
+                    bool reversed = false;
+                    if (drawn && std::isfinite(dB[0] + dB[1] + dB[2] + pB[0] + pB[1] + pB[2])) {
+                        if (haveCtl && dB[0] * ctl[0] + dB[1] * ctl[1] + dB[2] * ctl[2] < -0.3f) {
+                            for (float& d : dB) { d = -d; }
+                            reversed = true;
+                        }
+                        shot[0] = dB[0]; shot[1] = dB[1]; shot[2] = dB[2];
+                        p[15] = pB[0]; p[16] = pB[1]; p[17] = pB[2];
+                        p[55] = pB[0]; p[56] = pB[1]; p[57] = pB[2];
+                        src = reversed ? "the DRAWN barrel (axis sign reversed)" : "the DRAWN barrel";
+                    } else if (shotHand == 1 && eL[0] * eL[0] + eL[1] * eL[1] + eL[2] * eL[2] > 0.5f) {
+                        shot[0] = eL[0]; shot[1] = eL[1]; shot[2] = eL[2];
+                        src = "*** the ENGINE's barrel pose (no drawn bore published - may be the turned support pose) ***";
+                    } else if (shotHand == 1 && haveCtl) {
+                        shot[0] = ctl[0]; shot[1] = ctl[1]; shot[2] = ctl[2];
+                        src = "*** the LEFT controller (no barrel) ***";
+                    }
+                    if (std::isfinite(shot[0]) && std::isfinite(shot[1]) && std::isfinite(shot[2])) {
+                        p[18] = shot[0] * vl; p[19] = shot[1] * vl; p[20] = shot[2] * vl;
+                        dir[0] = shot[0]; dir[1] = shot[1]; dir[2] = shot[2];
+                    }
+                    // the pass line: N = the shot line vs the drawn barrel (< 2 deg every shot), then the gaps, separately
+                    const float nDeg = drawn ? degOf(shot, dB) : -1.0f;
+                    const float engDeg = drawn && eL[0] * eL[0] + eL[1] * eL[1] + eL[2] * eL[2] > 0.5f
+                        ? (degOf(eL, dB) < 90.0f ? degOf(eL, dB) : 180.0f - degOf(eL, dB)) : -1.0f;
+                    const float engM = drawn ? sqrtf((bx - pB[0]) * (bx - pB[0]) + (by - pB[1]) * (by - pB[1]) + (bz - pB[2]) * (bz - pB[2])) : -1.0f;
+                    const float ctlDeg = drawn && haveCtl ? degOf(ctl, dB) : -1.0f;
+                    const int hs = shotHand == 1 ? 1 : 0;
+                    static volatile LONG s_said[2] = {}, s_over[2] = {}, s_shots[2] = {};
+                    const LONG ns = InterlockedIncrement(&s_shots[hs]);
+                    if (!drawn || nDeg > 2.0f) { InterlockedIncrement(&s_over[hs]); }
+                    const LONG said = InterlockedIncrement(&s_said[hs]);
+                    if (said <= 60 || ns % 50 == 0) {
+                        // [PROBE: FIREORIGIN] gate=fire_barrel_origin  site=HEADSET  log-only=no
+                        LOG("aimhook: [FIREORIGIN] %s shot #%ld (%s): from %s (published %u ms ago%s) | shot vs DRAWN barrel %.1f deg | the "
+                            "ENGINE's barrel at the shot (the old source) was %.1f deg / %.3f m off the drawn one | the controller's aim vs the "
+                            "drawn barrel %.1f deg | the game's own direction %.1f deg | this hand: %ld of %ld shots NOT within 2 deg of the "
+                            "drawn barrel", hs ? "LEFT" : "RIGHT", ns, boreAxis == 2 ? "a *_pose helper (crossbow)" : "barrel", src, ageB,
+                            drawn ? "" : (whyB ? whyB : "?"), nDeg, engDeg, engM, ctlDeg, degOf(shot, gameDir), s_over[hs], ns);
+                    }
                     ok = true;
                 } else {
                     why = "barrel element >= 2 m from the start, non-finite, or zero velocity";
@@ -1784,6 +2006,7 @@ void InstallBarrelOriginOnce(HMODULE gd)
         ok ? "" : (siteOk ? " - prologue mismatch (diag_antiwall_probe holds this function?) or commit failure; shots and "
                             "arrows still start at the head."
                           : " - no armed branch verified its call site; nothing to detour."));
+    if (ok && g_fireInitRet) { InstallShootThunk(g); }
 }
 
 // fire_move_penalty_off (INV-274 (6)). fa6, our gamedll: +BC39FB `call +DA6B40` (E8 40 31 1E 00, IsAiming) |
@@ -1951,6 +2174,46 @@ bool AimHookActive()
     }
     SayAimOrphans();
     return g_active;
+}
+
+volatile LONG64 g_leftShotUntil = 0;
+void AimNoteLeftShot(unsigned ms) { InterlockedExchange64(&g_leftShotUntil, static_cast<LONG64>(GetTickCount64() + ms)); }
+
+// Test 29: the shot's hand. The Shoot thunk's controller (+0x158 slot 0 right / 1 left) when the thunk is in; else the old
+// left-press window. Called only from inside Shoot (ComputeShootDir's DR2 trap, Bullet::Init from +DA16DA).
+// [LOADBEARING: shot hand is "the last shooter"] NPC gunmen shoot through the same WeaponFireController::Shoot, so g_shootRec is
+// whoever shot LAST, not the player. ShotHandNow() / ShotNoteCounted() are correct only while the PLAYER's Shoot is on the stack
+// (both callers are: BulletInitHook after its remote-shot filter, ComputeShootDir inside Shoot). NEVER call them from a per-frame
+// tick, a timer or another thread - read AimShotCounts() there instead (MAIN review of 5421232).
+alignas(16) ShootRec g_shootRec = {};
+volatile LONG64 g_shotsByHand[2] = {};
+volatile LONG64 g_shotCountedSeq = 0;
+volatile LONG64 g_shotLastTick[2] = {};
+volatile uintptr_t g_shotLastWfc[2] = {};
+int ShotHandNow()
+{
+    const uintptr_t wfc = g_shootRec.wfc;
+    if (wfc) {
+        int slot = -1;
+        __try { slot = *reinterpret_cast<const int*>(wfc + 0x158); } __except (EXCEPTION_EXECUTE_HANDLER) { slot = -1; }
+        if (slot == 0 || slot == 1) { return slot; }
+    }
+    return static_cast<LONG64>(GetTickCount64()) < g_leftShotUntil ? 1 : 0;
+}
+void ShotNoteCounted(int hand)
+{
+    const LONG64 seq = g_shootRec.seq;
+    if (hand < 0 || hand > 1 || !seq || InterlockedExchange64(&g_shotCountedSeq, seq) == seq) { return; }   // a shotgun's pellets: once
+    InterlockedIncrement64(&g_shotsByHand[hand]);
+    g_shotLastWfc[hand] = g_shootRec.wfc;
+    InterlockedExchange64(&g_shotLastTick[hand], static_cast<LONG64>(GetTickCount64()));
+}
+bool AimShotCounts(long long out[2], uintptr_t wfcOut[2])
+{
+    out[0] = g_shotsByHand[0];
+    out[1] = g_shotsByHand[1];
+    if (wfcOut) { wfcOut[0] = g_shotLastWfc[0]; wfcOut[1] = g_shotLastWfc[1]; }
+    return g_shootThunkOk != 0;
 }
 
 }  // namespace dlvr

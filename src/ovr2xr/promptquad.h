@@ -35,4 +35,18 @@ bool PromptQuadRouteWanted();
 // routes the prompt off the flat HUD whenever its leaves are published, and the pin holds it still. Any thread (globals).
 bool PromptQuadLive();
 
+struct PromptModel {
+    void* level = nullptr;
+    void* object = nullptr;
+    int id = 0;
+};
+// Experimental model copies use the same level-object creation path as the prompt.
+bool PromptModelPlayerLevel(void* player, void** level);
+bool PromptModelCreate(void* player, const char* mesh, PromptModel& out);
+bool PromptModelSetVisible(const PromptModel& model, bool visible);
+bool PromptModelSetMesh(const PromptModel& model, const char* mesh);
+bool PromptModelAlive(const PromptModel& model);
+// A model's world matrix (3x4, row-major like the prompt's own placement) - the armory's floating rack (test vest-17).
+bool PromptModelPlace(const PromptModel& model, const float m[12]);
+
 }  // namespace dlvr

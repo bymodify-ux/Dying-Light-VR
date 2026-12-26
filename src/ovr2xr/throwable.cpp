@@ -13,6 +13,7 @@
 // the controller's own path (RESEARCH-THROWABLES "Build A pre-reads" step 5, INV-566; progress.md rulings R2a / R6).
 // The OS thread of each detour's caller is [UNKNOWN] statically (INV-568) - every detour keeps per-thread counters.
 #include "throwable.h"
+#include "vest.h"   // VestThrowFeed - a throwable drawn from the vest
 
 #include "aimhook.h"        // AimMirrorYaw - the gun's yaw-sign convention
 #include "bodygrab.h"       // BodyGrabHandActive - a hand holding a body blocks the throwable like the menu
@@ -39,6 +40,7 @@
 
 #include "../common/buildrva.h"   // the throwables family's EGL rvas on the Epic build (tier 2)
 #include "../common/log.h"
+#include "armory.h"   // ArmoryItemName - grenade vs firecracker (test vest-26)
 
 #define LOG(...) ::dlvr::LogTo("dlvr_ovr2xr.log", __VA_ARGS__)
 #include "periodic_log.h"   // LOG_PERIODIC - diag_periodic_logs (the 5 s detour status line only)
@@ -68,6 +70,18 @@ float ThrowableStillSpeed = 0.05f;
 //      throwable_hand_enable=0 (no release token is ever made). HEADSET. SHIPS ON - Tier A (Jay, starhand_run1
 //      2026-10-15: "Works perfectly"; 14 of 14 STAR FLIGHT ours, 0 refused).
 bool  ThrowableStarHandVelocity = true;
+// Test vest-23 (Jay: "when a grenade is thrown it is immediately activated ... Can you instead make an activation button? ... if the
+// throwable is not activated, it will not explode ... If it is activated, provide a normal 5 second ... countdown timer before
+// exploding. This means it can explode in my hand"). throwable_require_arm: an EXPLOSIVE throwable (the types the game launches as a
+// timed / impact charge: 25 / 26 / 28 / 29 - grenades, molotovs, firecrackers, the poison bomb) let go WITHOUT activation is cancelled
+// the safe way and dropped as an inert world item (vest.cpp, it flies with the hand: it can be batted and picked up again). B (right
+// hand) / a tap of D-pad left (left hand) ACTIVATES the one in hand: a countdown of throwable_arm_fuse_s starts; let go = the game's
+// own throw (the hand's velocity: a still hand drops it straight down) with its fuse set to what is left (grenade family; a molotov
+// breaks on impact as it always has); the countdown running out in the hand releases it right there with a 0.05 s fuse. Stars,
+// knives, stones and the hook are unchanged.
+bool  ThrowableRequireArm = true;
+bool  ThrowKickCut = true;   // throw_kick_cut (K3, hidden): a kick press right after a throw / drop ends the game's put-away at once
+float ThrowableArmFuseS = 5.0f;
 
 namespace {
 
@@ -206,12 +220,22 @@ volatile LONG  g_padTid        = 0;         // the pad poll's OS thread, for the
 // Our release token: set by the set-state detour when it zeroes the release time of OUR throw (game thread), read and
 // consumed by the launch detour, read by the aim-point detour. 0 = none. Milliseconds on NowMs()'s clock.
 volatile LONG64 g_relTokenMs   = 0;
+volatile LONG64 g_relAppliedMs = 0;   // K3 (test 8): our latest applied release - kept (the token above is spent by the launch)
 void* volatile  g_relTokenCtrl = nullptr;
 // Spec 2026-12-10-star-lock-multithrow (trace 20261210_1200). Both written by SetStateHook BEFORE it stores a new token, so a fresh
 // token never pairs with an older release's flags. MULTI: the game's release takes its multi branch (player +2850 && +2864) - every
 // object of the release is left to the game. LOCKED: AimPointHook kept the game's auto-aim target at the release caller - FlightHook
 // keeps the game's own arc onto it.
 volatile LONG   g_relMulti     = 0;
+// K3 (test 6, Jay: "the grenade had to be on the ground with a brief timer before my kick would activate"): after a release the
+// throw controller stays in its release states (3-5) about 1.4 s, putting the throwable away, and the game holds the kick until it
+// is back at 0 (12:41:24.09 release -> 25.53 put away -> 25.54 kick; a dropped weapon has no put-away and kicked at once). An R3
+// (the kick) edge within kKickCutMs of our launch asks the controller's Update to end it the cancel's way (DoCancel: the game's
+// restore gives the hands back, then set-state 0). Pad thread raises, game thread consumes.
+volatile LONG   g_kickCutReq   = 0;
+uint32_t        g_prevR3       = 0;
+constexpr uint32_t kR3Bit      = 0x4u;     // Sony's R3 in the scePad buttons word (ovr2xr.cpp: the KICK with Data3.pak)
+constexpr double   kKickCutMs  = 2500.0;
 volatile LONG   g_relLocked    = 0;
 volatile LONG   g_relMarked    = 0;   // the marked count read with MULTI (the log only)
 // The GRIP melee throw's flight (plan 2026-12-11-weapon-throw-catch Task 5, trace 20261211_1300_gripthrow_flight). g_gripTrackMs: set
@@ -304,7 +328,17 @@ bool          g_snapValid = false;
 
 // Pad thread only.
 throwable::Machine     g_m;
+// Activation (test vest-23). Pad thread, except g_armAtMs / g_armFuseLeft read by the launch detour (game thread): a double written
+// before the release it belongs to; the launch reads it once and clears it.
+volatile LONG g_armReqV = 0;       // 1 right / 2 left: an activation press this poll
+volatile LONG g_armOwnV = 0;       // 1 right / 2 left: an explosive is readied in that hand (the button belongs to the activation)
+volatile LONG g_inertReqV = 0;     // 1 right / 2 left: an unactivated let-go to drop inert (vest.cpp takes it)
+volatile double g_armAtMs = 0.0;   // NowMs of the activation, 0 = not armed
+int  g_armTick = 0;
+volatile LONG64 g_lastLaunchObj = 0, g_lastLaunchMs = 0;
+bool g_armCookSaid = false, g_armGripWas = false, g_inertLatch = false;
 throwable::HandHistory g_hist;
+volatile LONG g_throwHandV = 0;   // test vest-16: 0 right, 1 left (ThrowableSetHand)
 bool      g_firstSaid = false;
 bool      g_inHip = false;
 uint32_t  g_prevSwitchBits = 0;
@@ -317,6 +351,30 @@ bool      g_havePushed = false;
 uintptr_t g_evalRaw = 1;           // 1 = never evaluated (no item pointer is 1)
 double    g_evalMs = -1e9;
 uintptr_t g_evalThr = 0;
+// Physics fork test 4 (Jay): "bring back the old automatic activation for thrown fireworks and molotovs. While grenades and dynamite and
+// other explosives you would reasonably expect to have a fuse will have to be activated." The game's item IDs (dlvr_armory_items.log):
+// the firecrackers (wn_petard_a decoys: 1039 bleeding decoy, 1045 / 1047 control the horde, 1048 decoy, 1049 poison decoy, 1052 explosive
+// decoy), the molotov 1065, the flares 1042 / 1072. Every other type 25 / 26 / 28 / 29 still needs its fuse lit.
+int g_evalId = -1;
+bool NoFuse(int id)
+{
+    // test 5 (Jay: the firecracker still went off like a grenade): the vest's firecracker is ID 454 ('freezinggrenade', model wn_petard_a);
+    // every wn_petard_a item is a firecracker: 29, 454, 1012 too.
+    static const int kIds[] = { 29, 454, 1012, 1039, 1045, 1047, 1048, 1049, 1052, 1065, 1042, 1072 };
+    for (int k : kIds) { if (k == id) { return true; } }
+    return false;
+}
+int ThrowItemId(uintptr_t item)
+{
+    if (!item) { return -1; }
+    __try {
+        const uintptr_t desc = item + 88;
+        const auto vt = *reinterpret_cast<const uintptr_t* const*>(desc);
+        if (!vt || !vt[432 / 8]) { return -1; }
+        const int* p = reinterpret_cast<const int*(__fastcall*)(uintptr_t)>(vt[432 / 8])(desc);
+        return p ? *p : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
 int       g_evalType = -1;
 bool      g_evalFault = false;
 bool      g_evalFaultSaid = false;
@@ -563,9 +621,8 @@ void TakeSnapshot(double now, const throwable::Params& p, char* out, size_t outL
     const bool haveCam = CamHookGetRenderedViewMatrix(m, &camAge);
     XrPosef head{}, grip{};
     const bool headOk = GetHeadPose(head);
-    // step 2 W5 (trace 20261211_1530): the weapon hand's grip (the left while hand 0's weapon is drawn in the left - a throwable in
-    // hand 0 is never the left-wielded item, so a throwable's snapshot reads the right as before). One load.
-    const bool gripOk = GetControllerGripPose(WeaponHandLeft() ? kLeftHand : kRightHand, grip);
+    // the throwing hand: the left for a vest throw (test vest-16) or while hand 0's weapon is drawn in the left (1.2 step 2 W5)
+    const bool gripOk = GetControllerGripPose((g_throwHandV || WeaponHandLeft()) ? kLeftHand : kRightHand, grip);
     float off[3] = { 0, 0, 0 };
     bool offOk = false;
     if (headOk && gripOk) {
@@ -638,6 +695,12 @@ void ThrowablePadByte(unsigned char* p)
     const double now = NowMs();
     const throwable::Params prm = ThrowableParams();
     g_padTid = static_cast<LONG>(GetCurrentThreadId());
+    {   // K3: the kick edge right after our throw / drop (multi-throw stars left alone)
+        const uint32_t r3 = *reinterpret_cast<const uint32_t*>(p) & kR3Bit;
+        const bool edge = r3 != 0 && g_prevR3 == 0;
+        g_prevR3 = r3;
+        if (edge && ThrowKickCut && !g_relMulti && ThrowableLaunchedWithin(kKickCutMs)) { InterlockedExchange(&g_kickCutReq, 1); }
+    }
 
     // ---- the game ----
     GameRead gr{};
@@ -697,6 +760,7 @@ void ThrowablePadByte(unsigned char* p)
         g_evalMs = now;
         g_evalThr = thr;
         g_evalType = type;
+        g_evalId = thr ? ThrowItemId(thr) : -1;
         if (!ok && !g_evalFault) {
             // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=no
             LOG("throwable: [THROWABLE] REFUSED - IsThrowable FAULT: the ItemType vfunc +0x%zX on item+%zu (the call "
@@ -750,7 +814,7 @@ void ThrowablePadByte(unsigned char* p)
     const XrPosef& hgrip = trigSwapped ? lgrip : rgrip;
     const float hipR = trigSwapped ? HolsterHipRadius : HolsterRHipRadius;
     HolsterHipCentre(trigSwapped ? 1 : 0, hc);
-    if (headOk && hgripOk) {
+    if (HolsterRHipEnable && headOk && hgripOk) {   // the belt zone is removed (2026-12-11): never "in the hip" while it is off
         // The right hip's frame: body-locked when the holster body-lock has it latched, else head-relative.
         const float hp[3] = { head.position.x, head.position.y, head.position.z };
         const float hq[4] = { head.orientation.x, head.orientation.y, head.orientation.z, head.orientation.w };
@@ -763,7 +827,28 @@ void ThrowablePadByte(unsigned char* p)
     } else {
         g_inHip = false;   // fails closed, as the holster: no pose, not in the zone
     }
-    in.rtInRHip = g_inHip;
+    // Test vest-16: a LEFT vest throw - the right trigger and the right hip play no part; the left grip is the trigger (below).
+    const int th = InterlockedCompareExchange(&g_throwHandV, 0, 0) ? 1 : 0;
+    {
+        static int s_histHand = 0;
+        if (th != s_histHand) { s_histHand = th; g_hist.Clear(); g_havePushed = false; }   // never one hand's path into the other's
+    }
+    if (th) { in.rt = 0.0f; }
+    in.rtInRHip = th ? false : g_inHip;
+    // The vest (vest.cpp): a throwable drawn from a vest slot by the RIGHT grip readies as R2 at the hip would, and the GRIP is its
+    // trigger - let go = thrown, let go back on the vest = put back. Only once the game shows the drawn item as the selected one.
+    {
+        uintptr_t vestEntry = 0;
+        bool vestZone = false;
+        if (VestThrowFeed(&vestEntry, &vestZone)) {
+            in.rtInRHip = in.rtInRHip || vestZone;
+            float sq = 0.0f;
+            if (thrSelected && gr.rawItem == vestEntry && GetControllerSqueeze(th ? kLeftHand : kRightHand, sq)) {
+                in.rtOk = true;
+                if (sq > in.rt) { in.rt = sq; }
+            }
+        }
+    }
 
     // Switch presses: D-pad right (weapon swap) / left (item swap) - the holster taps were OR'd into p above this call,
     // so the buttons word covers them and the real pad's own D-pad. Edges per bit, so a press still held when a re-ready
@@ -799,10 +884,10 @@ void ThrowablePadByte(unsigned char* p)
     // only at the let-go with the yaw in force then, so a stick turn mid-swing is not read as hand speed. Pushed only when
     // the pose changed (poses are located once per frame; the poll is ~3x faster).
     // step 2 W5, RUN LW1 fix (trace 20261211_1530): the WEAPON hand's history - the left grip while hand 0's weapon is drawn in the left
-    // (RUN LW1's left grip throws flew at the still right hand's 0.25 m/s). A hand change clears the ring, so the jump between the two
-    // hands is never read as speed. A throwable is never the left-wielded item, so its throws read the right as before. COST: one load.
+    // (RUN LW1's left grip throws flew at the still right hand's 0.25 m/s), or for a LEFT vest throw (test vest-16). A hand change
+    // clears the ring, so the jump between the two hands is never read as speed. COST: one load.
     static bool s_histLeft = false;
-    const bool histLeft = WeaponHandLeft();
+    const bool histLeft = WeaponHandLeft() || th != 0;
     if (histLeft != s_histLeft) {
         g_hist.Clear();
         g_havePushed = false;
@@ -878,8 +963,99 @@ void ThrowablePadByte(unsigned char* p)
             "L2 is let go; the filter goes inert once the decision is Idle.", kStateName[static_cast<int>(g_m.state())]);
     }
 
+    // ---- ACTIVATION (test vest-23) ----
+    {
+        const bool fuseType = thrSelected && (g_evalType == 25 || g_evalType == 26 || g_evalType == 28 || g_evalType == 29);
+        const bool explosive = fuseType && !NoFuse(g_evalId);
+        {
+            static int s_saidId = -1;
+            if (fuseType && !explosive && g_evalId != s_saidId) {
+                s_saidId = g_evalId;
+                // [PROBE: ARM] gate=none  site=HEADSET  log-only=yes - evidence that the no-fuse list ran (modloop F1)
+                LOG("throwable: [ARM] NO FUSE - item ID %d (type %d) is thrown as the game throws it: it lights in the air", g_evalId, g_evalType);
+            }
+        }
+        const bool held = explosive && (g_m.state() == throwable::State::Readying || g_m.state() == throwable::State::Readied);
+        InterlockedExchange(&g_armOwnV, held ? (th ? 2 : 1) : 0);
+        uintptr_t ve = 0;
+        bool vz = false;
+        const bool vestFed = VestThrowFeed(&ve, &vz);
+        // the activation press (B / D-pad left tap, ovr2xr.cpp, earlier in this same poll)
+        const LONG req = InterlockedExchange(&g_armReqV, 0);
+        if (req && held && (req - 1) == th && g_armAtMs == 0.0) {
+            g_armAtMs = now;
+            g_armTick = 0;
+            PulseController(th ? kLeftHand : kRightHand, 1.0f, 80);
+            LOG("throwable: [ARM] ACTIVATED in the %s hand - item ID %d, type %d, %.1f s countdown (let go to throw / drop it; it goes off in the hand "
+                "at 0)", th ? "LEFT" : "RIGHT", g_evalId, g_evalType, ThrowableArmFuseS);
+        }
+        if (g_armAtMs > 0.0 && g_m.state() == throwable::State::Readied) {
+            // Jay (vest-23): "Once activated, it cannot be unactivated by pick up or any other means." No put back on the vest / hip, and a
+            // weapon switch or a menu that would cancel it LETS IT GO at the hand instead (it goes off where it lands).
+            in.rtInRHip = false;
+            if (in.switchPress || in.menuBlocking) {
+                if (!g_armCookSaid) {
+                    LOG("throwable: [ARM] a %s while ACTIVATED - not cancelled: released at the hand", in.switchPress ? "weapon / item switch" : "menu / grab");
+                }
+                in.switchPress = false;
+                in.switchToThrowable = false;
+                in.menuBlocking = false;
+                in.rtOk = true;
+                in.rt = 0.0f;
+            }
+        }
+        if (g_armAtMs > 0.0) {
+            const double el = now - g_armAtMs;
+            const int tick = static_cast<int>(el / 1000.0);
+            if (tick > g_armTick && g_m.state() == throwable::State::Readied) {   // a tick each second, faster near the end
+                g_armTick = tick;
+                PulseController(th ? kLeftHand : kRightHand, 0.5f + 0.1f * tick, 30);
+            }
+            if (el >= ThrowableArmFuseS * 1000.0 && g_m.state() == throwable::State::Readied) {
+                in.rtOk = true;
+                in.rt = 0.0f;   // the grip "opens": the decision releases it right at the hand
+                if (!g_armCookSaid) {
+                    g_armCookSaid = true;
+                    LOG("throwable: [ARM] the countdown ran out IN THE %s HAND - released at the hand (it goes off there)", th ? "LEFT" : "RIGHT");
+                }
+            }
+        }
+        // an UNACTIVATED explosive let go = an inert drop: the decision sees the grip still held and a blocking menu (its safe cancel)
+        // until it is Idle; vest.cpp drops the item into the world with the hand's velocity once the throw layer is no longer busy
+        const bool gripDown = in.rt >= (g_armGripWas ? prm.trigRelease : prm.trigPress);
+        // (an explosive readied the game's way - R2 at the hip, not from the vest - is put away instead: it has no hand-held model to drop)
+        if (ThrowableRequireArm && held && !(vestFed && vz) && !(!vestFed && in.rtInRHip) && g_armAtMs == 0.0 && g_armGripWas &&
+            !gripDown && g_m.state() == throwable::State::Readied && !g_inertLatch) {
+            g_inertLatch = true;
+            if (vestFed) { InterlockedExchange(&g_inertReqV, th ? 2 : 1); }
+            LOG("throwable: [ARM] NOT ACTIVATED - the %s hand let go of type %d: cancelled, %s (no explosion)", th ? "LEFT" : "RIGHT",
+                g_evalType, vestFed ? "dropped as an inert item" : "put away");
+        }
+        g_armGripWas = gripDown;
+        if (g_inertLatch) {
+            if (g_m.state() == throwable::State::Idle) {
+                g_inertLatch = false;
+            } else {
+                in.rtOk = true;
+                in.rt = 1.0f;
+                in.menuBlocking = true;
+            }
+        }
+    }
+
     // ---- the decision ----
     const throwable::Step st = g_m.Update(in, prm);
+    if (st.ev == throwable::Event::Ready && g_armAtMs > 0.0) {
+        g_armAtMs = 0.0;
+        g_armCookSaid = false;
+        LOG("throwable: [ARM] *** a NEW throwable readied while the last activation was still open - cleared (it never carries over) ***");
+    }
+    if (g_armAtMs > 0.0 && (st.ev == throwable::Event::Cancel || st.ev == throwable::Event::CancelForSwitch || st.ev == throwable::Event::Lost)) {
+        g_armAtMs = 0.0;
+        g_armCookSaid = false;
+        LOG("throwable: [ARM] *** the GAME cancelled the activated throwable (%s) - it never left the hand; the countdown is lost ***",
+            st.ev == throwable::Event::Lost ? "lost" : "cancel");
+    }
 
     if (st.requestCancel) {
         InterlockedExchange(&g_cancelPending, 1);   // Task 4's Update detour carries it out on the game thread
@@ -1180,6 +1356,7 @@ void __fastcall SetStateHook(void* ctrl, int s)
         if (ok) {
             g_relTokenCtrl = ctrl;
             InterlockedExchange64(&g_relTokenMs, static_cast<LONG64>(now));
+            InterlockedExchange64(&g_relAppliedMs, static_cast<LONG64>(now));
         }
         CountCall(g_stSetState, ok);
         const LONG n = InterlockedIncrement(&g_nRelApplied);
@@ -1203,6 +1380,43 @@ void __fastcall SetStateHook(void* ctrl, int s)
 }
 
 // ---- launch +EEA9F0 (obj, vel, target). Once per thrown object, any actor (AI grenades / ThrowByActor included). ----
+    // Activation (test vest-23): the fuse = what is left of the countdown. The grenade family (Grenade / Mine / ProximityGrenade /
+    // DeveloperGrenade) keeps its fuse at +0x418 (ExplodeDelay, item +0x330): the launch's caller (+EEA828) arms the timer right AFTER the
+    // launch (+EEA9AC: vfunc +0x438 (-1) = "your own fuse"), so a write before the launch counts. Written only when it reads like a fuse
+    // (0.2 .. 30 s). The molotov family breaks on impact - untouched.
+    // 2026-12-16 (static read, WEAPONS F3): +0x430 / +0x400, written here before, are the blast's DamageRange (item +0x24C) and its copy for the
+    // sound: an activated grenade kept its own fuse and had a blast of as many metres as seconds were left.
+void ApplyArmFuse(uintptr_t o, void* obj, double now)
+{
+    if (g_armAtMs > 0.0) {
+        const double left = ThrowableArmFuseS - (now - g_armAtMs) / 1000.0;
+        const float fuse = static_cast<float>(left > 0.05 ? left : 0.05);
+        g_armAtMs = 0.0;
+        g_armCookSaid = false;
+        uintptr_t vt = 0;
+        float was418 = -1.0f;
+        bool wrote = false;
+        const char* fam = "not a grenade class - its own fuse / impact";
+        __try {
+            vt = *reinterpret_cast<const uintptr_t*>(o) - g_gd;
+            if (vt == 0x1793AC0 || vt == 0x1796438 || vt == 0x1798A18 || vt == 0x1790DB8) {
+                fam = "grenade family";
+                was418 = *reinterpret_cast<float*>(o + 0x418);
+                if (was418 >= 0.2f && was418 <= 30.0f) {
+                    *reinterpret_cast<float*>(o + 0x418) = fuse;
+                    wrote = true;
+                }
+            } else if (vt == 0x17971D8 || vt == 0x1797A20) {
+                fam = "molotov family - breaks on impact";
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { fam = "*** read FAULTED ***"; }
+        LOG("throwable: [ARM] LAUNCH of an ACTIVATED throwable: obj %p vtable gamedll+%llX (%s) | fuse +0x418 %.2f -> %s %.2f s",
+            obj, static_cast<unsigned long long>(vt), fam, was418, wrote ? "SET to" : "NOT written (left as the game's), left", fuse);
+    }
+}
+
+volatile LONG64 g_launchedNew = 0;   // for ThrowableTakeLaunched
+
 void __fastcall LaunchHook(void* obj, const float* vel, const float* target)
 {
     const uintptr_t o = reinterpret_cast<uintptr_t>(obj);
@@ -1229,6 +1443,9 @@ void __fastcall LaunchHook(void* obj, const float* vel, const float* target)
         g_origLaunch(obj, vel, target);
         return;
     }
+    InterlockedExchange64(&g_lastLaunchObj, static_cast<LONG64>(o));   // the live-object scan leaves it alone for its first 400 ms
+    InterlockedExchange64(&g_lastLaunchMs, static_cast<LONG64>(now));
+    InterlockedExchange64(&g_launchedNew, static_cast<LONG64>(o));
     // The local player's object. Ours only with every check below; otherwise named and passed through.
     throwable::Vec3 sp{}, sv{};
     double age = -1.0;
@@ -1261,14 +1478,19 @@ void __fastcall LaunchHook(void* obj, const float* vel, const float* target)
     const float start[3] = { sp.x + thrown[0] * k, sp.y + thrown[1] * k, sp.z + thrown[2] * k };
     const float dx = start[0] - gamePos[0], dy = start[1] - gamePos[1], dz = start[2] - gamePos[2];
     const float gap = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (!why && gap > kMaxStartGapM) {
+    // Test vest-23b: a LEFT-hand throw spawns at the game's RIGHT-hand point - both arms' span apart (the left throw at 15:34:23 was 1.0+ m
+    // and refused, so it left from the right side with the game's own lob): twice the bound for the left hand.
+    const float gapLimit = InterlockedCompareExchange(&g_throwHandV, 0, 0) ? 2.0f * kMaxStartGapM : kMaxStartGapM;
+    if (!why && gap > gapLimit) {
         // Ruling R20: the hand is within arm's reach of the game's own spawn point; further = a wrong frame (Task 3 C6).
         // A live grenade must never appear away from the player - the WHOLE override is refused (no move, our velocity
         // dropped), the game's own lob runs.
-        why = "the hand's start is more than 1.0 m from the game's spawn point (wrong world frame?) - no move, no velocity";
+        why = "the hand's start is further than the limit from the game's spawn point (wrong world frame?) - no move, no velocity";
         InterlockedExchange64(&g_relTokenMs, 0);
     }
     if (why) {
+        // an activated throwable refused here still gets its countdown's fuse (and the activation never leaks into the next item)
+        if (tokenOk) { ApplyArmFuse(o, obj, now); }
         CountCall(g_stLaunch, false);
         const LONG n = InterlockedIncrement(&g_nLaunchLocalNotTaken);
         // [PROBE: THROWABLE] gate=throwable_hand_enable  site=HEADSET  log-only=no
@@ -1282,6 +1504,7 @@ void __fastcall LaunchHook(void* obj, const float* vel, const float* target)
         return;
     }
     InterlockedExchange64(&g_relTokenMs, 0);   // one launch per release
+    ApplyArmFuse(o, obj, now);
     const bool moved = MoveObject(o, start);
     float back1[3] = {}, back2[3] = {};
     const bool b1 = ReadObjPos(o, back1);      // ruling R20: what SetWorldPosition left, read back
@@ -1744,6 +1967,27 @@ void __fastcall FlightHook(void* obj, char again)
 void __fastcall UpdateHook(void* ctrl, float dt)
 {
     void* const local = g_localCtrl;
+    if (ctrl != nullptr && ctrl == local && g_kickCutReq && InterlockedExchange(&g_kickCutReq, 0)) {
+        const int st = ReadCtrlState(reinterpret_cast<uintptr_t>(ctrl));
+        static LONG s_cut = 0, s_not = 0;
+        // test 8: g_relTokenMs is spent (0) by the launch, so every kick read "not launched yet" - the kept release time instead
+        const LONG64 rel = InterlockedCompareExchange64(&g_relAppliedMs, 0, 0);
+        const LONG64 lau = InterlockedCompareExchange64(&g_lastLaunchMs, 0, 0);
+        const bool leftHand = rel != 0 && lau >= rel;   // the object launched AFTER the latest release
+        if (st >= 3 && st <= 5 && leftHand) {
+            int sb = -1, sa = -1, ab = 0, bb = 0, rb = -1, ra = -1;
+            const bool ok = DoCancel(reinterpret_cast<uintptr_t>(ctrl), &sb, &sa, &ab, &bb, &rb, &ra);
+            // [PROBE: THROWABLE] gate=throw_kick_cut  site=HEADSET  log-only=no
+            LOG("throwable: [THROWABLE] KICK CUT THE PUT-AWAY #%ld %s - the kick was pressed after our throw / drop: controller state %d -> %d "
+                "(the game's restore run, restored [+0x7C] %d -> %d) - the kick is free now, not in ~1.4 s | ctrl %p",
+                InterlockedIncrement(&s_cut), ok ? "done" : "*** FAULTED ***", sb, sa, rb, ra, ctrl);
+        } else {
+            // [PROBE: THROWABLE] gate=throw_kick_cut  site=HEADSET  log-only=yes
+            LOG("throwable: [THROWABLE] KICK CUT NOT NEEDED #%ld - the kick was pressed after our throw / drop, the controller is "
+                "in state %d%s", InterlockedIncrement(&s_not), st,
+                st >= 3 && st <= 5 ? " - but the latest release has not launched yet: left alone" : " (the put-away is over)");
+        }
+    }
     if (ctrl != nullptr && ctrl == local && ThrowableTakeCancelRequest()) {
         // Ruling R22: set-state 0 is read for states 1-2 only (INV-563); mid-release (3-5) the request is dropped - the
         // throw completes - and named. -2 = the state read faulted.
@@ -2106,6 +2350,64 @@ bool ThrowableHoldsL2()
 bool ThrowableHookSelected()
 {
     return g_hookSel != 0;
+}
+
+bool ThrowableObjMove(uintptr_t obj, const float p[3]) { return g_setWorldPos && obj && MoveObject(obj, p); }
+bool ThrowableObjLaunched(uintptr_t obj)
+{
+    __try { return *reinterpret_cast<const volatile unsigned char*>(obj + kObjLaunched) != 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+uintptr_t ThrowableTakeLaunched() { return static_cast<uintptr_t>(InterlockedExchange64(&g_launchedNew, 0)); }
+// Static read 2026-12-16 of the loaded build (the vtables above): +0x3B2 = it has gone off, +0x41C = its timer was set, +0x41E =
+// ScheduleExplodeAfterContact (the timer starts at the first contact), +0x418 = ExplodeDelay (< 0 = none).
+int ThrowableCharge(void* obj)
+{
+    const uintptr_t o = reinterpret_cast<uintptr_t>(obj);
+    if (!o || !g_gd) { return -1; }
+    __try {
+        const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(o) - g_gd;
+        const bool breaks = vt == 0x17971D8 || vt == 0x1797A20, prox = vt == 0x1798A18;
+        if (!breaks && !prox && vt != 0x1793AC0 && vt != 0x1796438 && vt != 0x1790DB8) { return -1; }
+        const auto b = [o](int at) { return *reinterpret_cast<const volatile unsigned char*>(o + at) != 0; };
+        if (!b(static_cast<int>(kObjLaunched)) || b(0x3B2)) { return 0; }
+        if (breaks) { return 2; }
+        if (prox) { return 3; }
+        return (b(0x41C) || b(0x41E)) && *reinterpret_cast<const volatile float*>(o + 0x418) >= 0.0f ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+// vfunc +0x438 of Grenade / Mine / DeveloperGrenade = +EDE8C0 (obj, seconds): drops the scheduled explosion and schedules it anew (IGSObject::
+// CallMethodIn), as the game does itself at a contact. Only that very function is called.
+bool ThrowableGoOffIn(void* obj, float s)
+{
+    if (ThrowableCharge(obj) != 1 || !(s >= 0.0f && s <= 30.0f)) { return false; }
+    __try {
+        const uintptr_t f = *reinterpret_cast<const uintptr_t*>(*reinterpret_cast<const uintptr_t*>(obj) + 0x438);
+        if (f != g_gd + 0xEDE8C0) { return false; }
+        reinterpret_cast<void(__fastcall*)(void*, float)>(f)(obj, s);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool ThrowableArmed() { return g_armAtMs > 0.0; }
+bool ThrowableJustLaunched(uintptr_t obj)
+{
+    return obj && static_cast<uintptr_t>(InterlockedCompareExchange64(&g_lastLaunchObj, 0, 0)) == obj &&
+           NowMs() - static_cast<double>(InterlockedCompareExchange64(&g_lastLaunchMs, 0, 0)) < 400.0;
+}
+
+bool ThrowableLaunchedWithin(double ms)
+{
+    const LONG64 at = InterlockedCompareExchange64(&g_lastLaunchMs, 0, 0);
+    return at > 0 && NowMs() - static_cast<double>(at) < ms;
+}
+
+void ThrowableArmPress(int hand) { InterlockedExchange(&g_armReqV, hand ? 2 : 1); }
+bool ThrowableArmOwns(int hand) { return InterlockedCompareExchange(&g_armOwnV, 0, 0) == (hand ? 2 : 1); }
+int ThrowableTakeInertDrop() { return static_cast<int>(InterlockedExchange(&g_inertReqV, 0)) - 1; }
+
+void ThrowableSetHand(int hand)
+{
+    InterlockedExchange(&g_throwHandV, hand ? 1 : 0);
 }
 
 bool ThrowableBusy()

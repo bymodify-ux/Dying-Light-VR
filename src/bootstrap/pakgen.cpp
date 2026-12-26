@@ -2040,11 +2040,19 @@ void EarlyCheck(const char* via, const char* name)
 const char* SkillPatchRedirect(const char* name, const char* via);
 void SkillPatchRedirectFailed(const char* name, const char* via);
 bool SkillPatchWanted();
+// dlxoverlay.cpp (DLX layer 3): the overlay's redirect - asked first, so a DW\dlx\overlay file wins over the built-in patches.
+const char* DlxOverlayRedirect(const char* name, const char* via);
+void DlxOverlayRedirectFailed(const char* name, const char* via);
+bool DlxOverlayWanted();
 namespace {
 
 bool HookFileOpen(void* self, const char* name, int mode, int flags)
 {
     EarlyCheck("fs::file::open", name);
+    if (const char* alt = DlxOverlayRedirect(name, "fs::file::open")) {
+        if (g_realFileOpen(self, alt, mode, flags)) { return true; }
+        DlxOverlayRedirectFailed(name, "fs::file::open");
+    }
     if (const char* alt = SkillPatchRedirect(name, "fs::file::open")) {
         if (g_realFileOpen(self, alt, mode, flags)) { return true; }
         SkillPatchRedirectFailed(name, "fs::file::open");
@@ -2055,6 +2063,10 @@ bool HookFileOpen(void* self, const char* name, int mode, int flags)
 bool HookCachedOpen(void* self, const char* name, int mode, int flags)
 {
     EarlyCheck("fs::cachedrdfile::open", name);
+    if (const char* alt = DlxOverlayRedirect(name, "fs::cachedrdfile::open")) {
+        if (g_realCachedOpen(self, alt, mode, flags)) { return true; }
+        DlxOverlayRedirectFailed(name, "fs::cachedrdfile::open");
+    }
     if (const char* alt = SkillPatchRedirect(name, "fs::cachedrdfile::open")) {
         if (g_realCachedOpen(self, alt, mode, flags)) { return true; }
         SkillPatchRedirectFailed(name, "fs::cachedrdfile::open");
@@ -2065,6 +2077,10 @@ bool HookCachedOpen(void* self, const char* name, int mode, int flags)
 void* HookFsOpen(const char* name, int mode, int flags)
 {
     EarlyCheck("fs::open", name);
+    if (const char* alt = DlxOverlayRedirect(name, "fs::open")) {
+        if (void* f = g_realFsOpen(alt, mode, flags)) { return f; }
+        DlxOverlayRedirectFailed(name, "fs::open");
+    }
     if (const char* alt = SkillPatchRedirect(name, "fs::open")) {
         if (void* f = g_realFsOpen(alt, mode, flags)) { return f; }
         SkillPatchRedirectFailed(name, "fs::open");
@@ -2080,7 +2096,7 @@ void InstallEarlyEyeSizeHook()
 {
     // skill_unlock (skillpatch.cpp) needs the same open hooks: installed for either; early_eye_size's own work runs only when it is
     // wanted AND its attach write completed (g_earlyActive).
-    const bool skill = SkillPatchWanted();
+    const bool skill = SkillPatchWanted() || DlxOverlayWanted();   // the DLX overlay rides on the same hooks
     if (!g_earlyWanted && !skill) { return; }   // the reason is the routing's "same-launch eye size" line
     if (g_earlyWanted && !g_earlyMthLen) {
         // [PROBE: PAKGEN] gate=early_eye_size (default ON; dlvr\early_eye_size_off.txt = off)  site=FLAT  log-only=yes

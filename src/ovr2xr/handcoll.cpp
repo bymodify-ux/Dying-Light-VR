@@ -62,6 +62,12 @@ namespace dlvr {
 //      SHAPECHECK also needs body_grab=1 (its hitbox walk). Was compiled default 0 - Tier C until Jay verifies it in the headset.
 //      SHIPS ON since 2026-11-03 (Jay picked "Hand collision" for the tester package).
 bool  HandCollision = true;
+// [DEP: hand_collision_heavy] required-for=Round B (physics combat plan, Jay 2026-12-12: "This should apply to the large zombies as well
+//      ... let's make them physically relevant"): the enemies the game does NOT let the player grapple (CanApplyNageWaza false -
+//      demolishers, brutes, volatiles...) are tracked too, as HEAVY: the hand stops on them, strikes and impacts land on them, a grip
+//      on them only staggers. Their bones are ragdoll_ai.phx's (ragdoll_ai_ram.phx includes it, Mass 150; ragdoll_ai_armored.phx has
+//      the same bones capitalised - Build tries both). tree=FEATURE. 0 = grapple-able enemies only, as before Round B.
+bool  HandCollisionHeavy = true;
 // [DEP: hand_collision_buzz_amp] required-for=the contact pulse's strength 0..1 (HandCollisionBuzzAmp). Start value = the two-hand
 //      grip's 0.5 (INV-501) - Tier D. tree=INERT at hand_collision=0.
 float HandCollisionBuzzAmp = 0.5f;
@@ -103,11 +109,11 @@ constexpr size_t    kVisShiftOff = 836;           // vis float: the shift along 
 constexpr size_t    kVisLeanOff = 800;            // vis float: the lean (BodyVis slot 312)
 constexpr uintptr_t kVtZombieAiVisRva = 0x1810608, kVtHumanAiVisRva = 0x1521CF0, kVtBodyVisRva = 0x1808A38;   // Steam, labels only
 
-constexpr int    kMaxTracked = 6;
+constexpr int    kMaxTracked = 8;   // Round B: 6 -> 8 (heavy enemies tracked too)
 constexpr int    kMaxResults = 512;              // level-query results examined per query - all of them (review F2: HC1 saw 35; the
                                                  // engine returns them in spatial order, not by distance - ida/hc31_en)
 constexpr int    kMaxCand = 32;                  // live grapple-able candidates ranked per query
-constexpr float  kQueryRadiusM = 2.5f;
+constexpr float  kQueryRadiusM = 3.0f;   // Round B: 2.5 -> 3.0 (a kick / sweep reaches past the arms)
 constexpr double kQueryEveryS = 0.10;
 constexpr double kShoulderMaxAgeS = 0.5;         // review F8: shoulders older than this (no tail solve) are not queried around
 // INV-9, review F1: one cap PER LINE KIND, so a chatty kind cannot silence the others (HC1: VISADJ spent a shared 200 and the last
@@ -198,6 +204,7 @@ struct Tracked {
     hc::WorldShape w[kNumBones];
     bool posed[kNumBones];
     bool seen;                   // returned by the last level query
+    bool heavy;                  // Round B: the game does not let the player grapple it (CanApplyNageWaza false)
     double since;
     long touches;
     float dist;                  // root element to the shoulders at the last query, m (-1 = not readable)
@@ -302,6 +309,19 @@ bool CallElemId(void* ai, const char* name, int* out)
 {
     __try { *out = g_elemId(ai, name); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// Round B: ragdoll_ai_armored.phx names the same bones capitalised ("L_Upperarm", "Pelvis") - try that spelling too.
+bool AltElemId(void* ai, const char* name, int* out)
+{
+    char alt[32];
+    size_t i = 0;
+    for (; name[i] && i + 1 < sizeof(alt); ++i) {
+        const char c = name[i];
+        const bool start = i == 0 || name[i - 1] == '_';
+        alt[i] = (start && c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : c;
+    }
+    alt[i] = 0;
+    return CallElemId(ai, alt, out) && *out >= 0;
 }
 const char* CallElemName(void* ai, int e)
 {
@@ -491,7 +511,7 @@ bool Build(void* ai, Tracked* t, char* skipped, size_t cap)
         int e = -1;
         float ext[6] = {}, m[12] = {}, mn[3], mx[3];
         hc::LocalShape s{};
-        if (!CallElemId(ai, kBones[d].name, &e) || e < 0) {
+        if ((!CallElemId(ai, kBones[d].name, &e) || e < 0) && !AltElemId(ai, kBones[d].name, &e)) {
             why = "no such element";
         } else if (!CallExtents(ai, e, ext)) {
             why = "extents faulted";
@@ -638,8 +658,10 @@ void ShapeCheckTick(double now, void* playerGso)
             // Nearest-centre pairing mis-paired on a whole-body offset (#1: spine1 -> a hand, head + spine3 -> one body).
             const int body = w.t.def[k];
             int best = -1;
-            for (int j = 0; j < nh && best < 0; ++j) {
-                if (hb[j].body == body && hb[j].shape == want) { best = j; }
+            // A body may have more than one hitbox of a kind (S1, test 43: body 1 has two spheres; the FIRST was compared, a false 107-137 mm
+            // on spine1 - [BODYMAP] on the same enemy at rest reads 1 mm): the one nearest ours is its own.
+            for (int j = 0; j < nh; ++j) {
+                if (hb[j].body == body && hb[j].shape == want && (best < 0 || Dist3(c, hb[j].c) < Dist3(c, hb[best].c))) { best = j; }
             }
             if (best < 0) {
                 // [PROBE: HANDCOLL] gate=hand_collision  site=HEADSET  log-only=yes
@@ -691,7 +713,7 @@ void Query(void* player, double now)
     const int hits = static_cast<int>(g_vec.count);
     const int n = hits < kMaxResults ? hits : kMaxResults;
     int humans = 0, refusedGrapple = 0, ranked = 0, notRanked = 0;
-    struct Cand { void* ai; uintptr_t vt; float d; };
+    struct Cand { void* ai; uintptr_t vt; float d; bool heavy; };
     Cand cand[kMaxCand];
     int nc2 = 0;
     // pass 1 (review F2): EVERY result - mark the tracked ones seen with their distance, rank the new live grapple-able ones
@@ -715,10 +737,10 @@ void Query(void* player, double now)
         bool ok = false, can = false;
         const char* why = "";
         CallCanGrapple(obj, &ok, &can, &why);
-        if (!ok || !can) { ++refusedGrapple; continue; }
+        if (!ok || !can) { ++refusedGrapple; if (!ok || !HandCollisionHeavy) { continue; } }
         const float d = RootDist(obj, c);
         if (nc2 < kMaxCand) {
-            cand[nc2++] = { obj, vt, d < 0.0f ? 1.0e30f : d };
+            cand[nc2++] = { obj, vt, d < 0.0f ? 1.0e30f : d, !can };
             ++ranked;
         } else {
             ++notRanked;
@@ -772,6 +794,7 @@ void Query(void* player, double now)
         t.since = now;
         t.dist = cand[ci].d >= 1.0e29f ? -1.0f : cand[ci].d;
         t.minXZ = -1.0f;
+        t.heavy = cand[ci].heavy;
         GapSample(player, t);
         ++g_nt;
         Pose(&t);
@@ -782,10 +805,11 @@ void Query(void* player, double now)
                                vis && ReadPtr(reinterpret_cast<uintptr_t>(vis), &visVt);
             // [PROBE: HANDCOLL] gate=hand_collision  site=FLAT  log-only=yes
             LOG("handcoll: [HANDCOLL] TRACK + enemy %p id %d (vftable gamedll+%llX%s, vis %s) - %d shapes from ragdoll_ai.phx%s%s | "
-                "root %.2f m from the shoulders (rank %d of %d candidates) | GAP %.2f m (body centres, horizontal) | %d tracked",
+                "root %.2f m from the shoulders (rank %d of %d candidates) | GAP %.2f m (body centres, horizontal) | %d tracked%s",
                 obj, t.id, static_cast<unsigned long long>(vt - g_gd), vt - g_gd == g_rHumanAiVt ? " = HumanAI" : "",
                 okVis ? VisLabel(visVt) : "unreadable", t.n, skipped[0] ? ", skipped: " : "", skipped,
-                static_cast<double>(t.dist), ci + 1, nc2, static_cast<double>(t.bodyXZ), g_nt);
+                static_cast<double>(t.dist), ci + 1, nc2, static_cast<double>(t.bodyXZ), g_nt,
+                t.heavy ? " | HEAVY (not grapple-able: strikes / impacts / grips stagger only)" : "");
         }
     }
     if ((q == 1 || (n < hits && InterlockedIncrement(&g_nTruncSaid) == 1) || (notRanked > 0 && InterlockedIncrement(&g_nUnrankedSaid) == 1))
@@ -1140,6 +1164,56 @@ bool HandCollisionArmTip(int armIdx, float out[3])
 }
 
 // The zombie close approach (spec 2026-10-31-zombie-close-approach-and-grab-intent §2). COST: one pointer-sized load.
+int HandCollisionHumanArms(EnemyArms* out, int max)
+{
+    if (!HandCollision || !out || max <= 0 || GetCurrentThreadId() != g_tickThread) { return 0; }
+    int k = 0;
+    for (int i = 0; i < g_nt && k < max; ++i) {
+        const Tracked& t = g_t[i];
+        if (!t.ai || t.vt - g_gd != g_rHumanAiVt) { continue; }
+        EnemyArms& e = out[k];
+        e = EnemyArms{};
+        e.ai = t.ai;
+        e.id = t.id;
+        float fore[2][2][3] = {};   // [side][0 = forearm a, 1 = forearm b]
+        bool haveFore[2] = {}, haveHand[2] = {};
+        for (int s = 0; s < t.n && e.n < 6; ++s) {
+            const int d = t.def[s];
+            if (d < 4 || d > 9 || !t.posed[s]) { continue; }   // kBones 4..9 = the arms
+            const hc::WorldShape& w = t.w[s];
+            for (int c = 0; c < 3; ++c) { e.a[e.n][c] = w.a[c]; e.b[e.n][c] = w.b[c]; }
+            e.r[e.n] = w.r;
+            ++e.n;
+            const int side = (d & 1) ? 0 : 1;   // odd kBones index = r_*
+            if (d == 6 || d == 7) {
+                for (int c = 0; c < 3; ++c) { fore[side][0][c] = w.a[c]; fore[side][1][c] = w.b[c]; }
+                haveFore[side] = true;
+            } else if (d == 8 || d == 9) {
+                for (int c = 0; c < 3; ++c) { e.hand[side][c] = 0.5f * (w.a[c] + w.b[c]); }
+                haveHand[side] = true;
+            }
+        }
+        for (int side = 0; side < 2; ++side) {
+            if (!haveFore[side] || !haveHand[side]) { continue; }
+            // the forearm end farther from the hand is the elbow
+            float da = 0.0f, db = 0.0f;
+            for (int c = 0; c < 3; ++c) {
+                const float x = fore[side][0][c] - e.hand[side][c], y = fore[side][1][c] - e.hand[side][c];
+                da += x * x; db += y * y;
+            }
+            const float* elbow = da > db ? fore[side][0] : fore[side][1];
+            float v[3], n2 = 0.0f;
+            for (int c = 0; c < 3; ++c) { v[c] = e.hand[side][c] - elbow[c]; n2 += v[c] * v[c]; }
+            if (n2 > 1e-6f) {
+                const float inv = 1.0f / std::sqrt(n2);
+                for (int c = 0; c < 3; ++c) { e.foreDir[side][c] = v[c] * inv; }
+            }
+        }
+        if (e.n > 0) { ++k; }
+    }
+    return k;
+}
+
 void* HandCollisionPlayer()
 {
     return *static_cast<void* volatile*>(&g_player);
@@ -1149,6 +1223,61 @@ bool HandCollisionObjectId(void* obj, int* out)
 {
     if (!obj || !out || !g_getId) { return false; }
     return CallGetId(static_cast<char*>(obj) + kGsoOff, out);
+}
+
+// ---- Round B (physics combat plan): the tracked enemies' bodies for impact.cpp / bodycombat.cpp / pushgrab's live grip ----
+int HandCollisionEnemyBodies(EnemyBody* out, int max)
+{
+    if (!HandCollision || !out || max <= 0 || GetCurrentThreadId() != g_tickThread) { return 0; }
+    int k = 0;
+    for (int i = 0; i < g_nt && k < max; ++i) {
+        const Tracked& t = g_t[i];
+        if (!t.ai) { continue; }
+        EnemyBody& e = out[k];
+        e.ai = t.ai;
+        e.id = t.id;
+        e.heavy = t.heavy;
+        e.n = 0;
+        for (int s = 0; s < t.n && e.n < kEnemyBodyShapes; ++s) {
+            if (!t.posed[s]) { continue; }
+            const hc::WorldShape& w = t.w[s];
+            for (int c = 0; c < 3; ++c) { e.a[e.n][c] = w.a[c]; e.b[e.n][c] = w.b[c]; }
+            e.r[e.n] = w.r;
+            e.bone[e.n] = t.def[s];
+            ++e.n;
+        }
+        if (e.n > 0) { ++k; }
+    }
+    return k;
+}
+const char* HandCollisionBoneName(int bone) { return bone >= 0 && bone < kNumBones ? kBones[bone].name : "?"; }
+bool HandCollisionBoneWorld(void* ai, int id, int bone, float m12[12])
+{
+    if (!HandCollision || !ai || !m12 || bone < 0 || bone >= kNumBones || GetCurrentThreadId() != g_tickThread) { return false; }
+    for (int i = 0; i < g_nt; ++i) {
+        const Tracked& t = g_t[i];
+        if (t.ai != ai || t.id != id) { continue; }
+        for (int s = 0; s < t.n; ++s) {
+            if (t.def[s] == bone) { return CallWorld(ai, t.elem[s], m12) && Finite3(&m12[0]) && Finite3(&m12[4]) && Finite3(&m12[8]); }
+        }
+        return false;
+    }
+    return false;
+}
+int HandCollisionHeavyOf(void* ai)
+{
+    if (!ai || GetCurrentThreadId() != g_tickThread) { return -1; }
+    for (int i = 0; i < g_nt; ++i) { if (g_t[i].ai == ai) { return g_t[i].heavy ? 1 : 0; } }
+    return -1;
+}
+bool HandCollisionWorldPos(void* obj, float out[3])
+{
+    if (!obj || !out || g_resolved != 1) { return false; }
+    if (g_worldPos && CallWorldPos(obj, out) && Finite3(out)) { return true; }
+    float m[12] = {};
+    if (!CallWorld(obj, 0, m)) { return false; }
+    out[0] = m[3]; out[1] = m[7]; out[2] = m[11];
+    return Finite3(out);
 }
 
 }  // namespace dlvr

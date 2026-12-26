@@ -57,6 +57,27 @@ bool ThrowableHookSelected();
 // the latest scePad poll; false while throwable_hand_enable=0 and nothing is in flight). The melee throw (throw_enable)
 // and the VR swing (melee_swing_mode=2) do not trigger while it is true. One volatile load - any thread.
 bool ThrowableBusy();
+// Test vest-16: which hand throws (0 right, 1 left) - the vest sets it at a draw and back to 0 at the end. The let-go grip, the hand
+// history (the throw's speed and direction) and the release point follow that hand. Any thread.
+void ThrowableSetHand(int hand);
+// Activation (test vest-23). Pad thread: the activation button for `hand` (0 right / 1 left); does that hand hold a readied explosive
+// (the button is the activation's then)? Game thread: an unactivated let-go to drop inert - its hand, -1 = none (taken once).
+extern bool  ThrowKickCut;          // throw_kick_cut (K3, hidden)
+extern bool  ThrowableRequireArm;   // throwable_require_arm
+extern float ThrowableArmFuseS;     // throwable_arm_fuse_s
+void ThrowableArmPress(int hand);
+bool ThrowableArmed();
+bool ThrowableJustLaunched(uintptr_t obj);                   // launched by the local player in the last 400 ms (its thrower's hand is still on it)                                       // an activated throwable is still in the hand (its countdown runs)
+bool ThrowableLaunchedWithin(double ms);                     // any object of the local player's
+bool ThrowableObjMove(uintptr_t obj, const float p[3]);      // a live projectile moved (IControlObject::SetWorldPosition). Game thread.
+// F3 (WEAPONS, weaponflight.cpp). What a thrown object is now: -1 = no explosive class, 0 = an explosive that will not go off by itself (not launched,
+// no fuse, or gone off already), 1 = live, its fuse can be set, 2 = live, breaks on touch, 3 = live, goes by a trigger of its own.
+int ThrowableCharge(void* obj);
+bool ThrowableGoOffIn(void* obj, float s);                   // a charge of kind 1: its class's own "go off in s seconds" (the old fuse is dropped). Game thread.
+uintptr_t ThrowableTakeLaunched();                           // the last object the local player launched, told once (0 = none new)
+bool ThrowableObjLaunched(uintptr_t obj);                    // a throwable object's launched byte (+0x3B0)
+bool ThrowableArmOwns(int hand);
+int ThrowableTakeInertDrop();
 
 // The decision's parameters with the live settings applied (Task 4's ThrownVelocity call uses the same values).
 throwable::Params ThrowableParams();

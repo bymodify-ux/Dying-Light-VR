@@ -414,6 +414,20 @@ static void helper_radius_clamped()
     CHECK(HelperPlan(true, NAN, orig, orig, nullptr, out) == 0);     // a bad value = the game's
 }
 
+static void gun_bash()
+{
+    const auto B = [](float into, float hand, float arm, float kg) { return dlvr::pushgrab::ClassifyBash(into, hand, arm, kg, 1.0f, 1.2f, 2.5f, 3.5f); };
+    CHECK(B(1.1f, 1.1f, 1.1f, 4.0f).tier == dlvr::pushgrab::PushTier::None);                                   // a heavy gun laid on somebody is no shove
+    CHECK(B(4.0f, 4.0f, 0.2f, 4.0f).tier == dlvr::pushgrab::PushTier::None);                                   // running into somebody is not the arm
+    CHECK(B(1.3f, 1.3f, 1.3f, 0.0f).tier == dlvr::pushgrab::PushTier::Shove && !B(1.3f, 1.3f, 1.3f, 0.0f).hard);   // no weight known: the bare hand
+    CHECK(!B(1.8f, 1.8f, 1.8f, 0.3f).hard && B(1.8f, 1.8f, 1.8f, 4.0f).hard);                  // the same push, a pistol and a rifle
+    CHECK(B(2.4f, 2.4f, 2.4f, 4.0f).tier == dlvr::pushgrab::PushTier::KnockDown && B(2.4f, 2.4f, 2.4f, 0.3f).tier == dlvr::pushgrab::PushTier::Shove);
+    CHECK(std::fabs(B(2.0f, 2.0f, 2.0f, 40.0f).speed - 3.0f) < 1e-4f);                         // at most x1.5
+    CHECK(B(2.0f, 0.2f, 0.1f, 1.0f).tier == dlvr::pushgrab::PushTier::Shove);                                  // the gun swung by the wrist: its own turn counts
+    CHECK(B(-2.0f, -2.0f, 2.0f, 4.0f).tier == dlvr::pushgrab::PushTier::None);                                 // pulled away
+    CHECK(B(NAN, 0.0f, 0.0f, 1.0f).tier == dlvr::pushgrab::PushTier::None);
+}
+
 int main()
 {
     helper_shrinks_from_the_games_value();
@@ -460,6 +474,7 @@ int main()
     break_free_then_release_ends_once();
     regrip_after_break_free_needs_new_press();
     throw_vs_drop();
+    gun_bash();
     if (g_fail == 0) { std::printf("pushgrab_logic_test: ALL PASS\n"); }
     else { std::printf("pushgrab_logic_test: %d FAILURE(S)\n", g_fail); }
     return g_fail;

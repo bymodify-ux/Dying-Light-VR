@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "../common/padlayout_logic.h"
 #include "launcher_mode.h"
 #include "launcher_release.h"
 #include "launcher_schema.h"
@@ -42,6 +43,10 @@ struct Snapshot {
     int aaDefault = 0;
     std::string gpuName, vdAdvice;
     bool havePrevious = false;
+    std::string headsetName;            // "Valve Steam Frame": the last headset SteamVR saw on this PC; "" = not known
+    padlayout::Guess headsetGuess;      // the controllers that usually go with it
+    padlayout::Layout seenLayout = padlayout::kAuto;   // the controllers the mod last saw in the hands (dlvr/headset.txt)
+    std::string runtimeName;            // the PC's VR program (OpenXR): SteamVR, Meta Link, Virtual Desktop ...
 };
 
 struct Result {
@@ -76,6 +81,7 @@ public:
     static void CleanupOldExe();        // a left-over DyingLightVR_Launcher.old.exe is deleted (OnStartStep)
 
 private:
+    void DetectHeadset();               // read-only: SteamVR's own settings file, the OpenXR registry value, dlvr/headset.txt
     bool Stage(std::string* why);       // extract + verify the release into a temp folder (Review Focus 5)
     Result RunPlan(const std::vector<LAction>& plan, const char* what, bool recheck);
     Result LeaveCoop();                 // takes Launch Flat's files out of play again (Mode::FlatCoop -> Mode::Flat); ok in any other mode

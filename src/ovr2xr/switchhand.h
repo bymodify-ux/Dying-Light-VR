@@ -6,6 +6,8 @@
 
 namespace dlvr {
 
+extern bool SwitchUseByHand;   // switch_use_by_hand - DEFAULT ON: a grip inside a switch that has no handle (the school keys' wardrobe) runs the game's own use
+
 // HUD thread, from looting.cpp's NearbyHook beside FuseHandOnNearby (every call): offers the gathered PhysicalSwitchDI /
 // PhysicalSwitchDayTime objects to the game thread and returns true when the game's current pick is a switch this feature is READY
 // on and that the game would offer now (Publishable) -> the caller applies the game's own null pick. Otherwise false: the game's

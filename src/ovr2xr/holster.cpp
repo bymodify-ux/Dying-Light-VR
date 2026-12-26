@@ -3,12 +3,22 @@
 // 2026-09-30, was on release) and that press never reaches the game as R1 (jump). Haptic pulse on zone entry and
 // on the switch. The zone/press logic is holster_logic.h (unit-tested); this file does the side effects.
 #include "holster.h"
+#include "vest.h"   // VestEnable - the vest replaces the left-chest heal zone
 
 #include "armfit.h"   // ArmFitRestHand - holster_hip_from_calib's resting hand
 #include "calibscreen.h"   // CalibPosture - [BODYCAP]'s p section (read only, trace 20261120_1044)
 #include "controllers.h"
 #include "headpose.h"
+#include "handpass.h"         // HandPassKeepsPress, HandPassOtherHolds - WEAPONS HP3; GripPlaceGivesWay - WEAPONS WP2
+#include "gripclaim_logic.h"  // gripclaim::kPouch / kSatchel - WEAPONS WP2
+#include "quietlog_logic.h"   // WEAPONS WP5: the zone edges counted, the window once a minute
 #include "holster_logic.h"
+#include "holsterbuzz_logic.h"   // a holster buzzes for a hand that is held there, not for one that passes
+#include "gripfirst_logic.h"  // PHYSICS N4
+#include "gravglove.h"        // GravGlovePointed - PHYSICS GV1
+#include "gravglove_logic.h"  // glove::BeforeSatchel - PHYSICS GV1
+#include "headwear.h"         // HeadWearAtOwn - PHYSICS N4
+#include "propopen.h"         // PropOpenUnderNow - PHYSICS N4
 #include "holster_flip.h"      // the sides swapped while a gun is wielded LEFT (F5b stage 3, trace 20261212_1240)
 #include "pivotfit_logic.h"   // the learned pivot (plan 2026-11-20-holster-pivot-posture-rings Task 4)
 #include "ring_logic.h"       // the visible rings (Task 5)
@@ -17,6 +27,7 @@
 #include "settings.h"         // DlvrFilePath - dlvr\holster_pivot.txt
 #include "holster_place_logic.h"   // placing a holster by hand (plan 2026-10-30-holster-place-by-hand)
 #include "wheel_logic.h"   // the selection wheels (plan 2026-10-27-vr-selection-wheels)
+#include "weaponholster_logic.h"
 #include "boltwheel.h"         // BoltWheelSetWant / BoltWheelLive - the crossbow bolt wheel's hooks (plan 2026-11-04-crossbow-bolt-wheel)
 #include "boltwheel_logic.h"   // boltwheel::NoSelectNext (plan ruling B1)
 #include "bownock.h"           // BowNockQuiverHold - the arrow wheel's quiver hold (2026-11-11)
@@ -30,6 +41,7 @@
 #else
 #define DLVR_HH_GD(rva) (rva)
 #endif
+#include "climbing.h"   // ClimbOwnsArms
 #include "bodygrab.h"   // BodyGrab / BodyGrabReachM / BodyGrabHitboxMarginM - the hip yield's log line
 #include "looting.h"    // LootYieldAt / LootByHand / LootReachM - the hip yield (spec 2026-10-26 §2.4)
 #include "weaponcatch.h"   // WieldLeftGunOrHeldOver - the holsters swap sides (F5b stage 3)
@@ -79,7 +91,7 @@ int HolsterTapMs = 100;
 //      taps D-pad left (item swap) instead of R1. tree=INERT. With it and holster_enable both 0, HolsterPoll
 //      returns false at its first line and R1 is unchanged. HEADSET (right GRIP pose + real head pose). Needs
 //      vr_grip=1 (refuses by name). Reads no bones.
-bool HolsterRHipEnable = true;   // DEFAULT ON 2026-10-04 (Jay asked for it for the review build; NOT yet run)
+bool HolsterRHipEnable = false;  // REMOVED 2026-12-11 (two-hand plan): the belt utility zone sat on the right-thigh weapon slot; utilities live on the vest
 // [DEP: holster_rhip_center_x] [DEP: holster_rhip_center_y] [DEP: holster_rhip_center_z] required-for=the right
 //      hip zone centre (HolsterRHipCenterX / HolsterRHipCenterY / HolsterRHipCenterZ), head-yaw frame, metres,
 //      +X right +Y up +Z behind. tree=INERT. The left hip's centre mirrored in X - a GUESS until a run's
@@ -181,7 +193,7 @@ void HipYieldAsk(HipYield& y, int hand, const holster::Machine& m, holster::Inpu
     if (!edge && m.state() != holster::Press::Pending) { return; }
     // The lid first (trace 20261119_1240): a hand in a lid's edge zone / an item's zone, or holding one, wins on BOTH hips - asked of
     // lidhand directly, not through loot by hand (lids stand on their own). hand 0 = LEFT here, lidhand side 1 = left.
-    y.lid = LidHandHandInZone(hand == 0 ? 1 : 0);
+    y.lid = LidHandHandInZone(hand == 0 ? 1 : 0) || LidHandDoorAtHandle(hand == 0 ? 1 : 0);   // DH1: nor at a door's handle
     if (y.lid) {
         y.dist = 0.0f;
         y.limb = false;
@@ -228,6 +240,10 @@ void HolsterFireSwitch(ULONGLONG now)
 // F5b stage 3 (trace 20261212_1240): 1 = the holsters' sides are swapped. Pad thread writes it (HolsterFlipPoll); any thread reads it.
 volatile LONG g_flipped = 0;
 
+SRWLOCK g_stayLock = SRWLOCK_INIT;
+holsterbuzz::Stay g_stay[2][kBuzzSources];   // pad thread and game thread, under g_stayLock
+ULONGLONG g_stayAt[2] = {};                  // the last buzz of each hand: two features never tell it about the same place
+
 // The hand HolsterPoll reads (the right; the LEFT while the sides are swapped).
 void Pulse(float amplitude, int durationMs)
 {
@@ -240,6 +256,25 @@ void Pulse(float amplitude, int durationMs)
 }
 
 }  // namespace
+
+void HolsterStayBuzz(int hand, HolsterBuzzSource source, int zone, const float at[3], float strength, int ms)
+{
+    if (hand < 0 || hand > 1 || source < 0 || source >= kBuzzSources) { return; }
+    const ULONGLONG now = GetTickCount64();
+    const bool climbing = ClimbOwnsArms();
+    AcquireSRWLockExclusive(&g_stayLock);
+    const bool due = g_stay[hand][source].Step(static_cast<double>(now), climbing ? -1 : zone, at);
+    const bool say = due && now - g_stayAt[hand] >= 1000;
+    if (say) { g_stayAt[hand] = now; }
+    ReleaseSRWLockExclusive(&g_stayLock);
+    if (!say || HolsterHaptic <= 0.0f) { return; }
+    PulseController(hand ? kLeftHand : kRightHand, HolsterHaptic * strength, ms);
+    static volatile LONG s_lines = 0;
+    if (InterlockedIncrement(&s_lines) <= 200) {
+        static const char* const kSource[kBuzzSources] = { "weapon in hand", "shoulder", "hip", "left hip", "temple", "chest", "quiver", "vest", "satchel" };
+        LOG("[HOLSTER] BUZZ %s hand: held at a holster (%s, zone %d)", hand ? "LEFT" : "RIGHT", kSource[source], zone);
+    }
+}
 
 // ===== BODY-LOCK (docs/superpowers/specs/2026-10-20-holster-body-lock-design.md) =====
 // [LOADBEARING: holster body-lock] the right shoulder and both hips hang off the body: anchor = the real neck point for all three
@@ -331,6 +366,7 @@ struct BodySnap {
     holster::Vec3  eyeFromAnchor[kZoneCount] = {};
     holster::Vec3  anchorFromNeck[kZoneCount] = {};   // anchor - neck (appSpace): 0 for the shoulder / chest, the hip point for the hips
     holster::Vec3  centre[kZoneCount] = {};           // direction-free (2026-11-20): the centres the zones are aligned with
+    holster::Vec3  eye{ 0.0f, 0.0f, 0.0f }, neck{ 0.0f, 0.0f, 0.0f }, hip{ 0.0f, 0.0f, 0.0f };   // HolsterBodyRead (2026-12-15, H1)
 };
 SRWLOCK g_snapLock = SRWLOCK_INIT;
 BodySnap g_snap;
@@ -353,11 +389,14 @@ void BodyFrameClear(BodyFrame& b)
     b.hipAnchorOk = false;
 }
 
-void SnapPublish(const BodyFrame& b, double now, bool valid)
+void SnapPublish(const BodyFrame& b, double now, bool valid, const holster::Vec3& eye = { 0.0f, 0.0f, 0.0f })
 {
     AcquireSRWLockExclusive(&g_snapLock);
     g_snap.atS = valid ? now : -1.0;
     g_snap.yaw = b.facing.yaw;
+    g_snap.eye = eye;
+    g_snap.neck = b.neckNow;
+    g_snap.hip = b.hipAnchorOk ? b.hipAnchor : b.neckNow;
     for (int z = 0; z < kZoneCount; ++z) {
         g_snap.latched[z] = b.latch[z].have;
         g_snap.eyeFromAnchor[z] = b.latch[z].eyeFromAnchor;
@@ -875,7 +914,7 @@ void BodyFrameUpdate()
                 b.facing.yaw * 57.2957795f, headYaw * 57.2957795f, "the neck point");
         }
     }
-    SnapPublish(b, now, true);
+    SnapPublish(b, now, true, eye);
 
     if (!b.saidFirst) {
         b.saidFirst = true;
@@ -1663,6 +1702,279 @@ bool HolsterZoneLocal(int zone, int caller, const float headPos[3], const float 
     return body;
 }
 
+holster::Vec3 WeaponZoneLocal(int zone, const XrPosef& head, const XrPosef& grip)
+{
+    const holster::Vec3 eye{ head.position.x, head.position.y, head.position.z };
+    const holster::Vec3 palm{ grip.position.x, grip.position.y, grip.position.z };
+    const float headYaw = holster::HeadYaw(head.orientation.x, head.orientation.y, head.orientation.z, head.orientation.w);
+    holster::Vec3 local = holster::LocalOffsetYaw(eye, headYaw, palm);
+    BodySnap s;
+    AcquireSRWLockShared(&g_snapLock);
+    s = g_snap;
+    ReleaseSRWLockShared(&g_snapLock);
+    if (s.atS >= 0.0 && NowS() - s.atS <= 0.25 && s.latched[zone]) {
+        float nv[3];
+        HolsterPivotM(nv);
+        const holster::Vec3 neck = holster::NeckPoint(eye, head.orientation.x, head.orientation.y, head.orientation.z,
+                                                       head.orientation.w, { nv[0], nv[1], nv[2] });
+        const holster::Vec3 anchor{ neck.x + s.anchorFromNeck[zone].x, neck.y + s.anchorFromNeck[zone].y,
+                                    neck.z + s.anchorFromNeck[zone].z };
+        holster::Latch latch;
+        latch.have = true;
+        latch.eyeFromAnchor = s.eyeFromAnchor[zone];
+        local = holster::LocalOffsetYaw(holster::VirtualHead(anchor, s.yaw, latch), s.yaw, palm);
+        if (zone == kZoneShoulder && holster::InFrontOfFace(neck, headYaw, palm, holster::kShoulderFrontR)) {
+            local.z += 100.0f;
+        }
+    }
+    return local;
+}
+
+// THE SATCHEL (Jay 2026-12-11: "transition to a satchel ... near the lower back, on top of the hips ... reach around their waist",
+// instead of the over-shoulder backpack that the shoulder weapon slots share). One zone behind the hips, for either hand: the hip
+// frame (body-locked, the same anchor both hips use), centred between the two hip centres + satchel_x / _y / _z (+X right, +Y up,
+// +Z behind), radius satchel_radius. Loot let go there is taken into the inventory; a weapon gripped there goes back to it.
+bool SatchelEnable = true;
+float SatchelZone[4] = { 0.0f, 0.05f, 0.22f, 0.18f };
+
+float HolsterSatchelDistance(int side, float localOut[3])
+{
+    XrPosef head{}, grip{};
+    if (!GetHeadPose(head) || !GetControllerGripPose(side ? kLeftHand : kRightHand, grip)) { return -1.0f; }
+    float rc[3], lc[3];
+    HolsterHipCentre(0, rc);
+    HolsterHipCentre(1, lc);
+    const float c[3] = { (rc[0] + lc[0]) * 0.5f + SatchelZone[0], (rc[1] + lc[1]) * 0.5f + SatchelZone[1],
+                         (rc[2] + lc[2]) * 0.5f + SatchelZone[2] };
+    const holster::Vec3 l = WeaponZoneLocal(kHolsterRHip, head, grip);
+    if (localOut) { localOut[0] = l.x; localOut[1] = l.y; localOut[2] = l.z; }
+    const float dx = l.x - c[0], dy = l.y - c[1], dz = l.z - c[2];
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+bool ZoneLocalToWorld(int zone, const float local[3], float out[3])
+{
+    XrPosef head{};
+    if (!GetHeadPose(head)) { return false; }
+    XrPosef g{};
+    g.orientation = { 0.0f, 0.0f, 0.0f, 1.0f };
+    const float bx = head.position.x, by = head.position.y - 0.6f, bz = head.position.z;   // well below the face (no shoulder +100)
+    auto L = [&](float x, float y, float z) { g.position = { x, y, z }; return WeaponZoneLocal(zone, head, g); };
+    const holster::Vec3 a = L(bx, by, bz), ax = L(bx + 0.1f, by, bz), az = L(bx, by, bz + 0.1f);
+    const float m00 = (ax.x - a.x) / 0.1f, m20 = (ax.z - a.z) / 0.1f, m02 = (az.x - a.x) / 0.1f, m22 = (az.z - a.z) / 0.1f;
+    const float det = m00 * m22 - m02 * m20;
+    if (!(std::fabs(det) > 0.5f) || std::fabs(m00) > 2.0f || std::fabs(m22) > 2.0f) { return false; }
+    const float lx = local[0] - a.x, lz = local[2] - a.z;
+    out[0] = bx + (m22 * lx - m02 * lz) / det;
+    out[1] = by + (local[1] - a.y);
+    out[2] = bz + (-m20 * lx + m00 * lz) / det;
+    return true;
+}
+
+bool VestHandLocal(int hand, float out[3])
+{
+    XrPosef head{}, grip{};
+    if (!GetHeadPose(head) || !GetControllerGripPose(hand ? kLeftHand : kRightHand, grip)) { return false; }
+    const holster::Vec3 l = WeaponZoneLocal(kHolsterLChest, head, grip);
+    out[0] = l.x; out[1] = l.y; out[2] = l.z;
+    return true;
+}
+
+bool HolsterInSatchel(int side)
+{
+    if (!SatchelEnable) { return false; }
+    const float d = HolsterSatchelDistance(side, nullptr);
+    return d >= 0.0f && d <= SatchelZone[3];
+}
+
+// hand: the GAME's hand index (0 right, 1 left) - each hand has its own grip edge state (two-hand plan 2026-12-11).
+constexpr float kOwnShoulderSlackM = 0.05f;
+// test 30 (Jay after test 29: "we pretty much have to be exactly on the holster to drop our weapon in the holster efficiently. I'd like
+// to expand that space with a magnetized holster setup for all 4 holsters"): while a hand HOLDS a weapon, each FREE weapon slot catches it
+// from HolsterMagnetScale x its radius, and the controller pulls (pulses, stronger as the hand closes in). Drawing (the grip edge on an
+// empty hand) keeps the plain radius, so a passing hand never pulls a weapon out. An occupied slot keeps its plain radius.
+bool  HolsterMagnet = true;
+float HolsterMagnetScale = 2.0f;
+unsigned g_magnetLines = 0;   // added to a shoulder slot's radius for the hand on its own side
+
+// The weapon zone a hand HOLDING an armed weapon (grip_to_hold) is in, every poll while its grip is held - fistswap reads it when the
+// grip opens: let go AT a slot = holster it there, at the satchel = put it away, anywhere else = drop (test two-hand-4, Jay).
+volatile LONG g_weaponZoneNow[2] = { -1, -1 };
+volatile LONG64 g_weaponZoneMs[2] = { 0, 0 };
+volatile LONG g_freeSlotMm[2] = { -1, -1 };   // WEAPONS HO1: the nearest free slot while a weapon is held (slot * 100000 + mm), -1 none
+
+bool WeaponFreeSlotNear(int hand, int* slot, float* m)
+{
+    const LONG v = InterlockedCompareExchange(&g_freeSlotMm[hand ? 1 : 0], 0, 0);
+    if (v < 0) { return false; }
+    *slot = static_cast<int>(v / 100000);
+    *m = static_cast<float>(v % 100000) / 1000.0f;
+    return true;
+}
+
+bool WeaponZoneNow(int hand, int* zone, unsigned long long* ms)
+{
+    const int h = hand ? 1 : 0;
+    *zone = static_cast<int>(InterlockedCompareExchange(&g_weaponZoneNow[h], 0, 0));
+    *ms = static_cast<unsigned long long>(InterlockedCompareExchange64(&g_weaponZoneMs[h], 0, 0));
+    return *zone >= 0;
+}
+
+// PHYSICS N4: a press that closes on the bucket over the player's own head pulls that off: no shoulder, no weapon switch, no torch at the temple.
+// Reads the grip itself: what its callers have made of the squeeze is not the question.
+bool HeadWearPress(int hand)
+{
+    float squeeze = 0.0f;
+    const bool active = GetControllerSqueeze(hand ? kLeftHand : kRightHand, squeeze);
+    static gripfirst::Press s_press[2];
+    static unsigned s_lines = 0;
+    gripfirst::Press& p = s_press[hand ? 1 : 0];
+    const bool was = p.theirs;
+    const bool is = p.Step(active && squeeze >= holster::kGripThreshold, HeadWearAtOwn(hand ? 1 : 0));
+    if (is && !was && s_lines < 40) { ++s_lines; LOG("[HOLSTER] the %s grip closed on what the player wears on the head: no holster takes this press", hand ? "LEFT" : "RIGHT"); }
+    return is;
+}
+
+bool WeaponHolsterGrip(int hand, bool active, float squeeze, bool poseOk, const XrPosef& head, const XrPosef& grip, bool menu)
+{
+    static weaponholster::GripState states[2];
+    weaponholster::GripState& state = states[hand ? 1 : 0];
+    if (HolsterEditMode) { state = weaponholster::GripState{}; return false; }   // the editor owns the holsters meanwhile
+    const bool nowDown = active && squeeze >= holster::kGripThreshold;
+    int best = -1, nearest = -1;   // nearest / nearestR: WEAPONS HL1, for the line of a press that misses
+    float nearestR = 0.0f;
+    const bool edge = nowDown && !state.down && state.primed;
+    const bool track = WeaponHolsterExperimental && nowDown && FistSwapHoldArmed(hand);
+    const bool headWear = HeadWearPress(hand);
+    const bool overOpen = track && PropOpenUnderNow(hand ? 1 : 0);   // PHYSICS N4: let go it falls into the bucket under it (fistswap.cpp): no slot catches or buzzes
+    if ((edge || track) && !headWear && !overOpen) {
+        constexpr int kW = weaponholster::kSlots;
+        float distance[kW] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+        if (WeaponHolsterExperimental && !menu) {
+            // THE BODY SLOTS (Jay after test vest-13): each slot's distance from the drawn hand, measured on the body model by the game
+            // tick (vest.cpp BodyHolsterTick) - the same frame the stored weapon hangs in. No fresh measurement = no slot.
+            float d[kW], distancesSquared[kW], radii[kW];
+            const int ownShoulder = hand ? 0 : 1;   // the shoulder slot on this hand's own side
+            WeaponSlotDistances(hand, d);
+            const int heldType = FistSwapHeldType(hand);
+            for (int i = 0; i < kW; ++i) {
+                distance[i] = d[i];
+                // test 33: the chest pistol / belts only for a pistol in this hand (or a draw) - an empty hand there is the vest's
+                const bool eligible = weaponholster::SlotEligible(i, WeaponSlotOccupied(i), heldType, VestPistolSpotFree(i));
+                // WEAPONS HP3: an empty hand on the other hand's weapon keeps its press from a chest / belt pistol, unless that is clearly nearer
+                const bool weapons = edge && !track && eligible && weaponholster::PistolOnly(i) && d[i] >= 0.0f && d[i] <= WeaponHolsterTuning[i][9] &&
+                                     HandPassKeepsPress(hand, d[i], i < weaponholster::kBeltLeft ? "the chest pistol" : "the belt pistol");
+                distancesSquared[i] = d[i] >= 0.0f && eligible && !weapons ? d[i] * d[i] : 1e9f;
+                radii[i] = WeaponHolsterTuning[i][9];
+                // Test two-hand-3: a hand reaching its own shoulder bends the wrist back - +5 cm for that hand.
+                if (i == ownShoulder) { radii[i] += kOwnShoulderSlackM; }
+            }
+            float plain[kW];
+            for (int i = 0; i < kW; ++i) {
+                plain[i] = radii[i];
+                if (d[i] >= 0.0f && (nearest < 0 || d[i] < d[nearest])) { nearest = i; nearestR = radii[i]; }
+            }
+            const bool magnet = track && HolsterMagnet && !HandPassOtherHolds(hand);   // WEAPONS HP3: closed on by the other hand too, it goes there: the plain radius only
+            if (magnet) {   // holding a weapon: the free slots reach out for it
+                const float k = HolsterMagnetScale < 1.0f ? 1.0f : (HolsterMagnetScale > 4.0f ? 4.0f : HolsterMagnetScale);
+                for (int i = 0; i < kW; ++i) { if (!WeaponSlotOccupied(i)) { radii[i] *= k; } }
+            }
+            best = weaponholster::NearestZone(distancesSquared, radii, kW);
+            // WEAPONS HO1: a press that can draw or store here reaches a little further (weaponholster_logic.h). In that further ring a gravity glove's
+            // lock and the other hand's weapon go first, and the plain radii decide as before.
+            if (edge && !track) {
+                bool occupied[kW];
+                for (int i = 0; i < kW; ++i) { occupied[i] = WeaponSlotOccupied(i); }
+                const weaponholster::PressPick pick = weaponholster::PickForPress(distancesSquared, radii, occupied, heldType >= 0, kW);
+                if (pick.reach && !GravGlovePointed(hand ? 1 : 0) && !HandPassKeepsPress(hand ? 1 : 0, distance[pick.slot], "the holster")) {
+                    static unsigned s_lines = 0;
+                    if (s_lines++ < 200) {
+                        LOG("[WEAPON-HOLSTER] %s press REACHES slot %d at %.3f m (its radius %.3f): %s", hand ? "LEFT" : "RIGHT", pick.slot, distance[pick.slot],
+                            radii[pick.slot], heldType >= 0 ? "a weapon in the hand, the slot is free" : "an empty hand, the slot holds a weapon");
+                    }
+                    best = pick.slot;
+                }
+            }
+            // HP6 (round 19): an EMPTY slot has nothing for an empty hand: the press is the gravity glove's, when it shows a lock
+            if (edge && !track && best >= 0 && best < kW && !WeaponSlotOccupied(best) && heldType < 0 && GravGlovePointed(hand ? 1 : 0)) {
+                static unsigned s_lines = 0;
+                if (s_lines++ < 60) { LOG("[WEAPON-HOLSTER] %s press at EMPTY slot %d (%.3f m): the gravity glove shows a lock, the press is the glove's", hand ? "LEFT" : "RIGHT", best, distance[best]); }
+                best = -1;
+            }
+            // WEAPONS DH1: a door's handle nearer to an empty hand than the slot has the press (the vest's, the satchel's and the pouch's go by GripPlaceGivesWay)
+            const float doorM = edge && !track && best >= 0 ? LidHandDoorReach(hand ? 1 : 0) : -1.0f;
+            if (doorM >= 0.0f && doorM <= distance[best]) {
+                static unsigned s_lines = 0;
+                if (s_lines++ < 60) { LOG("[GRIP] %s press: the door (%.3f m) WINS | weapon slot %d (%.3f m) loses: the press is the door's", hand ? "LEFT" : "RIGHT", doorM, best, distance[best]); }
+                best = -1;
+            }
+            static int s_lastZone[2] = { -1, -1 };
+            const int hi = hand ? 1 : 0;
+            if (track) {   // WEAPONS HO1: how far the free slots are, for the line of a weapon let go outside every one
+                int free_ = -1;
+                for (int i = 0; i < kW; ++i) {
+                    if (distancesSquared[i] < 1e8f && !WeaponSlotOccupied(i) && (free_ < 0 || distance[i] < distance[free_])) { free_ = i; }
+                }
+                InterlockedExchange(&g_freeSlotMm[hi], free_ < 0 ? -1 : free_ * 100000 + static_cast<LONG>((distance[free_] < 90.0f ? distance[free_] : 90.0f) * 1000.0f));
+            }
+            if (magnet && best >= 0 && best < kW) {
+                // (its buzz: fistswap.cpp, HolsterStayBuzz - once, when the weapon is held there)
+                if (best != s_lastZone[hi] && distance[best] > plain[best] && g_magnetLines < 80) {
+                    ++g_magnetLines;
+                    LOG("[HOLSTER] MAGNET %s hand caught by slot %d (0/1 shoulder, 2/3 thigh, 4/5 chest pistol, 6/7 belt) at %.3f m (zone %.3f, magnet %.3f) - let go to holster",
+                        hand ? "LEFT" : "RIGHT", best, distance[best], plain[best], radii[best]);
+                }
+                s_lastZone[hi] = best;
+            } else {
+                s_lastZone[hi] = -1;   // out of every magnet: the next catch logs again
+            }
+            // The satchel: a weapon put away into the inventory. Only when no weapon slot is in reach (the slots win).
+            if (best < 0 && poseOk && HolsterInSatchel(hand)) {
+                // GV1 (test 13): an empty hand that a gravity glove has locked on with keeps its press
+                if (edge && glove::BeforeSatchel(GravGlovePointed(hand ? 1 : 0), track || FistSwapHeldType(hand) >= 0)) {
+                    static unsigned s_lines = 0;
+                    if (s_lines < 100) { ++s_lines; LOG("[GLOVE] %s grip at the satchel: the glove has locked on, the press is the glove's", hand ? "LEFT" : "RIGHT"); }
+                } else if (edge && !track && GripPlaceGivesWay(hand, gripclaim::kSatchel, "the satchel", HolsterSatchelDistance(hand, nullptr), true, true)) {
+                    // WEAPONS WP2: an empty hand on the other hand's weapon behind the back keeps its press from the satchel unless that is clearly nearer
+                } else { best = weaponholster::kSatchel; }
+            }
+        }
+        static int logged = 0;
+        if (edge && WeaponHolsterExperimental && logged++ < 12000) {
+            char miss[160] = "";
+            if (best < 0 && nearest >= 0) {
+                sprintf_s(miss, " | MISS: nearest slot %d at %.3f m, its radius %.3f, %s", nearest, distance[nearest], nearestR, WeaponSlotOccupied(nearest) ? "it holds a weapon" : "it is empty");
+                const size_t used = strlen(miss);
+                sprintf_s(miss + used, sizeof(miss) - used, ", the hand holds type %d", FistSwapHeldType(hand));
+            } else if (best < 0) { sprintf_s(miss, " | MISS: no slot measured"); }
+            LOG("[WEAPON-HOLSTER] %s grip zone %d (0/1 shoulder, 2/3 thigh, 4/5 chest pistol, 6/7 belt, 8 satchel; -1 miss), pose %d "
+                "menu %d, distances %.3f %.3f %.3f %.3f | chest %.3f %.3f belt %.3f %.3f m%s", hand ? "LEFT" : "RIGHT",
+                best, poseOk ? 1 : 0, menu ? 1 : 0, distance[0], distance[1], distance[2], distance[3], distance[4], distance[5],
+                distance[6], distance[7], miss);
+        }
+    }
+    if (track) {   // only while held: the value at the poll the grip opens is the zone it opened in
+        InterlockedExchange(&g_weaponZoneNow[hand ? 1 : 0], best);
+        InterlockedExchange64(&g_weaponZoneMs[hand ? 1 : 0], static_cast<LONG64>(GetTickCount64()));
+    } else if (nowDown) {
+        InterlockedExchange(&g_weaponZoneNow[hand ? 1 : 0], -1);
+    }
+    const weaponholster::GripResult result = weaponholster::StepGrip(state, active, nowDown, edge ? best : -1);
+    if (result.request >= 0) { WeaponHolsterRequest(result.request, hand); }
+    return result.owned;
+}
+
+// Test vest-15: a poll the vest owns skips HolsterPoll - the per-poll flags HolsterPoll clears first are cleared here instead.
+void HolsterPollIdle()
+{
+    InterlockedExchange(&g_wheelStickOn, 0);
+    InterlockedExchange(&g_wheelHoldsX, 0);
+    InterlockedExchange(&g_wheelShowing, 0);
+    InterlockedExchange(&g_boltHoldsR2, 0);
+    InterlockedExchange(&g_boltWheelOpen, 0);
+    InterlockedExchange(&g_arrowQWheelOpen, 0);
+}
+
 bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& outOwnsGrip, bool gameMenu)
 {
     outDpadRight = false;
@@ -1677,6 +1989,16 @@ bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& out
     const bool shoulderOn = HolsterEnable;
     const bool rhipOn = HolsterRHipEnable;
     if (!shoulderOn && !rhipOn) {
+        if (WeaponHolsterExperimental && vrGripOn) {
+            float squeeze = 0.0f;
+            const bool active = GetControllerSqueeze(kRightHand, squeeze);
+            XrPosef head{}, grip{};
+            const bool headOk = GetHeadPose(head);
+            const bool gripOk = GetControllerGripPose(kRightHand, grip);
+            BodyFrameUpdate();
+            outOwnsGrip = WeaponHolsterGrip(0, active, squeeze, headOk && gripOk, head, grip, gameMenu);
+            return outOwnsGrip;
+        }
         return false;
     }
     if (!vrGripOn) {
@@ -1729,6 +2051,7 @@ bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& out
 
     holster::Input in{};
     in.squeezeActive = GetControllerSqueeze(pollHand, in.squeeze);
+    if (HeadWearPress(pollHand == kLeftHand ? 1 : 0)) { in.squeeze = 0.0f; }   // an open hand to every zone below
     XrPosef head{};
     XrPosef grip{};
     const bool headOk = GetHeadPose(head);
@@ -1744,6 +2067,8 @@ bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& out
     }
     // Body-lock: each zone gets its own offset (body-locked when ready, else the head-relative one above).
     BodyFrameUpdate();
+    const bool weaponOwned = WeaponHolsterGrip(0, in.squeezeActive, in.squeeze, in.poseOk, head, grip, gameMenu);
+    if (weaponOwned) { in.squeezeActive = false; }
     holster::Input inH = in;
     if (in.poseOk) {
         // the shoulder's lines below print the offset its Machine used; a zone that is off is not counted (review M3)
@@ -1762,19 +2087,22 @@ bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& out
     if (rhipOn) { HipYieldLog(g_rhipYield, useI.hand ? "L" : "R", sr); }
     const bool rhipPending = rhipOn && g_rhipMachine.state() == holster::Press::Pending;
 
+    {   // told once when an open hand is held there (place-by-hand, spec 2.6: not while a placement runs)
+        const int h = pollHand == kLeftHand ? 1 : 0;
+        const bool quiet = g_placing != 0;
+        const float a[3] = { in.local.x, in.local.y, in.local.z }, b[3] = { inH.local.x, inH.local.y, inH.local.z };
+        HolsterStayBuzz(h, kBuzzShoulder, st.inZone && g_machine.state() == holster::Press::Idle && !quiet ? 0 : -1, a, 0.5f, 20);
+        HolsterStayBuzz(h, kBuzzHip, sr.inZone && g_rhipMachine.state() == holster::Press::Idle && !quiet ? 0 : -1, b, 0.5f, 20);
+    }
     if (st.entered) {
         g_windowHadEvent = true;
         if (g_enterGate.Allow(now, kEdgeGapMs)) {
             const bool gripUp = g_machine.state() == holster::Press::Idle;
             // [PROBE: HOLSTER] gate=holster_enable  site=HEADSET  log-only=yes
             LOG("holster: [HOLSTER] ENTER local (%.3f, %.3f, %.3f) dist %.3f r %.3f | grip %s -> %s | %ld more "
-                "ENTER(s) inside the 500 ms gate since the last line (no pulse, no line)",
+                "ENTER(s) inside the 500 ms gate since the last line",
                 in.local.x, in.local.y, in.local.z, st.dist, HolsterRadius, gripUp ? "up" : "HELD",
-                gripUp ? "pulse" : "no pulse (a held grip entering stays a normal press)", g_enterGate.TakeSkipped());
-            // Place-by-hand (spec 2.6): no poll pulse while a placement runs. COST: one volatile read.
-            if (gripUp && g_placing == 0) {
-                Pulse(HolsterHaptic * 0.5f, 20);
-            }
+                gripUp ? "a buzz once it is held there" : "no buzz (a held grip entering stays a normal press)", g_enterGate.TakeSkipped());
         }
     }
     if (st.exited) {
@@ -1796,6 +2124,7 @@ bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& out
         g_pressStart = now;
     }
     if (st.pressHolster) {
+        FistSwapTraceShoulder(true);
         ++g_pressHolster;
         // [PROBE: HOLSTER] gate=holster_enable,holster_rhip_enable  site=HEADSET  log-only=yes
         LOG("holster: [HOLSTER] PRESS holster (tap at the release, or the wheel if held; R1 suppressed for this press) | local (%.3f, %.3f, %.3f) "
@@ -1819,6 +2148,7 @@ bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& out
             static_cast<unsigned long long>(now - g_pressStart), in.local.x, in.local.y, in.local.z,
             in.poseOk ? "valid" : "MISSING");
     }
+    if (st.releaseSwitch || st.cancelled) { FistSwapTraceShoulder(false); }
     if (st.cancelled) {
         ++g_cancels;
         // [PROBE: HOLSTER] gate=holster_enable  site=HEADSET  log-only=yes
@@ -1841,14 +2171,7 @@ bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& out
     // RIGHT HIP (Jay 2026-10-04): zone edges (log + light pulse) and, on a press IN the zone, the D-pad left
     // tap + firm pulse. Same shape as the left zones' PollZone, on the right hand.
     if (sr.entered) {
-        g_windowHadEvent = true;
-        if (g_rhipEnterGate.Allow(now, kEdgeGapMs)) {
-            const bool gripUp = g_rhipMachine.state() == holster::Press::Idle;
-            // (its ENTER right hip line cut for 1.2, trace 20261213_2130; the gate still paces the pulse)
-            if (gripUp && g_placing == 0) {   // spec 2.6, as above. COST: one volatile read.
-                Pulse(HolsterHaptic * 0.5f, 20);
-            }
-        }
+        g_windowHadEvent = true;   // (its ENTER right hip line cut for 1.2, trace 20261213_2130; its buzz: HolsterStayBuzz above)
     }
     if (sr.exited) {
         g_windowHadEvent = true;   // (its EXIT right hip line and that line's gate cut for 1.2, trace 20261213_2130)
@@ -2020,8 +2343,8 @@ bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& out
         g_windowHadEvent = false;
     }
 
-    outOwnsGrip = st.ownsGrip || sr.ownsGrip;
-    return st.suppressR1 || sr.suppressR1;
+    outOwnsGrip = weaponOwned || st.ownsGrip || sr.ownsGrip;
+    return weaponOwned || st.suppressR1 || sr.suppressR1;
 }
 
 // =====================================================================================================
@@ -2096,16 +2419,18 @@ struct LeftZone {
     const char* name;      // "hip" / "head"
     const char* output;    // what the tap does, for the log
     unsigned bit;
+    HolsterBuzzSource buzz;
     holster::Machine machine;
     holster::TapPulse tap;
     holster::RateGate enterGate;
     holster::RateGate exitGate;
     long taps = 0;
     long tapPolls = 0;
+    long ins = 0, outs = 0;   // WEAPONS WP5: zone edges since the last window line (said there, not one line each)
 };
-LeftZone g_hip{ "hip", "the ammo pouch (no tap)", 0u };   // spec 2026-11-01 goal 2: the pouch - its press fires NO tap
-LeftZone g_head{ "head", "D-pad up (torch)", kDpadUpBit };
-LeftZone g_chest{ "chest", "D-pad down (heal)", kDpadDownBit };
+LeftZone g_hip{ "hip", "the ammo pouch (no tap)", 0u, kBuzzLeftHip };   // spec 2026-11-01 goal 2: the pouch - its press fires NO tap
+LeftZone g_head{ "head", "D-pad up (torch)", kDpadUpBit, kBuzzTemple };
+LeftZone g_chest{ "chest", "D-pad down (heal)", kDpadDownBit, kBuzzChest };
 volatile LONG g_pouchHeld = 0;   // HolsterLeftPouchHeld(): the left grip held in the hip zone
 // The crossbow's left-shoulder take (plan 2026-11-03-manual-reload-crossbow Task 4). g_xbowTakeLive is written by reload.cpp's tick
 // (HolsterSetXbowTakeLive), read by the scePad poll; g_leftShoulderIn is written by the poll, read by reload.cpp. The rest is the
@@ -2158,21 +2483,26 @@ holster::Step PollZone(LeftZone& z, bool enabled, const holster::Input& in, cons
         return holster::Step{};
     }
     const holster::Step st = z.machine.Update(in, p);
+    {
+        const float at[3] = { in.local.x, in.local.y, in.local.z };
+        HolsterStayBuzz(g_flipped ? 0 : 1, z.buzz, st.inZone && z.machine.state() == holster::Press::Idle && g_placing == 0 ? 0 : -1, at, 0.5f, 20);
+    }
     if (st.entered) {
         g_lWindowHadEvent = true;
-        if (z.enterGate.Allow(now, kEdgeGapMs)) {
-            const bool gripUp = z.machine.state() == holster::Press::Idle;
+        ++z.ins;   // WEAPONS WP5: every entry is counted for the window line; a line of its own only with the grip already held (it stays L1)
+        const bool gripUp = z.machine.state() == holster::Press::Idle;
+        if (!gripUp && z.enterGate.Allow(now, kEdgeGapMs)) {
             // [PROBE: HOLSTER-L] gate=holster_hip_enable,holster_head_enable  site=HEADSET  log-only=yes
             LOG("holster: [HOLSTER-L] ENTER %s | local (%.3f, %.3f, %.3f) dist %.3f r %.3f | grip %s -> %s | %ld "
                 "more ENTER(s) inside the 500 ms gate since the last line",
                 z.name, in.local.x, in.local.y, in.local.z, st.dist, p.radius, gripUp ? "up" : "HELD",
-                gripUp ? "pulse" : "no pulse (a held grip entering stays L1)", z.enterGate.TakeSkipped());
-            if (gripUp && g_placing == 0) {   // spec 2.6: no poll pulse while a placement runs. COST: one volatile read.
-                PulseLeft(HolsterHaptic * 0.5f, 20);
-            }
+                gripUp ? "a buzz once it is held there" : "no buzz (a held grip entering stays L1)", z.enterGate.TakeSkipped());
         }
     }
-    if (st.exited) {
+    if (st.exited && !quietlog::HolsterEdgeNews(true, in.poseOk)) {   // WEAPONS WP5: a plain exit is counted for the window line
+        g_lWindowHadEvent = true;
+        ++z.outs;
+    } else if (st.exited) {
         g_lWindowHadEvent = true;
         if (z.exitGate.Allow(now, kEdgeGapMs)) {
             // [PROBE: HOLSTER-L] gate=holster_hip_enable,holster_head_enable  site=HEADSET  log-only=yes
@@ -2251,6 +2581,7 @@ static void CancelFreeHandPoll()
     // its existing minimum duration, steering back to the current slot rather than the hovered slot.
 }
 
+volatile LONG g_headOwnsL2 = 0;   // the left hand is at the temple: its trigger is the headlamp, not L2
 // F5b stage 3 (trace 20261212_1240): a grip is cancelled in the poll that reads that HAND.
 void HolsterCancelRightGrip() { if (g_flipped) { CancelFreeHandPoll(); } else { CancelGunHandPoll(); } }
 void HolsterCancelLeftGrip() { if (g_flipped) { CancelGunHandPoll(); } else { CancelFreeHandPoll(); } }
@@ -2260,6 +2591,20 @@ bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& ou
     outDpadDown = false;
     outDpadUp = false;
     outOwnsGrip = false;
+    // Two-hand weapon slots (plan 2026-12-11): the LEFT hand stores / draws at the same four slots as the right. Ahead of every
+    // legacy left zone and its early returns; while a slot press owns the left grip, the legacy zones do not see it (as the right).
+    if (WeaponHolsterExperimental && vrGripOn) {
+        float squeeze = 0.0f;
+        const bool active = GetControllerSqueeze(kLeftHand, squeeze);
+        XrPosef headL{}, gripL{};
+        const bool headOk = GetHeadPose(headL);
+        const bool gripOk = GetControllerGripPose(kLeftHand, gripL);
+        BodyFrameUpdate();
+        if (WeaponHolsterGrip(1, active, squeeze, headOk && gripOk, headL, gripL, false)) {
+            outOwnsGrip = true;
+            return true;
+        }
+    }
     // Spec 2026-11-01 goal 2: the hip is the ammo POUCH - live only while manual_reload is on ("with manual reload OFF the left hip
     // is simply unused"); heal is the CHEST zone. COST: one bool read each.
     // F5b stage 1 (trace 20261211_1945): not while a gun is wielded in the LEFT hand - the manual reload stands down and the left grip is
@@ -2274,7 +2619,7 @@ bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& ou
     const Hand pollHand = useP.hand ? kLeftHand : kRightHand;
     const bool hipOn = HolsterHipEnable && ManualReload && !ReloadStandsDown() && flipped == ReloadHandRight();
     const bool headOn = HolsterHeadEnable;
-    const bool chestOn = HolsterLChestEnable;
+    const bool chestOn = HolsterLChestEnable && !VestEnable;   // the vest (vest.cpp) replaces the left-chest heal zone
     // The crossbow's left-shoulder take (Task 4): it keeps the poll running even with every left zone off. COST: one volatile read.
     // Crossbow plan Task 5: also gated by ManualReload here - reload.cpp's tick stops running when manual_reload is switched off, so
     // its last "live" must not outlive the switch (one bool read).
@@ -2351,6 +2696,7 @@ bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& ou
 
     holster::Input in{};
     in.squeezeActive = GetControllerSqueeze(pollHand, in.squeeze);
+    if (HeadWearPress(pollHand == kLeftHand ? 1 : 0)) { in.squeeze = 0.0f; }   // an open hand to every zone below
     XrPosef hp{};
     XrPosef grip{};
     const bool headOk = GetHeadPose(hp);
@@ -2370,8 +2716,55 @@ bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& ou
     holster::Input inHip = in;
     const float hyL = in.poseOk ? holster::HeadYaw(hp.orientation.x, hp.orientation.y, hp.orientation.z, hp.orientation.w) : 0.0f;
     if (in.poseOk && hipOn) { BodyLocal(BodyOfPlace(useP.place), grip, hyL, inHip.local); }
+    // Test vest-15: a press the vest took (it decides first now) is never also the ammo pouch's - the pouch (r 0.15) overlapped the
+    // lower-left vest slot in test 14. The hand is put far outside the pouch for that press only.
+    if (in.poseOk && hipOn && VestOwnsPress(1)) { inHip.local.x = inHip.local.y = inHip.local.z = 100.0f; }
+    // PHYSICS GV1: nor one of a gravity glove (glove::PouchPress) - the hand this poll reads, as the glove counts them (1 = left)
+    if (hipOn) {
+        static glove::PouchPress s_glove[2];
+        const int gh = pollHand == kLeftHand ? 1 : 0;
+        glove::PouchPress& gp = s_glove[gh];
+        const bool isDown = in.squeezeActive && in.squeeze >= holster::kGripThreshold, edge = isDown && !gp.down;
+        if (gp.Step(isDown, GravGloveHasGrip(gh), FistSwapHeldType(1 - gh)) && in.poseOk) {
+            const float dx = inHip.local.x - hip.centre.x, dy = inHip.local.y - hip.centre.y, dz = inHip.local.z - hip.centre.z;
+            static unsigned s_lines = 0;
+            if (edge && dx * dx + dy * dy + dz * dz < hip.radius * hip.radius && s_lines < 60) {
+                ++s_lines;
+                LOG("[GLOVE] %s grip at the ammo pouch: the glove has the press, the pouch gives way", gh ? "LEFT" : "RIGHT");
+            }
+            inHip.local.x = inHip.local.y = inHip.local.z = 100.0f;
+        }
+    }
+    // WEAPONS WP2 (round 17, MAIN: "fix it"): an empty hand on the other hand's weapon keeps its press from the ammo pouch unless the pouch is clearly
+    // nearer (gripclaim_logic.h; a reload under way keeps the pouch its own). Decided at the press's first poll, the pouch gives way for the whole press.
+    if (hipOn) {
+        static bool s_was[2] = {};
+        const int gh = pollHand == kLeftHand ? 1 : 0;
+        const bool isDown = in.squeezeActive && in.squeeze >= holster::kGripThreshold;
+        const float dx = inHip.local.x - hip.centre.x, dy = inHip.local.y - hip.centre.y, dz = inHip.local.z - hip.centre.z;
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const bool inPouch = in.poseOk && d <= hip.radius;   // a hand pushed away above (the vest's, the glove's) is 100 m off: never in it
+        if (GripPlaceGivesWay(gh, gripclaim::kPouch, "the ammo pouch", inPouch ? d : -1.0f, isDown && !s_was[gh], isDown)) {
+            inHip.local.x = inHip.local.y = inHip.local.z = 100.0f;
+        }
+        s_was[gh] = isDown;
+    }
     holster::Input inChest = in;
     if (in.poseOk && chestOn) { BodyLocal(kZoneLChest, grip, hyL, inChest.local, useH.mirrorX); }
+    // WEAPONS WP7 (round 17b): the left chest (heal) gives way to the weapon in the other hand the same way as the ammo pouch (gripclaim_logic.h);
+    // a hand clearly (4 cm) nearer the chest still heals.
+    if (chestOn) {
+        static bool s_wasC[2] = {};
+        const int gh = pollHand == kLeftHand ? 1 : 0;
+        const bool isDown = in.squeezeActive && in.squeeze >= holster::kGripThreshold;
+        const float dx = inChest.local.x - chest.centre.x, dy = inChest.local.y - chest.centre.y, dz = inChest.local.z - chest.centre.z;
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const bool inZone = in.poseOk && d <= chest.radius;
+        if (GripPlaceGivesWay(gh, gripclaim::kChest, "the left chest (heal)", inZone ? d : -1.0f, isDown && !s_wasC[gh], isDown)) {
+            inChest.local.x = inChest.local.y = inChest.local.z = 100.0f;
+        }
+        s_wasC[gh] = isDown;
+    }
     // [HOLSTERPLACE] CHECK after a placement (review I1). Idle COST: three volatile reads. Zones are PLACEMENT indices here.
     // Normal sides only (its line compares with the normal centre).
     if (in.poseOk && hipOn && !flipped) { PlaceCheckPoll(holster::place::kLHip, inHip.local, hip.centre); }
@@ -2401,7 +2794,12 @@ bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& ou
         const bool takeWasIn = g_takeZoneWas;
         g_takeZoneWas = holster::TakeZoneStep(true, g_takeZoneWas, in.poseOk, takeLocal, takeZone);
         InterlockedExchange(&g_leftShoulderIn, g_takeZoneWas ? 1 : 0);
-        // The quiver's ENTER pulse + edge lines (Jay after RUN XB1). COST: two bool compares per poll; a pulse / line per edge only.
+        {
+            const float at[3] = { takeLocal.x, takeLocal.y, takeLocal.z };
+            const bool open = !(in.squeezeActive && in.squeeze >= holster::kGripThreshold);
+            HolsterStayBuzz(g_flipped ? 0 : 1, kBuzzQuiver, g_takeZoneWas && open && g_placing == 0 ? 0 : -1, at, 0.5f, 20);
+        }
+        // The quiver's edge lines (Jay after RUN XB1).
         if (!takeWasIn && g_takeZoneWas) {
             g_lWindowHadEvent = true;
             const bool gripUp = !(in.squeezeActive && in.squeeze >= holster::kGripThreshold);
@@ -2410,9 +2808,8 @@ bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& ou
                 LOG("holster: [HOLSTER-L] ENTER quiver (crossbow take) | local (%.3f, %.3f, %.3f) dist %.3f r %.3f | grip %s -> %s | %ld "
                     "more ENTER(s) inside the 500 ms gate since the last line",
                     takeLocal.x, takeLocal.y, takeLocal.z, takeDist, takeZone.radius, gripUp ? "up" : "HELD",
-                    gripUp ? "pulse" : "no pulse (the grip is already held)", g_takeEnterGate.TakeSkipped());
+                    gripUp ? "a buzz once it is held there" : "no buzz (the grip is already held)", g_takeEnterGate.TakeSkipped());
             }
-            if (gripUp && g_placing == 0) { PulseLeft(HolsterHaptic * 0.5f, 20); }   // as the other left zones' enter pulse
         } else if (takeWasIn && !g_takeZoneWas) {
             g_lWindowHadEvent = true;
             if (g_takeExitGate.Allow(now, kEdgeGapMs)) {
@@ -2446,6 +2843,17 @@ bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& ou
     holster::Input inHead = in;
     inHead.takeLive = takeLive;
     inHead.takeZoneIn = g_takeZoneWas;
+    // The headlamp is the LEFT TRIGGER at the temple (Jay after test vest-11: reaching up meant letting go of the grip, which drops the
+    // weapon with grip-to-hold - "let's move the activator to a trigger"). The temple's machine reads the trigger as its press; the
+    // grip never toggles the lamp. While the hand is at the temple the trigger is not L2 (HolsterHeadOwnsL2).
+    // The mouth (vest gestures) is ~16 cm from the temple centre and the two reaches overlap: a left hand holding a vest item or a loose
+    // carried item is eating / using it, so its trigger is never the lamp (and its L2 - the vest's use - is never withheld).
+    const bool leftUsing = VestHandBusy(1) || LidHandCarrying(1);
+    {
+        float trig = 0.0f;
+        inHead.squeezeActive = !leftUsing && GetControllerTrigger(kLeftHand, trig);
+        inHead.squeeze = leftUsing ? 0.0f : trig;
+    }
     // The take press: the grip's own edge (not a Machine's, so it is seen with every left zone off).
     const bool lDown = in.squeezeActive && in.squeeze >= holster::kGripThreshold;
     const bool takePress = lDown && !g_takePrevDown && takeLive && g_takeZoneWas;
@@ -2490,7 +2898,9 @@ bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& ou
             headOn ? sd.dist : -1.0f, in.squeeze,
             headOk ? "valid" : "MISSING", gripOk ? "valid" : "MISSING");
     }
-    const bool suppressL1 = sh.suppressR1 || sd.suppressR1 || sc.suppressR1;
+    const bool suppressL1 = sh.suppressR1 || sc.suppressR1;   // the temple is the trigger now: it never withholds the grip (L1)
+    InterlockedExchange(&g_headOwnsL2, headOn && !leftUsing && (sd.suppressR1 || g_head.machine.state() == holster::Press::Holster ||
+                                                  (sd.dist >= 0.0f && sd.dist <= head.radius)) ? 1 : 0);
     if (suppressL1) {
         ++g_lSuppressedPolls;
     }
@@ -2516,20 +2926,21 @@ bool HolsterLeftPoll(bool vrGripOn, bool& outDpadDown, bool& outDpadUp, bool& ou
 
     if (g_lWindowStart == 0) {
         g_lWindowStart = now;
-    } else if (now - g_lWindowStart >= 10000) {
+    } else if (now - g_lWindowStart >= quietlog::kHolsterWindowMs) {   // WEAPONS WP5: once a minute (was 10 s)
         if (g_lWindowHadEvent) {
             // [PROBE: HOLSTER-L] gate=holster_hip_enable,holster_head_enable  site=HEADSET  log-only=yes
             LOG("holster: [HOLSTER-L] window (session totals) | polls %ld | presses chest (heal) %ld hip (pouch) %ld head %ld | "
                 "presses normal %ld | L1-suppressed polls %ld | no-head %ld no-grip %ld | haptic ok %ld fail %ld last %d, refused "
-                "%ld",
+                "%ld | zone edges this window (no line each): hip in %ld out %ld, head in %ld out %ld, chest in %ld out %ld",
                 g_lPolls, g_chest.taps, g_hip.taps, g_head.taps, g_lPressNormal, g_lSuppressedPolls, g_lNoHead, g_lNoGrip, hOk,
-                hFail, hLast, g_lPulseRefused);
+                hFail, hLast, g_lPulseRefused, g_hip.ins, g_hip.outs, g_head.ins, g_head.outs, g_chest.ins, g_chest.outs);
         }
+        for (LeftZone* lz : { &g_hip, &g_head, &g_chest }) { lz->ins = lz->outs = 0; }
         g_lWindowStart = now;
         g_lWindowHadEvent = false;
     }
 
-    outOwnsGrip = sh.ownsGrip || sd.ownsGrip || sc.ownsGrip;
+    outOwnsGrip = sh.ownsGrip || sc.ownsGrip;
     return suppressL1;
 }
 
@@ -2592,6 +3003,7 @@ void HolsterFlipPoll()
 }
 
 bool HolsterLeftPouchHeld() { return g_pouchHeld != 0; }
+bool HolsterHeadOwnsL2() { return g_headOwnsL2 != 0; }
 // The crossbow's left-shoulder take (Task 4). COST: one interlocked write / one volatile read.
 void HolsterSetXbowTakeLive(bool on) { InterlockedExchange(&g_xbowTakeLive, on ? 1 : 0); }
 bool HolsterLeftShoulderIn() { return g_leftShoulderIn != 0; }
@@ -3329,6 +3741,139 @@ void HolsterHipCapture(long long t, bool headValid, const float hp[3], const flo
     }
 }
 
+// ===== HOLSTER EDIT (Jay after test vest-9) =====
+bool HolsterEditMode = false;
+
+namespace {
+struct EditTarget { int frame; float base[3]; float* off; float radius; const char* name; };
+constexpr int kEditTargets = 9;
+const char* const kEditNames[kEditTargets] = { "vest upper left", "vest upper right", "vest lower left", "vest lower right",
+                                               "left shoulder weapon", "right shoulder weapon", "left thigh weapon", "right thigh weapon",
+                                               "satchel" };
+volatile LONG g_editDrag[2] = { -1, -1 };
+
+// Each target: its frame, its base centre and the 3 floats the drag moves (centre = base + off). false = not in use now.
+bool EditTarget_(int i, EditTarget& t)
+{
+    t.name = kEditNames[i];
+    if (i < 4) {
+        return false;   // the vest slots live on the body model now: vest.cpp's game tick edits them (markers, not rings)
+        if (!VestEnable) { return false; }
+        t.frame = kHolsterLChest;
+        VestSlotGridCentre(i, t.base);
+        t.off = VestSlotOff[i];
+        t.radius = VestRadius;
+        return true;
+    }
+    if (i < 8) {
+        return false;   // the weapon slots live on the body model now: vest.cpp BodyHolsterTick edits them (markers, not rings)
+        if (!WeaponHolsterExperimental) { return false; }
+        const int w = i - 4;
+        float hip[3];
+        if (w < 2) {
+            t.frame = kHolsterShoulder;
+            t.base[0] = w == 0 ? -HolsterCenterX : HolsterCenterX; t.base[1] = HolsterCenterY; t.base[2] = HolsterCenterZ;
+        } else {
+            t.frame = w == 2 ? kHolsterLHip : kHolsterRHip;
+            HolsterHipCentre(w == 2 ? 1 : 0, hip);
+            for (int k = 0; k < 3; ++k) { t.base[k] = hip[k]; }
+        }
+        t.off = WeaponHolsterTuning[w];
+        t.radius = WeaponHolsterTuning[w][9];
+        return true;
+    }
+    if (!SatchelEnable) { return false; }
+    float rc[3], lc[3];
+    HolsterHipCentre(0, rc);
+    HolsterHipCentre(1, lc);
+    t.frame = kHolsterRHip;
+    for (int k = 0; k < 3; ++k) { t.base[k] = (rc[k] + lc[k]) * 0.5f; }
+    t.off = SatchelZone;
+    t.radius = SatchelZone[3];
+    return true;
+}
+}  // namespace
+
+int HolsterEditDragging(int hand) { return static_cast<int>(InterlockedCompareExchange(&g_editDrag[hand ? 1 : 0], 0, 0)); }
+
+void HolsterEditPoll(bool gameMenu, bool& ownsL, bool& ownsR)
+{
+    static bool down[2] = {}, owned[2] = {};
+    static int hover[2] = { -1, -1 };
+    static float offAt[2][3] = {}, handAt[2][3] = {};
+    static ULONGLONG tickAt[2] = {};
+    ownsL = ownsR = false;
+    if (!HolsterEditMode || gameMenu) {
+        for (int h = 0; h < 2; ++h) { owned[h] = false; hover[h] = -1; InterlockedExchange(&g_editDrag[h], -1); }
+        return;
+    }
+    XrPosef head{};
+    if (!GetHeadPose(head)) { return; }
+    BodyFrameUpdate();
+    const ULONGLONG now = GetTickCount64();
+    for (int h = 0; h < 2; ++h) {   // game hand: 0 right, 1 left
+        const Hand side = h ? kLeftHand : kRightHand;
+        XrPosef grip{};
+        float sq = 0.0f;
+        if (!GetControllerGripPose(side, grip) || !GetControllerSqueeze(side, sq)) { continue; }
+        const bool was = down[h];
+        down[h] = was ? sq >= 0.35f : sq >= 0.5f;
+        int drag = static_cast<int>(g_editDrag[h]);
+        if (drag < 0) {
+            int best = -1;
+            float bd = 1e9f;
+            for (int i = 0; i < kEditTargets; ++i) {
+                EditTarget t;
+                if (!EditTarget_(i, t)) { continue; }
+                const holster::Vec3 l = WeaponZoneLocal(t.frame, head, grip);
+                const float dx = l.x - (t.base[0] + t.off[0]), dy = l.y - (t.base[1] + t.off[1]), dz = l.z - (t.base[2] + t.off[2]);
+                const float d = std::sqrt(dx * dx + dy * dy + dz * dz) / (t.radius > 0.03f ? t.radius : 0.03f);
+                if (d < 1.0f && d < bd) { bd = d; best = i; }
+            }
+            if (best != hover[h]) {
+                if (best >= 0) { PulseController(side, 0.3f, 20); }
+                hover[h] = best;
+            }
+            if (down[h] && !was && best >= 0) {
+                EditTarget t;
+                EditTarget_(best, t);
+                const holster::Vec3 l = WeaponZoneLocal(t.frame, head, grip);
+                handAt[h][0] = l.x; handAt[h][1] = l.y; handAt[h][2] = l.z;
+                for (int k = 0; k < 3; ++k) { offAt[h][k] = t.off[k]; }
+                InterlockedExchange(&g_editDrag[h], best);
+                owned[h] = true;
+                tickAt[h] = now;
+                PulseController(side, 0.7f, 40);
+                LOG("holster: [HOLSTER-EDIT] %s hand GRABBED the %s (offset %.3f %.3f %.3f)", h ? "LEFT" : "RIGHT", t.name, t.off[0],
+                    t.off[1], t.off[2]);
+            }
+        } else {
+            EditTarget t;
+            if (!EditTarget_(drag, t)) {
+                InterlockedExchange(&g_editDrag[h], -1);
+            } else if (!down[h]) {
+                InterlockedExchange(&g_editDrag[h], -1);
+                PulseController(side, 0.6f, 40);
+                LOG("holster: [HOLSTER-EDIT] %s hand SET the %s: offset %.3f %.3f %.3f (centre %.3f %.3f %.3f, frame %d)",
+                    h ? "LEFT" : "RIGHT", t.name, t.off[0], t.off[1], t.off[2], t.base[0] + t.off[0], t.base[1] + t.off[1],
+                    t.base[2] + t.off[2], t.frame);
+            } else {
+                const holster::Vec3 l = WeaponZoneLocal(t.frame, head, grip);
+                const float d[3] = { l.x - handAt[h][0], l.y - handAt[h][1], l.z - handAt[h][2] };
+                if (std::fabs(d[0]) < 1.0f && std::fabs(d[1]) < 1.0f && std::fabs(d[2]) < 1.0f) {   // the shoulder frame's +100 jump
+                    for (int k = 0; k < 3; ++k) {
+                        const float v = offAt[h][k] + d[k];
+                        t.off[k] = v < -0.5f ? -0.5f : (v > 0.5f ? 0.5f : v);
+                    }
+                }
+                if (now - tickAt[h] >= 200) { tickAt[h] = now; PulseController(side, 0.1f, 8); }
+            }
+        }
+        if (!down[h]) { owned[h] = false; }
+        if (h) { ownsL = owned[h]; } else { ownsR = owned[h]; }
+    }
+}
+
 // ===== THE VISIBLE RINGS (plan 2026-11-20-holster-pivot-posture-rings Task 5; trace 20261120_1300_holster_rings) =====
 // [DEP: holster_rings] required-for=the visible holster rings (HolsterRings) - overlay.cpp OverlayRenderHolsterRings draws, this file
 //      picks them. tree=a FEATURE switch, not the grab: off = no ring, the holsters work as before. HEADSET (quad layers + grips).
@@ -3347,16 +3892,18 @@ int HolsterRingTargets(float centre[][3], float radius[], float alpha[], int max
     if (maxOut > holster::ring::kMaxRings) { maxOut = holster::ring::kMaxRings; }
     XrPosef g[2] = {};
     const bool gOk[2] = { GetControllerGripPose(kRightHand, g[0]), GetControllerGripPose(kLeftHand, g[1]) };
-    float d[holster::place::kZones] = {};
-    bool on[holster::place::kZones] = {};
-    bool in[holster::place::kZones] = {};
-    float w[holster::place::kZones][3] = {};
-    float r[holster::place::kZones] = {};
+    constexpr int kRingZones = holster::place::kZones + 4;
+    float d[kRingZones] = {};
+    bool on[kRingZones] = {};
+    bool in[kRingZones] = {};
+    float w[kRingZones][3] = {};
+    float r[kRingZones] = {};
     const bool flipped = g_flipped != 0;   // F5b stage 3: the rings sit where the swapped holsters are. COST: one load per frame
     for (int z = 0; z < holster::place::kZones; ++z) {
         // No shoulder ring (Jay 2026-11-20: "we don't need the shoulder holsters to be visible. Just the chest & hips are fine"; trace
         // 20261120_1535). Rings only - the placement sphere still shows the shoulder while it is placed; the grab is unchanged.
         if (z == holster::place::kShoulder) { continue; }
+        if (VestEnable && z == holster::place::kLChest) { continue; }   // the vest replaces the left-chest heal zone
         float local[3];
         bool enabled = false;
         const bool haveZone = HolsterZoneParams(z, local, &r[z], &enabled);
@@ -3373,8 +3920,80 @@ int HolsterRingTargets(float centre[][3], float radius[], float alpha[], int max
         in[z] = d[z] <= 0.0f;
         on[z] = true;
     }
+    // The vest slots (vest.cpp) - and, in HOLSTER EDIT, every target the editor moves (its 3 nearest, any distance).
+    if (HolsterEditMode || VestEnable) {
+        float ec[kEditTargets][3] = {}, er[kEditTargets] = {}, ed[kEditTargets] = {};
+        bool eon[kEditTargets] = {};
+        for (int i = 0; i < kEditTargets; ++i) {
+            if (!HolsterEditMode && i >= 4) { break; }
+            EditTarget t;
+            if (!EditTarget_(i, t)) { continue; }
+            const float c[3] = { t.base[0] + t.off[0], t.base[1] + t.off[1], t.base[2] + t.off[2] };
+            if (!ZoneLocalToWorld(t.frame, c, ec[i])) { continue; }
+            er[i] = t.radius;
+            float best = 1e6f;
+            for (int h = 0; h < 2; ++h) {
+                if (!gOk[h]) { continue; }
+                const float dx = g[h].position.x - ec[i][0], dy = g[h].position.y - ec[i][1], dz = g[h].position.z - ec[i][2];
+                const float e = std::sqrt(dx * dx + dy * dy + dz * dz) - er[i];
+                if (e < best) { best = e; }
+            }
+            if (best == 1e6f) { continue; }
+            ed[i] = best;
+            eon[i] = true;
+        }
+        if (HolsterEditMode) {   // the editor's own pick: the 3 nearest, always visible (no other ring meanwhile)
+            int n = 0;
+            for (int pass = 0; pass < maxOut; ++pass) {
+                int bi = -1;
+                for (int i = 0; i < kEditTargets; ++i) {
+                    if (!eon[i]) { continue; }
+                    if (bi < 0 || ed[i] < ed[bi]) { bi = i; }
+                }
+                if (bi < 0) { break; }
+                eon[bi] = false;
+                for (int k = 0; k < 3; ++k) { centre[n][k] = ec[bi][k]; }
+                radius[n] = er[bi];
+                alpha[n] = ed[bi] <= 0.0f ? 1.0f : 0.6f;
+                ++n;
+            }
+            return n;
+        }
+        for (int i = 0; i < 4 && holster::place::kZones + i < kRingZones; ++i) {
+            const int z = holster::place::kZones + i;
+            if (!eon[i]) { continue; }
+            for (int k = 0; k < 3; ++k) { w[z][k] = ec[i][k]; }
+            r[z] = er[i];
+            d[z] = ed[i];
+            in[z] = ed[i] <= 0.0f;
+            on[z] = true;
+        }
+    }
+    XrPosef head{};
+    if (!VestEnable && VestStowProbe && GetHeadPose(head)) {
+        const float yaw = holster::HeadYaw(head.orientation.x, head.orientation.y, head.orientation.z, head.orientation.w);
+        for (int i = 0; i < 4; ++i) {
+            const int z = holster::place::kZones + i;
+            const holster::Vec3 offset = holster::ToWorldYaw(
+                { VestStowZones[i][0], VestStowZones[i][1], VestStowZones[i][2] }, yaw);
+            w[z][0] = head.position.x + offset.x; w[z][1] = head.position.y + offset.y; w[z][2] = head.position.z + offset.z;
+            r[z] = VestStowZones[i][3];
+            if (!(r[z] > 0.0f)) { continue; }
+            float best = 1e6f;
+            for (int h = 0; h < 2; ++h) {
+                if (!gOk[h]) { continue; }
+                const float dx = g[h].position.x - w[z][0], dy = g[h].position.y - w[z][1], dz = g[h].position.z - w[z][2];
+                const float edge = std::sqrt(dx * dx + dy * dy + dz * dz) - r[z];
+                if (edge < best) { best = edge; }
+            }
+            if (best == 1e6f) { continue; }
+            d[z] = best;
+            in[z] = best <= 0.0f;
+            on[z] = true;
+        }
+    }
     int idx[holster::ring::kMaxRings] = {};
-    const int n = holster::ring::Pick(d, on, holster::place::kZones, idx, maxOut);
+    const int n = holster::ring::Pick(d, on, kRingZones, idx, maxOut);
     for (int i = 0; i < n; ++i) {
         const int z = idx[i];
         for (int k = 0; k < 3; ++k) { centre[i][k] = w[z][k]; }
@@ -3401,6 +4020,19 @@ void HolsterPivotM(float out[3])
     }
     const XrVector3f s = NeckOffsetM();
     out[0] = s.x; out[1] = s.y; out[2] = s.z;
+}
+
+bool HolsterBodyRead(float eye[3], float neck[3], float hip[3], float* yaw)
+{
+    AcquireSRWLockShared(&g_snapLock);
+    const BodySnap s = g_snap;
+    ReleaseSRWLockShared(&g_snapLock);
+    if (s.atS < 0.0 || NowS() - s.atS > 0.25) { return false; }
+    eye[0] = s.eye.x; eye[1] = s.eye.y; eye[2] = s.eye.z;
+    neck[0] = s.neck.x; neck[1] = s.neck.y; neck[2] = s.neck.z;
+    hip[0] = s.hip.x; hip[1] = s.hip.y; hip[2] = s.hip.z;
+    *yaw = s.yaw;
+    return true;
 }
 
 }  // namespace dlvr

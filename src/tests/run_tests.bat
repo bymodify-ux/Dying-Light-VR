@@ -33,7 +33,7 @@ if errorlevel 1 (
 )
 
 if not exist "%OUT%" mkdir "%OUT%"
-set "INC=/I "%ROOT%" /I "%ROOT%\ovr2xr" /I "%ROOT%\bootstrap" /I "%ROOT%\setup" /I "%ROOT%\common" /I "%TESTS%." /I "%ROOT%\third_party\puff""
+set "INC=/I "%ROOT%" /I "%ROOT%\ovr2xr" /I "%ROOT%\bootstrap" /I "%ROOT%\setup" /I "%ROOT%\launcher" /I "%ROOT%\common" /I "%TESTS%." /I "%ROOT%\third_party\puff""
 set /a NPASS=0, NFAIL=0, NBUILD=0, NSKIP=0
 echo run_tests: output in %OUT%
 

@@ -10,6 +10,8 @@ extern float HolsterCenterY;   // holster_center_y   - (+Y up)
 extern float HolsterCenterZ;   // holster_center_z   - (+Z behind)
 extern float HolsterRadius;    // holster_radius     - enter radius, metres; exit = x1.2
 extern float HolsterHaptic;    // holster_haptic     - pulse amplitude 0..1; 0 = no pulses
+extern bool  HolsterMagnet;      // holster_magnet       - test 30: free weapon slots catch a held weapon from farther away
+extern float HolsterMagnetScale; // holster_magnet_scale - that reach as a multiple of the slot radius (1..4)
 extern int   HolsterTapMs;     // holster_tap_ms     - D-pad-right tap length for the weapon switch, ms
 
 // Once per scePad poll, from dlvr_FilterScePad, BEFORE the vr_grip block. Returns true when the right
@@ -30,6 +32,8 @@ extern int   HolsterRHipTapMs;     // holster_rhip_tap_ms    - D-pad left tap le
 // and nothing fires. outOwnsGrip = a holster press is active (pass it to LootPoll); the return value stays "do not OR R1".
 // gameMenu = an in-game menu is up (a wheel open or confirming is aborted, named in its [WHEEL] line).
 bool HolsterPoll(bool vrGripOn, bool& outDpadRight, bool& outDpadLeft, bool& outOwnsGrip, bool gameMenu = false);
+// A poll the vest owns skips HolsterPoll: clears the per-poll wheel / bolt flags HolsterPoll clears first (test vest-15).
+void HolsterPollIdle();
 
 // Left hand: hip (heal, D-pad down - was D-pad left until 2026-10-04) + left temple (torch, D-pad up). Fires ON GRIP
 // (the press edge), not on release. Each zone has its own enable; both DEFAULT ON.
@@ -62,6 +66,7 @@ extern float HolsterLChestRadius;    // holster_lchest_radius
 // True while the LEFT grip is held inside the left-hip zone (the pouch press) - the RIGHT grip at the right hip while the sides are
 // swapped (HolstersFlipped). Any thread. COST: one volatile read.
 bool HolsterLeftPouchHeld();
+bool HolsterHeadOwnsL2();   // the left hand at the temple: its trigger toggles the headlamp and is withheld from L2
 
 // F5b stage 3 build 1 (trace docs/traces/20261212_1240_f5b3_holster_flip.md): while a GUN is wielded in the LEFT hand the holsters swap
 // sides - left hand: weapon switch (left shoulder), item swap (left hip); right hand: ammo (right hip), heal (right chest), torch (right
@@ -92,6 +97,33 @@ extern float HolsterHipBeltFwdCm;   // holster_hip_belt_fwd_cm
 // The hip zone centre IN USE for side 0 = right hip (item swap), 1 = left hip (heal, and the throwables' ready zone), head-yaw
 // frame +X right +Y up +Z behind, metres. Logs its source once and on every change. COST: one shared lock + a few compares.
 void HolsterHipCentre(int side, float out[3]);
+// The satchel (lower back, behind the hips; satchel_enable / satchel_x / _y / _z / _radius). side 0 right hand, 1 left. Distance -1 =
+// no pose; localOut (optional) = the hand in the hip frame. Pad / game thread (pose reads only).
+extern bool SatchelEnable;
+extern float SatchelZone[4];
+float HolsterSatchelDistance(int side, float localOut[3]);
+bool HolsterInSatchel(int side);
+
+// The only way a holster tells a hand that it is THERE (holsterbuzz_logic.h): once, when the hand is held in the zone; never for a hand on its way
+// through, never while climbing. Called every update by who owns the zone; zone -1 = the hand is in none. at = the hand, in a frame that goes with the
+// body. What a hand DOES at a holster (a draw, a weapon put away) keeps its own buzz. Any thread.
+enum HolsterBuzzSource { kBuzzWeapon = 0, kBuzzShoulder, kBuzzHip, kBuzzLeftHip, kBuzzTemple, kBuzzChest, kBuzzQuiver, kBuzzVest, kBuzzSatchel, kBuzzSources };
+void HolsterStayBuzz(int hand, HolsterBuzzSource source, int zone, const float at[3], float strength, int ms);
+// The vest (vest.cpp): the hand's grip in the left-chest body frame (+X right +Y up +Z behind), game hand 0 right / 1 left. Any thread.
+bool VestHandLocal(int hand, float out[3]);
+// A point given in a weapon-zone frame (kHolsterShoulder / RHip / LHip / LChest, the frame WeaponZoneLocal measures the hand in) ->
+// tracking space (where the grip poses and the rings live). The exact inverse of that measure, read off it numerically. Any thread.
+bool ZoneLocalToWorld(int zone, const float local[3], float out[3]);
+
+// HOLSTER EDIT (Jay after test vest-9: "a holster edit button in the VR menu ... our grab feature to physically move the holsters
+// across all axis"): while on, every holster shows its ring; grip inside one and move the hand to drag it; let go to set it. The
+// vest slots, the four weapon slots and the satchel. Draws, stows and the vest stand down meanwhile. Not saved (off at each launch);
+// the positions it sets are the ordinary settings (saved by the menu).
+extern bool HolsterEditMode;
+// Pad thread, every poll (before the grip -> L1 / R1 block): true = that hand's grip is the editor's.
+void HolsterEditPoll(bool gameMenu, bool& ownsL, bool& ownsR);
+// The target a hand is dragging: 0..3 a vest slot, 4..7 a weapon slot, 8 the satchel; -1 none. Any thread.
+int HolsterEditDragging(int hand);
 
 // ===== BODY-LOCK (docs/superpowers/specs/2026-10-20-holster-body-lock-design.md) =====
 // The arm solve (right side) publishes the `pelvis` bone in TRACKING space (the inverse of its own hand mapping) - since 2026-10-20
@@ -210,8 +242,15 @@ bool HolsterRingsAllowed();
 // (ring_logic.h: its own hand's grip distance to the zone edge), nearest first, at most maxOut (<= 3). Render thread. Returns the count.
 int HolsterRingTargets(float centre[][3], float radius[], float alpha[], int maxOut);
 
+// H1 (playerbody.cpp): the body as the holsters know it, in tracking space - the eye, the neck point, the hip anchor (holster_logic.h HipStep: the hips
+// raised by the torso's 0.50 m) and the yaw the BODY faces (left positive, 0 = -z). False = no fresh frame (250 ms). Any thread.
+bool HolsterBodyRead(float eye[3], float neck[3], float hip[3], float* yaw);
+
 // Cancel pending holster presses when a physical climb owns grip. Pad thread only.
 void HolsterCancelRightGrip();
 void HolsterCancelLeftGrip();
 
+// The weapon zone (0..3 slots, 4 satchel, -1 none) of a hand holding an armed weapon, last published while its grip was held, and when.
+bool WeaponZoneNow(int hand, int* zone, unsigned long long* ms);
+bool WeaponFreeSlotNear(int hand, int* slot, float* m);   // WEAPONS HO1: the nearest free slot of a hand holding a weapon; false = none measured
 }  // namespace dlvr

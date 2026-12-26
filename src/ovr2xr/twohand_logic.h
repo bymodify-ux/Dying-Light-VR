@@ -18,6 +18,7 @@ struct Pose { Q4 q; V3 p; };
 
 // Same constant as ovr2xr.cpp's vr_grip block and holster_logic.h - one grip threshold, not two.
 constexpr float kGripThreshold = 0.5f;
+constexpr float kGripLetGo = 0.35f;       // test 53: a hold ends here, not at the first loosening
 // Hands closer than this: the line between them is too short to aim by, so the gun keeps its last direction.
 constexpr float kMinSpan = 0.08f;
 
@@ -191,6 +192,7 @@ struct Input {
     float  slideS;          // rig_two_hand_slide_s
     bool   meleeOn;         // rig_two_hand_melee - two-handed MELEE is grabbable (phase 2, spec section 7)
     unsigned long long item;  // the right item pointer (0 = none): a different item while held cancels (review I-1)
+    bool   again = false;   // M4: the weapon just came back to the lead hand while this one held on - its closed grip is a press
 };
 struct Step {
     bool grab;          // grabbed this poll (the caller latches the gun NOW)
@@ -210,7 +212,7 @@ public:
     {
         Step st{};
         st.why = "";
-        const bool down = in.squeezeActive && in.squeeze >= kGripThreshold;
+        const bool down = in.squeezeActive && in.squeeze >= (down_ ? kGripLetGo : kGripThreshold);
         if (!primed_) {
             // First poll ever: a grip already held is a press we did not see start - never a grab.
             primed_ = true;
@@ -235,7 +237,8 @@ public:
             Start(State::Releasing, -1, in);
             st.cancelled = true;
             st.why = "the left squeeze action went inactive";
-        } else if (down && !down_) {
+        } else if (down && (!down_ || (in.again && state_ == State::Free && !in.holsterBusy && in.kind != Kind::None && in.posesOk &&
+                                       in.inZone && (in.kind != Kind::Melee || in.meleeOn)))) {
             if (in.holsterBusy) { st.refusedPress = true; st.why = "a left holster took this press"; }
             else if (in.kind == Kind::Melee && !in.meleeOn) { st.refusedPress = true; st.why = "two-handed melee is off (rig_two_hand_melee=0)"; }
             else if (in.kind == Kind::None) { st.refusedPress = true; st.why = "the right hand holds no two-handed weapon"; }

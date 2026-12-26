@@ -99,6 +99,8 @@ inline LAction FromSetup(const setup::Action& a)
 inline bool IsModData3(const std::string& md5)
 {
     return md5 == kFixedData3Md5 || md5 == "6cef73ecb9ef974375bf6304f334e6ac"    // 1.1 (trace 20261207_1105 moved the pin)
+        || md5 == "082ae5090b13de122fafa2e5905dfad7"                             // the original mod's 1.2.7
+        || md5 == "645c51cc6e04cc5103f15a6b1e933028"                             // Physics Fork local tests 16 and 17
         || md5 == "b546fa2a6010271551adc98929f5085c"                             // 1.2 - 1.2.6 (trace 20261224_1850 moved the pin)
         || md5 == "bb4bf4c2d49ecd761bdf11a0077cd112"                             // tutorial popup + PRSZM test pak, 12-13 (trace 20261213_2030 moved the pin)
         || md5 == "d3b4b111b181e21c9bbed972f3305cfc"                             // PRSZM test pak, 12-09 (trace 20261213_1950 moved the pin)

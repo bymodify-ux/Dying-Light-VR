@@ -1,6 +1,7 @@
 #include "controllers.h"
 
 #include "xrloader.h"
+#include "quietlog_logic.h"   // WEAPONS WP5: the [FINGERTRACK] window once a minute
 
 #include <windows.h>
 
@@ -325,6 +326,17 @@ bool g_menuValue = false;
 bool g_menuActive = false;
 bool g_buttonValue[4] = { false, false, false, false };
 bool g_buttonActive[4] = { false, false, false, false };
+XrAction g_frameDpad[4] = { XR_NULL_HANDLE, XR_NULL_HANDLE, XR_NULL_HANDLE, XR_NULL_HANDLE };
+bool g_frameDpadValue[4] = {};
+bool g_frameDpadActive[4] = {};
+// The Steam Frame controller's BUMPERS (test vest-18, Jay: "We can map the UV lamp/grapple to the bumper trigger instead of the normal
+// trigger thanks to steam frame controller scheme"): one boolean action per hand (SteamVR's frame_controller_profile.json lists
+// /input/bumper as a button). Bound LAST on the Frame profile and dropped again if the runtime refuses the path.
+XrAction g_bumper[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };   // [kLeftHand], [kRightHand]
+bool g_bumperValue[2] = {};
+bool g_bumperActive[2] = {};
+const char* g_bumperBoundProfile = nullptr;
+bool g_frameExtensionOn = false;
 
 // VALVE INDEX (2026-10-14). Two float actions bound ONLY on /interaction_profiles/valve/index_controller:
 // squeeze/force (the grip's force sensor) and trackpad/force (the menu press - Index has no menu input; system/click is
@@ -342,6 +354,7 @@ bool  g_trackpadForceActive[2] = { false, false };
 float g_squeezeRaw[2] = { 0.0f, 0.0f };
 bool  g_squeezeRawActive[2] = { false, false };
 bool  g_gripLatch[2] = { false, false };
+bool  g_rightPadLatch = false;   // the RIGHT trackpad, for capture_button
 bool  g_menuLatch = false;
 // FINGER TRACKING (2026-11-11). Two boolean actions with per-hand subaction paths: trigger/touch, and ONE thumb action bound to
 // every thumb touch surface of the hand (stick, thumbrest, face buttons) - OpenXR combines several bindings of a boolean action with
@@ -365,9 +378,14 @@ struct FtWin {
 FtWin     g_ftWin[2];
 ULONGLONG g_ftWinStartMs = 0;
 constexpr float kIndexPressOn = 0.5f;    // the existing consumers' press threshold (kGripThreshold, 0.5)
+constexpr float kIndexHeldMin = 0.601f;  // what a held grip is reported as, at least
 constexpr float kIndexPressOff = 0.3f;   // release below this: 0.2 of hysteresis
 // Which profile each hand is on - set by LogActiveInteractionProfiles from xrGetCurrentInteractionProfile.
 XrPath g_indexProfilePath = XR_NULL_PATH;
+XrPath g_simpleProfilePath = XR_NULL_PATH;
+XrPath g_touchProfilePath = XR_NULL_PATH;
+XrPath g_frameProfilePath = XR_NULL_PATH;
+ControllerProfile g_controllerProfile[2] = { kControllerProfileUnknown, kControllerProfileUnknown };
 bool g_profileIsIndex[2] = { false, false };
 // The aim pose's raw locationFlags, as g_gripFlags is for the grip (-1 = never located). For [CTLIN].
 volatile LONG g_aimFlags[2] = { -1, -1 };
@@ -403,6 +421,8 @@ void LogActiveInteractionProfiles(XrSession session)
         XrInteractionProfileState state{ XR_TYPE_INTERACTION_PROFILE_STATE };
         const XrResult r = xrGetCurrentInteractionProfile_(session, g_handPath[h], &state);
         if (XR_FAILED(r)) {
+            g_controllerProfile[h] = kControllerProfileUnknown;
+            g_profileIsIndex[h] = false;
             if (!g_profileFailSaid[h]) {
                 g_profileFailSaid[h] = true;
                 LOG("controllers: %s hand - xrGetCurrentInteractionProfile FAILED, XrResult %d - the active profile is "
@@ -412,6 +432,18 @@ void LogActiveInteractionProfiles(XrSession session)
         }
         g_profileIsIndex[h] = state.interactionProfile != XR_NULL_PATH &&
                               state.interactionProfile == g_indexProfilePath;
+        if (state.interactionProfile != XR_NULL_PATH && state.interactionProfile == g_simpleProfilePath) {
+            g_controllerProfile[h] = kControllerProfileSimple;
+        } else if (state.interactionProfile != XR_NULL_PATH && state.interactionProfile == g_touchProfilePath) {
+            g_controllerProfile[h] = kControllerProfileTouch;
+        } else if (state.interactionProfile != XR_NULL_PATH && state.interactionProfile == g_indexProfilePath) {
+            g_controllerProfile[h] = kControllerProfileIndex;
+        } else if (state.interactionProfile != XR_NULL_PATH && state.interactionProfile == g_frameProfilePath &&
+                   g_frameExtensionOn) {
+            g_controllerProfile[h] = kControllerProfileFrame;
+        } else {
+            g_controllerProfile[h] = kControllerProfileUnknown;
+        }
         if (g_profileSeen[h] && state.interactionProfile == g_lastLoggedProfile[h]) {
             continue;
         }
@@ -454,6 +486,143 @@ constexpr float kAimLatchThreshold = 0.5f;
 volatile LONG g_latchGeneration = 0;
 
 }  // namespace
+
+bool ControllersAddExtension(const char** exts, uint32_t* count, uint32_t cap)
+{
+    constexpr const char* kFrameExtension = "XR_VALVE_frame_controller_interaction";
+    g_frameExtensionOn = false;
+    uint32_t n = 0;
+    if (!exts || !count || *count >= cap || !xrEnumerateInstanceExtensionProperties_ ||
+        XR_FAILED(xrEnumerateInstanceExtensionProperties_(nullptr, 0, &n, nullptr)) || n == 0 || n > 4096) {
+        LOG("controllers: %s extension list unavailable or no request slot - Steam Frame profile disabled", kFrameExtension);
+        return false;
+    }
+    XrExtensionProperties* props = new XrExtensionProperties[n];
+    for (uint32_t i = 0; i < n; ++i) { props[i] = XrExtensionProperties{ XR_TYPE_EXTENSION_PROPERTIES }; }
+    bool listed = false;
+    if (XR_SUCCEEDED(xrEnumerateInstanceExtensionProperties_(nullptr, n, &n, props))) {
+        for (uint32_t i = 0; i < n; ++i) {
+            if (strcmp(props[i].extensionName, kFrameExtension) == 0) { listed = true; break; }
+        }
+    }
+    delete[] props;
+    if (listed && *count < cap) {
+        exts[(*count)++] = kFrameExtension;
+        g_frameExtensionOn = true;
+    }
+    LOG("controllers: %s %s - native Steam Frame profile %s", kFrameExtension,
+        g_frameExtensionOn ? "listed and requested" : (listed ? "listed but no request slot" : "not listed"),
+        g_frameExtensionOn ? "enabled" : "unavailable; other profiles remain active");
+    return g_frameExtensionOn;
+}
+
+// ---- Round B (physics combat plan): FOOT TRACKERS (XR_HTCX_vive_tracker_interaction - Vive / Tundra / SlimeVR trackers set to the
+// "left foot" / "right foot" roles in SteamVR). Jay 2026-12-12: "If I had leg trackers on, I should be able to kick my physical legs to
+// sweep the zombies legs". Optional at every step: not listed / refused = no feet, everything else exactly as before. The poses are
+// located beside the hands (same display time, same app space) and read by bodycombat.cpp. ----
+bool FootTrackers = true;   // foot_trackers - read the foot-role trackers when the runtime has them
+namespace {
+bool g_footExtOn = false;
+XrAction g_footPose = XR_NULL_HANDLE;
+XrPath g_footPath[2] = { XR_NULL_PATH, XR_NULL_PATH };   // 0 = right foot, 1 = left foot (the hands' order: 0 right)
+XrSpace g_footSpace[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
+SRWLOCK g_footLock = SRWLOCK_INIT;
+XrPosef g_footPoseVal[2] = {};
+bool g_footValid[2] = { false, false };
+ULONGLONG g_footMs[2] = { 0, 0 };
+bool g_footSaid[2] = { false, false };
+
+void FootTrackCreate(XrInstance instance)
+{
+    if (!g_footExtOn || g_actionSet == XR_NULL_HANDLE) { return; }
+    if (!Ok(xrStringToPath_(instance, "/user/vive_tracker_htcx/role/right_foot", &g_footPath[0]), "xrStringToPath(right_foot)") ||
+        !Ok(xrStringToPath_(instance, "/user/vive_tracker_htcx/role/left_foot", &g_footPath[1]), "xrStringToPath(left_foot)")) {
+        return;
+    }
+    XrActionCreateInfo aci{ XR_TYPE_ACTION_CREATE_INFO };
+    strncpy_s(aci.actionName, "foot_pose", _TRUNCATE);
+    strncpy_s(aci.localizedActionName, "Foot Pose", _TRUNCATE);
+    aci.actionType = XR_ACTION_TYPE_POSE_INPUT;
+    aci.countSubactionPaths = 2;
+    aci.subactionPaths = g_footPath;
+    if (!Ok(xrCreateAction_(g_actionSet, &aci, &g_footPose), "xrCreateAction(foot_pose)")) { g_footPose = XR_NULL_HANDLE; return; }
+    XrPath profile = XR_NULL_PATH, pr = XR_NULL_PATH, pl = XR_NULL_PATH;
+    if (!Ok(xrStringToPath_(instance, "/interaction_profiles/htc/vive_tracker_htcx", &profile), "xrStringToPath(vive_tracker_htcx)") ||
+        !Ok(xrStringToPath_(instance, "/user/vive_tracker_htcx/role/right_foot/input/grip/pose", &pr), "xrStringToPath(right foot pose)") ||
+        !Ok(xrStringToPath_(instance, "/user/vive_tracker_htcx/role/left_foot/input/grip/pose", &pl), "xrStringToPath(left foot pose)")) {
+        return;
+    }
+    const XrActionSuggestedBinding b[2] = { { g_footPose, pr }, { g_footPose, pl } };
+    XrInteractionProfileSuggestedBinding sug{ XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
+    sug.interactionProfile = profile;
+    sug.countSuggestedBindings = 2;
+    sug.suggestedBindings = b;
+    const bool ok = Ok(xrSuggestInteractionProfileBindings_(instance, &sug), "xrSuggestInteractionProfileBindings(vive_tracker_htcx)");
+    LOG("controllers: [FEET] foot-role tracker bindings %s - kicks / sweeps with the real legs when SteamVR has trackers on the left / "
+        "right foot roles", ok ? "ACCEPTED" : "REFUSED (no feet)");
+}
+void FootTrackSpaces(XrSession session)
+{
+    if (g_footPose == XR_NULL_HANDLE) { return; }
+    for (int f = 0; f < 2; ++f) {
+        XrActionSpaceCreateInfo spc{ XR_TYPE_ACTION_SPACE_CREATE_INFO };
+        spc.action = g_footPose;
+        spc.subactionPath = g_footPath[f];
+        spc.poseInActionSpace = Identity();
+        if (!Ok(xrCreateActionSpace_(session, &spc, &g_footSpace[f]), "xrCreateActionSpace(foot)")) { g_footSpace[f] = XR_NULL_HANDLE; }
+    }
+}
+void FootTrackLocate(XrTime t, XrSpace appSpace)
+{
+    for (int f = 0; f < 2; ++f) {
+        if (g_footSpace[f] == XR_NULL_HANDLE || !FootTrackers) { continue; }
+        XrSpaceLocation loc{ XR_TYPE_SPACE_LOCATION };
+        const bool ok = XR_SUCCEEDED(xrLocateSpace_(g_footSpace[f], appSpace, t, &loc)) &&
+                        (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) && (loc.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT);
+        AcquireSRWLockExclusive(&g_footLock);
+        g_footValid[f] = ok;
+        if (ok) { g_footPoseVal[f] = loc.pose; g_footMs[f] = GetTickCount64(); }
+        ReleaseSRWLockExclusive(&g_footLock);
+        if (ok && !g_footSaid[f]) {
+            g_footSaid[f] = true;
+            LOG("controllers: [FEET] %s foot tracker FOUND (logged once) - at (%.2f %.2f %.2f) app space", f ? "LEFT" : "RIGHT",
+                loc.pose.position.x, loc.pose.position.y, loc.pose.position.z);
+        }
+    }
+}
+}  // namespace
+
+bool FootTrackAddExtension(const char** exts, uint32_t* count, uint32_t cap)
+{
+    constexpr const char* kExt = "XR_HTCX_vive_tracker_interaction";
+    g_footExtOn = false;
+    uint32_t n = 0;
+    if (!exts || !count || *count >= cap || !xrEnumerateInstanceExtensionProperties_ ||
+        XR_FAILED(xrEnumerateInstanceExtensionProperties_(nullptr, 0, &n, nullptr)) || n == 0 || n > 4096) {
+        LOG("controllers: [FEET] %s - extension list unavailable or no request slot: no foot trackers", kExt);
+        return false;
+    }
+    XrExtensionProperties* props = new XrExtensionProperties[n];
+    for (uint32_t i = 0; i < n; ++i) { props[i] = XrExtensionProperties{ XR_TYPE_EXTENSION_PROPERTIES }; }
+    bool listed = false;
+    if (XR_SUCCEEDED(xrEnumerateInstanceExtensionProperties_(nullptr, n, &n, props))) {
+        for (uint32_t i = 0; i < n; ++i) { if (strcmp(props[i].extensionName, kExt) == 0) { listed = true; break; } }
+    }
+    delete[] props;
+    if (listed) { exts[(*count)++] = kExt; g_footExtOn = true; }
+    LOG("controllers: [FEET] %s %s", kExt, listed ? "listed and requested - foot-role trackers can be read" : "not listed - no foot trackers");
+    return g_footExtOn;
+}
+
+bool GetFootTrackerPose(int foot, XrPosef& out)
+{
+    if (foot < 0 || foot > 1 || !FootTrackers) { return false; }
+    AcquireSRWLockShared(&g_footLock);
+    const bool ok = g_footValid[foot] && GetTickCount64() - g_footMs[foot] < 200;
+    if (ok) { out = g_footPoseVal[foot]; }
+    ReleaseSRWLockShared(&g_footLock);
+    return ok;
+}
 
 bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
 {
@@ -626,6 +795,19 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
             "xrStringToPath(index profile)")) {
         g_indexProfilePath = XR_NULL_PATH;
     }
+    if (!Ok(xrStringToPath_(instance, "/interaction_profiles/khr/simple_controller", &g_simpleProfilePath),
+            "xrStringToPath(simple profile)")) {
+        g_simpleProfilePath = XR_NULL_PATH;
+    }
+    if (!Ok(xrStringToPath_(instance, "/interaction_profiles/oculus/touch_controller", &g_touchProfilePath),
+            "xrStringToPath(Touch profile)")) {
+        g_touchProfilePath = XR_NULL_PATH;
+    }
+    if (g_frameExtensionOn &&
+        !Ok(xrStringToPath_(instance, "/interaction_profiles/valve/frame_controller_valve", &g_frameProfilePath),
+            "xrStringToPath(Steam Frame profile)")) {
+        g_frameProfilePath = XR_NULL_PATH;
+    }
 
     // Left controller's menu button - inherently single-hand (see this
     // action's own comment in controllers.h), so no subaction paths, exactly
@@ -657,6 +839,34 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
             if (!Ok(xrCreateAction_(g_actionSet, &bci, &g_button[i]), "xrCreateAction(button)")) {
                 g_button[i] = XR_NULL_HANDLE;
             }
+        }
+    }
+    {
+        const char* names[4] = { "frame_dpad_up", "frame_dpad_down", "frame_dpad_left", "frame_dpad_right" };
+        const char* labels[4] = { "Frame D-pad Up", "Frame D-pad Down", "Frame D-pad Left", "Frame D-pad Right" };
+        for (int i = 0; i < 4; ++i) {
+            XrActionCreateInfo dci{ XR_TYPE_ACTION_CREATE_INFO };
+            strncpy_s(dci.actionName, names[i], _TRUNCATE);
+            strncpy_s(dci.localizedActionName, labels[i], _TRUNCATE);
+            dci.actionType = XR_ACTION_TYPE_BOOLEAN_INPUT;
+            dci.countSubactionPaths = 0;
+            dci.subactionPaths = nullptr;
+            if (!Ok(xrCreateAction_(g_actionSet, &dci, &g_frameDpad[i]), "xrCreateAction(frame dpad)")) {
+                g_frameDpad[i] = XR_NULL_HANDLE;
+            }
+        }
+    }
+    {
+        const char* names[2] = { "bumper_left", "bumper_right" };
+        const char* labels[2] = { "Left bumper", "Right bumper" };
+        for (int i = 0; i < 2; ++i) {
+            XrActionCreateInfo bci{ XR_TYPE_ACTION_CREATE_INFO };
+            strncpy_s(bci.actionName, names[i], _TRUNCATE);
+            strncpy_s(bci.localizedActionName, labels[i], _TRUNCATE);
+            bci.actionType = XR_ACTION_TYPE_BOOLEAN_INPUT;
+            bci.countSubactionPaths = 0;
+            bci.subactionPaths = nullptr;
+            if (!Ok(xrCreateAction_(g_actionSet, &bci, &g_bumper[i]), "xrCreateAction(bumper)")) { g_bumper[i] = XR_NULL_HANDLE; }
         }
     }
 
@@ -725,8 +935,10 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
         const char* trigTouchRightPath;
         const char* thumbTouchLeft[4];
         const char* thumbTouchRight[4];
+        const char* dpadPaths[4];
+        const char* bumperPaths[2];   // [left, right] - test vest-18, the Frame controller only
     };
-    const ProfileBinding profiles[] = {
+    ProfileBinding profiles[4] = {
         { "/interaction_profiles/khr/simple_controller", "/user/hand/left/input/aim/pose",
           "/user/hand/right/input/aim/pose", "/user/hand/left/input/select/click",
           "/user/hand/right/input/select/click", nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -775,9 +987,43 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
             "/user/hand/left/input/a/touch", "/user/hand/left/input/b/touch" },
           { "/user/hand/right/input/thumbstick/touch", "/user/hand/right/input/trackpad/touch",
             "/user/hand/right/input/a/touch", "/user/hand/right/input/b/touch" } },
+        {}
     };
+    ProfileBinding& frameProfile = profiles[3];
+    frameProfile.profile = "/interaction_profiles/valve/frame_controller_valve";
+    frameProfile.leftPath = "/user/hand/left/input/aim/pose";
+    frameProfile.rightPath = "/user/hand/right/input/aim/pose";
+    frameProfile.triggerLeftPath = "/user/hand/left/input/trigger/value";
+    frameProfile.triggerRightPath = "/user/hand/right/input/trigger/value";
+    frameProfile.stickLeftPath = "/user/hand/left/input/thumbstick";
+    frameProfile.stickRightPath = "/user/hand/right/input/thumbstick";
+    frameProfile.stickClickLeftPath = "/user/hand/left/input/thumbstick/click";
+    frameProfile.stickClickRightPath = "/user/hand/right/input/thumbstick/click";
+    frameProfile.squeezeLeftPath = "/user/hand/left/input/squeeze/value";
+    frameProfile.squeezeRightPath = "/user/hand/right/input/squeeze/value";
+    frameProfile.menuLeftPath = "/user/hand/left/input/view/click";
+    frameProfile.buttonAPath = "/user/hand/right/input/a/click";
+    frameProfile.buttonBPath = "/user/hand/right/input/b/click";
+    frameProfile.buttonXPath = "/user/hand/right/input/x/click";
+    frameProfile.buttonYPath = "/user/hand/right/input/y/click";
+    frameProfile.gripPoseLeftPath = "/user/hand/left/input/grip/pose";
+    frameProfile.gripPoseRightPath = "/user/hand/right/input/grip/pose";
+    frameProfile.hapticLeftPath = "/user/hand/left/output/haptic";
+    frameProfile.hapticRightPath = "/user/hand/right/output/haptic";
+    frameProfile.thumbTouchLeft[0] = "/user/hand/left/input/thumbstick/touch";
+    frameProfile.thumbTouchRight[0] = "/user/hand/right/input/thumbstick/touch";
+    frameProfile.dpadPaths[0] = "/user/hand/left/input/dpad_up/click";
+    frameProfile.dpadPaths[1] = "/user/hand/left/input/dpad_down/click";
+    frameProfile.dpadPaths[2] = "/user/hand/left/input/dpad_left/click";
+    frameProfile.dpadPaths[3] = "/user/hand/left/input/dpad_right/click";
+    frameProfile.bumperPaths[0] = "/user/hand/left/input/bumper/click";
+    frameProfile.bumperPaths[1] = "/user/hand/right/input/bumper/click";
     int boundProfiles = 0;
     for (const auto& pb : profiles) {
+        if (!pb.profile || (strcmp(pb.profile, "/interaction_profiles/valve/frame_controller_valve") == 0 &&
+                            !g_frameExtensionOn)) {
+            continue;
+        }
         XrPath profilePath, leftPath, rightPath;
         if (!Ok(xrStringToPath_(instance, pb.profile, &profilePath), "xrStringToPath(profile)") ||
             !Ok(xrStringToPath_(instance, pb.leftPath, &leftPath), "xrStringToPath(binding left)") ||
@@ -795,8 +1041,8 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
         // rediscover this.
         // 2026-10-14: 32. The Index row is now 2 aim + 2 grip pose + 2 haptic + 2 trigger + 2 stick + 2 clicks
         // + 2 squeeze + 4 face + 2 squeeze/force + 2 trackpad/force = 22 (no menu row).
-        // 2026-11-11: 40. Finger tracking adds 2 trigger/touch + 8 thumb touches per row: Touch 19 + 10 = 29, Index 22 + 10 = 32
-        // (exactly the old size - hence the headroom).
+        // 2026-11-11: 40. Finger tracking adds 2 trigger/touch + 8 thumb touches per row: Touch 19 + 10 = 29, Index 22 + 10 = 32.
+        // Steam Frame adds four D-pad paths and two documented thumbstick-touch paths (25 total); the remaining headroom is intentional.
         XrActionSuggestedBinding bindings[40] = { { g_aimPose, leftPath },
                                                   { g_aimPose, rightPath } };
         uint32_t countBindings = 2;
@@ -904,6 +1150,13 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
                 }
             }
         }
+        for (int i = 0; i < 4; ++i) {
+            if (g_frameDpad[i] == XR_NULL_HANDLE || !pb.dpadPaths[i]) { continue; }
+            XrPath p;
+            if (Ok(xrStringToPath_(instance, pb.dpadPaths[i], &p), "xrStringToPath(Frame D-pad)")) {
+                bindings[countBindings++] = { g_frameDpad[i], p };
+            }
+        }
         // FINGER TRACKING touches go LAST, after countBase: a runtime that refuses ANY path fails the whole suggestion, so a refusal
         // with them is retried WITHOUT them below - the touches can never cost the existing input (spec 5.1).
         const uint32_t countBase = countBindings;
@@ -926,6 +1179,16 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
                 }
             }
         }
+        // THE BUMPERS last of all (test vest-18): refused -> retried without them first, so they can never cost the touches either.
+        const uint32_t countBeforeBumper = countBindings;
+        for (int i = 0; i < 2; ++i) {
+            XrPath p;
+            if (g_bumper[i] != XR_NULL_HANDLE && pb.bumperPaths[i] && countBindings < 40 &&
+                Ok(xrStringToPath_(instance, pb.bumperPaths[i], &p), "xrStringToPath(bumper)")) {
+                bindings[countBindings++] = { g_bumper[i], p };
+            }
+        }
+        const uint32_t bumperCount = countBindings - countBeforeBumper;
         XrInteractionProfileSuggestedBinding suggest{
             XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING
         };
@@ -933,6 +1196,18 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
         suggest.countSuggestedBindings = countBindings;
         suggest.suggestedBindings = bindings;
         bool accepted = Ok(xrSuggestInteractionProfileBindings_(instance, &suggest), "xrSuggestInteractionProfileBindings");
+        if (bumperCount > 0) {
+            if (accepted) {
+                g_bumperBoundProfile = pb.profile;
+                LOG("controllers: [BUMPER] BIND %s - left / right bumper bound (%u paths)", pb.profile, bumperCount);
+            } else {
+                LOG("controllers: [BUMPER] BIND REFUSED %s with the bumper paths - retrying WITHOUT them; the bumpers do nothing on this "
+                    "profile, every other input is bound as before", pb.profile);
+                suggest.countSuggestedBindings = countBeforeBumper;
+                countBindings = countBeforeBumper;
+                accepted = Ok(xrSuggestInteractionProfileBindings_(instance, &suggest), "xrSuggestInteractionProfileBindings(no bumper)");
+            }
+        }
         const uint32_t touchCount = countBindings - countBase;
         if (!accepted && touchCount > 0) {
             // [PROBE: FINGERTRACK] gate=finger_track  site=HEADSET  log-only=yes  (the BIND lines log whatever the setting says)
@@ -960,6 +1235,7 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
         return false;
     }
 
+    FootTrackCreate(instance);   // Round B: before the attach - an attached action set is immutable
     XrSessionActionSetsAttachInfo attach{ XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
     attach.countActionSets = 1;
     attach.actionSets = &g_actionSet;
@@ -967,6 +1243,7 @@ bool ControllersInit(XrInstance instance, XrSession session, XrSpace appSpace)
         return false;
     }
 
+    FootTrackSpaces(session);
     for (int h = 0; h < 2; ++h) {
         XrActionSpaceCreateInfo spc{ XR_TYPE_ACTION_SPACE_CREATE_INFO };
         spc.action = g_aimPose;
@@ -1045,7 +1322,9 @@ float ConditionIndexSqueeze(int h)
     // squeeze/value not active -> squeeze/force whatever the setting (this branch runs only while one of them is).
     const bool force = (IndexGripForce || !g_squeezeRawActive[h]) && g_squeezeForceActive[h];
     const float v = force ? g_squeezeForceValue[h] : g_squeezeRaw[h];
-    return IndexLatch(g_gripLatch[h], v) ? (v > kIndexPressOn ? v : kIndexPressOn)
+    // test 53: a held latch reads 0.6 at least. Weapons and props take a press at 0.6, the holsters at 0.5: between the two one squeeze was a grip for
+    // some and none for others. Touch and the Steam Frame report their own number and were never touched here.
+    return IndexLatch(g_gripLatch[h], v) ? (v > kIndexHeldMin ? v : kIndexHeldMin)
                                          : (v < kIndexPressOn ? v : 0.49f);
 }
 
@@ -1308,8 +1587,14 @@ void ControllersSync(XrSession session)
             }
             // active = the hand's touch actions AND its squeeze are live this frame; otherwise the hand eases OPEN (spec: never a
             // stale curl - a controller put down or lost)
-            g_fingerInputsActive[h] = trigOk && thumbOk && g_squeezeRawActive[h];
-            const ft::Inputs in{ g_fingerInputsActive[h], g_trigTouchValue[h], g_thumbTouchValue[h], g_squeezeRaw[h] };
+            // Test vest-23b (Jay: "enable finger tracking"; the log: touches NEVER live on the Steam Frame - its profile has no
+            // trigger/touch path, so the AND of both touches could not pass): a missing touch is stood in for - the index by the TRIGGER'S
+            // PULL (any pull curls it), the thumb by the squeeze - and the hand is live with its squeeze plus any one finger input.
+            const bool trigValOk = g_triggerActive[h];
+            const bool idxIn = trigOk ? g_trigTouchValue[h] : (trigValOk && g_triggerValue[h] > 0.05f);
+            const bool thumbIn = thumbOk ? g_thumbTouchValue[h] : (g_squeezeRaw[h] > 0.5f);
+            g_fingerInputsActive[h] = g_squeezeRawActive[h] && (trigOk || thumbOk || trigValOk);
+            const ft::Inputs in{ g_fingerInputsActive[h], idxIn, thumbIn, g_squeezeRaw[h] };
             if (!ftHold) {
                 const ft::Weights prev{ g_ftW[h][0], g_ftW[h][1], g_ftW[h][2] };
                 const ft::Weights w = ft::Ease(prev, ft::Target(in, FingerTrackFistAt), dt, FingerTrackEaseMs);
@@ -1333,8 +1618,16 @@ void ControllersSync(XrSession session)
         // does a light REST move squeeze/value off 0?), the eased weights, and the writer's passes + reason (boneblend.cpp).
         const ULONGLONG nowMs = GetTickCount64();
         if (FingerTrack && nowMs - g_ftWinStartMs >= 1000) {
+            // WEAPONS WP5 (round 17b): looked at once a second, said once a minute per hand - and at once when its touch inputs go live / drop out
+            // (quietlog_logic.h). Between lines the window keeps adding up (frames, edges, squeeze min / max over the whole minute).
+            static ULONGLONG s_said[2] = {};
+            static int s_live[2] = { -1, -1 };
             for (int h = 0; h < 2; ++h) {
                 FtWin& fw = g_ftWin[h];
+                if (!s_said[h]) { s_said[h] = nowMs; }
+                if (!quietlog::FingerWindowDue(nowMs, s_said[h], g_fingerInputsActive[h], s_live[h])) { continue; }
+                s_said[h] = nowMs;
+                s_live[h] = g_fingerInputsActive[h] ? 1 : 0;
                 long long passes = 0;
                 long reason = -1;
                 FingerTrackWriteStats(h == kRightHand ? 0 : 1, &passes, &reason);
@@ -1353,6 +1646,11 @@ void ControllersSync(XrSession session)
         }
     }
 
+    if (g_trackpadForceActive[kRightHand] && g_profileIsIndex[kRightHand]) {
+        IndexLatch(g_rightPadLatch, g_trackpadForceValue[kRightHand]);
+    } else {
+        g_rightPadLatch = false;
+    }
     if (g_trackpadForceActive[kLeftHand] && g_profileIsIndex[kLeftHand]) {
         IndexLatch(g_menuLatch, g_trackpadForceValue[kLeftHand]);
     } else {
@@ -1386,6 +1684,36 @@ void ControllersSync(XrSession session)
             g_buttonActive[i] = true;
         } else {
             g_buttonActive[i] = false;
+        }
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (g_frameDpad[i] == XR_NULL_HANDLE) {
+            g_frameDpadActive[i] = false;
+            continue;
+        }
+        XrActionStateGetInfo gi{ XR_TYPE_ACTION_STATE_GET_INFO };
+        gi.action = g_frameDpad[i];
+        gi.subactionPath = XR_NULL_PATH;
+        XrActionStateBoolean state{ XR_TYPE_ACTION_STATE_BOOLEAN };
+        if (XR_SUCCEEDED(xrGetActionStateBoolean_(session, &gi, &state)) && state.isActive) {
+            g_frameDpadValue[i] = state.currentState != XR_FALSE;
+            g_frameDpadActive[i] = true;
+        } else {
+            g_frameDpadActive[i] = false;
+        }
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        if (g_bumper[i] == XR_NULL_HANDLE) { g_bumperActive[i] = false; continue; }
+        XrActionStateGetInfo gi{ XR_TYPE_ACTION_STATE_GET_INFO };
+        gi.action = g_bumper[i];
+        gi.subactionPath = XR_NULL_PATH;
+        XrActionStateBoolean state{ XR_TYPE_ACTION_STATE_BOOLEAN };
+        if (XR_SUCCEEDED(xrGetActionStateBoolean_(session, &gi, &state)) && state.isActive) {
+            g_bumperValue[i] = state.currentState != XR_FALSE;
+            g_bumperActive[i] = true;
+        } else {
+            g_bumperActive[i] = false;
         }
     }
 
@@ -1673,6 +2001,7 @@ void ControllersLocate(XrTime predictedDisplayTime, XrSpace appSpace, Controller
         }
     }
     SteadyReport();
+    FootTrackLocate(predictedDisplayTime, appSpace);
 }
 
 // The readout for the line BoneBlendTick prints. Returns false and fills nothing if
@@ -2228,6 +2557,12 @@ bool GetControllerMenuButton(bool& outPressed)
 
 bool ControllerLeftIsIndexProfile() { return g_profileIsIndex[kLeftHand]; }
 
+ControllerProfile GetControllerProfile(Hand hand)
+{
+    if (hand != kLeftHand && hand != kRightHand) { return kControllerProfileUnknown; }
+    return g_controllerProfile[hand];
+}
+
 bool GetControllerButton(FaceButton button, bool& outPressed)
 {
     if (button < 0 || button > kButtonY) { return false; }
@@ -2236,6 +2571,28 @@ bool GetControllerButton(FaceButton button, bool& outPressed)
         return false;
     }
     outPressed = g_buttonValue[button];
+    return true;
+}
+
+bool GetControllerBumper(Hand hand, bool& outPressed)
+{
+    const int h = static_cast<int>(hand);
+    if (h < 0 || h > 1 || !g_bumperActive[h]) { return false; }
+    outPressed = g_bumperValue[h];
+    return true;
+}
+
+bool GetControllerRightTrackpad(bool& outPressed)
+{
+    if (!g_trackpadForceActive[kRightHand] || !g_profileIsIndex[kRightHand]) { return false; }
+    outPressed = g_rightPadLatch;
+    return true;
+}
+
+bool GetControllerDpad(DpadDirection direction, bool& outPressed)
+{
+    if (direction < kDpadUp || direction > kDpadRight || !g_frameDpadActive[direction]) { return false; }
+    outPressed = g_frameDpadValue[direction];
     return true;
 }
 
@@ -2320,6 +2677,7 @@ void ControllersShutdown()
     g_menuActive = false;
     g_menuValue = false;
     g_menuLatch = false;
+    g_rightPadLatch = false;
     g_squeezeForce = XR_NULL_HANDLE;
     g_trackpadForce = XR_NULL_HANDLE;
     g_indexProfilePath = XR_NULL_PATH;
@@ -2327,6 +2685,10 @@ void ControllersShutdown()
         g_buttonActive[i] = false;
         g_buttonValue[i] = false;
         g_button[i] = XR_NULL_HANDLE;
+    }
+    for (int i = 0; i < 2; ++i) {
+        g_bumper[i] = XR_NULL_HANDLE;
+        g_bumperActive[i] = g_bumperValue[i] = false;
     }
     if (g_actionSet != XR_NULL_HANDLE && xrDestroyActionSet_) {
         xrDestroyActionSet_(g_actionSet);

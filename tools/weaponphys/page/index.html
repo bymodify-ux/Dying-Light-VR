@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weapon physics inventory</title>
+<meta name="claude:search" content="A browsable inventory of every weapon in Dying Light as a physical object: each weapon drawn to scale from its parts, coloured by material, with sharp edges and points marked. Pick a weapon, click along it to see what a hand holds there and how much mass a hit lands with, and try blueprint attachments and upgrades on it. Also lists the materials, attachments, upgrades and blueprints. A weapon codex or armoury reference.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121416);--ink:light-dark(#121212,#ecebe8);--mut:light-dark(#5b6168,#a3a9ae);--line:light-dark(#d9dcdf,#2c3136);--panel:light-dark(#f1f2f3,#1b1f22);--top:light-dark(#16191c,#0b0d0e);--topink:#f2f1ee;--red:light-dark(#d7261e,#ff4a3d);--sel:light-dark(#121212,#ecebe8);--selink:light-dark(#ffffff,#121416)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Barlow Condensed",Barlow,sans-serif;font-weight:700;line-height:1.05;margin:0}
+h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(28px,3.6vw,38px);margin-bottom:12px}h3{font-size:24px}
+.band{padding-block:clamp(24px,3.5vw,48px);padding-inline:max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header{background:var(--top);color:var(--topink)}
+header p{margin:8px 0 0;color:#b9bec3;max-width:70ch}
+nav.scroll{display:flex;gap:18px;margin-top:16px;overflow-x:auto}
+nav a{color:var(--topink);font-weight:600;text-decoration:none;border-bottom:2px solid #d7261e;padding-bottom:2px;white-space:nowrap}
+.app{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:28px}
+@media(max-width:900px){.app{grid-template-columns:minmax(0,1fr)}#list{max-height:320px}}
+.side{display:flex;flex-direction:column;gap:10px}
+input,select{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px;min-height:44px;width:100%}
+input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;font-weight:600;min-height:44px;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--sel);color:var(--selink);border-color:var(--sel)}
+#list{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:6px;max-height:640px;overflow:auto}
+#list li button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;padding:8px 12px;font-weight:500}
+#list li button span{display:block;color:var(--mut);font-size:13px;font-weight:400}
+#list li button[aria-pressed=true]{background:var(--sel);color:var(--selink)}#list li button[aria-pressed=true] span{color:inherit}
+.count{color:var(--mut);font-size:14px}
+.title{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px}
+.title code{color:var(--mut);font-size:15px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden;margin:14px 0}
+.figs div{background:var(--bg);padding:10px 12px}
+.figs b{display:block;font-family:"Barlow Condensed",sans-serif;font-size:30px;line-height:1.1}
+.figs small{color:var(--mut);font-size:13px}
+#draw{width:100%;display:block;cursor:crosshair;touch-action:manipulation}
+.probe{background:var(--panel);border-radius:6px;padding:12px 14px;margin-top:8px}
+.probe b{font-weight:600}
+.hot{color:var(--red);font-weight:600}
+.mods{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,1fr));gap:10px;margin:16px 0}
+@media(max-width:700px){.mods{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.mods>:first-child{grid-column:1/-1}}
+label{display:block;font-size:14px;color:var(--mut);margin-bottom:4px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mut);font-size:14px}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid var(--line)}
+.added td{font-style:italic}
+.items{columns:3 200px;font-size:14px;color:var(--mut);margin:8px 0 0;padding:0;list-style:none}
+.items li{break-inside:avoid}
+.alt{background:var(--panel)}
+.note{color:var(--mut);font-size:14px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>Weapon physics inventory</h1>
+<p id="sum">Every weapon in Dying Light as a physical object: parts, materials, edges, real weight. Loading the inventory…</p>
+<nav class="scroll"><a href="#weapons">Weapons</a><a href="#materials">Materials</a><a href="#attachments">Attachments</a><a href="#upgrades">Upgrades</a><a href="#blueprints">Blueprints</a></nav>
+</div></header>
+
+<section class="band" id="weapons"><div class="wrap app">
+<div class="side">
+<input id="q" type="search" placeholder="Search weapons, items, materials" aria-label="Search weapons">
+<div class="chips" id="cls"></div>
+<select id="fam" aria-label="Weapon family"></select>
+<div class="count" id="cnt"></div>
+<ul id="list"></ul>
+</div>
+<div>
+<div class="title"><h2 id="wname">…</h2><code id="wmesh"></code></div>
+<div class="figs" id="figs"></div>
+<svg id="draw" role="img" aria-label="Side view of the weapon drawn to scale from its parts"></svg>
+<div class="probe" id="probe">Click anywhere on the weapon: what a hand holds there, and how much of the weapon's mass a hit there lands with.</div>
+<div class="mods">
+<div><label for="bp">Blueprint (its components become parts)</label><select id="bp"></select></div>
+<div><label for="uDam">Damage upgrade</label><select id="uDam"><option value="0">none</option><option value="1">L1</option><option value="2">L2</option></select></div>
+<div><label for="uDur">Durability upgrade</label><select id="uDur"><option value="0">none</option><option value="1">L1</option><option value="2">L2</option></select></div>
+<div><label for="uBal">Handling upgrade</label><select id="uBal"><option value="0">none</option><option value="1">L1</option><option value="2">L2</option></select></div>
+</div>
+<h3>Parts</h3>
+<div class="scroll"><table class="stack" id="parts"><thead><tr><th>part</th><th>material</th><th class="n">from (m)</th><th class="n">to (m)</th><th class="n">reach</th><th class="n">kg</th><th>edge</th><th class="n">keen</th><th>does</th></tr></thead><tbody></tbody></table></div>
+<h3 style="margin-top:20px">Items that use this body</h3>
+<p class="note">Every tier, rarity and skin shares the body. The game's own damage is shown only for comparison; physics replaces it.</p>
+<ul class="items" id="items"></ul>
+</div>
+</div></section>
+
+<section class="band alt" id="materials"><div class="wrap">
+<h2>Materials decide what a part does</h2>
+<p class="note">Hardness and the keenest edge decide whether a part can cut; retention decides how fast it dulls; friction is how it feels in the hand; the game surface sets the sound and effects of a hit.</p>
+<div class="scroll"><table class="stack" id="mats"><thead><tr><th>material</th><th class="n">kg/m³</th><th class="n">hardness</th><th class="n">keenest edge</th><th class="n">retention</th><th class="n">grip</th><th>surface</th><th>notes</th></tr></thead><tbody></tbody></table></div>
+</div></section>
+
+<section class="band" id="attachments"><div class="wrap">
+<h2>Crafting components become real parts</h2>
+<p class="note">A weapon blueprint's components are built onto the weapon. Each one adds a part where it goes: the striking end, the edge, the grip or the shaft.</p>
+<div class="scroll"><table class="stack" id="atts"><thead><tr><th>component</th><th>becomes</th><th>material</th><th>goes on</th><th class="n">pieces</th><th class="n">kg each</th><th>what it does</th></tr></thead><tbody></tbody></table></div>
+</div></section>
+
+<section class="band alt" id="upgrades"><div class="wrap">
+<h2>Rarity gives slots; upgrades change the object</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>upgrade</th><th>level 1</th><th>level 2</th></tr></thead><tbody>
+<tr><td>Damage</td><td>edges +0.08 keenness; a blunt head +6 % mass</td><td>edges +0.15; a blunt head +12 %</td></tr>
+<tr><td>Durability</td><td>edges dull 1.35× slower; 50 g steel band at the head</td><td>1.75× slower; 90 g band</td></tr>
+<tr><td>Handling</td><td>pommel counterweight 5 % of the weapon; grip friction +0.10</td><td>9 %; +0.20</td></tr>
+</tbody></table></div>
+<p class="note" id="upnote"></p>
+</div></section>
+
+<section class="band" id="blueprints"><div class="wrap">
+<h2>Weapon blueprints</h2>
+<div class="scroll"><table class="stack" id="bps"><thead><tr><th>blueprint</th><th>elemental</th><th class="n">level</th><th>components</th><th>applies to</th></tr></thead><tbody></tbody></table></div>
+</div></section>
+
+<script>
+{
+const MC={steel_blade:'#a9b4bd',steel_mild:'#7b858d',steel_tool:'#525c64',cast_iron:'#3a3a3a',aluminium:'#cfd5da',brass:'#c49a3a',copper_wire:'#b8673a',wood_hard:'#9a6a3c',wood_soft:'#cfa96f',rubber:'#262626',leather:'#6b3f22',cord_wrap:'#56653d',tape_wrap:'#8d9297',polymer:'#3a3f44',polymer_light:'#e2c64a',concrete:'#aaa49a',stone:'#8a857b',ceramic:'#ddd6c6',bone:'#e9dfc6',glass:'#9fd3d6',cloth:'#ebe5d8',electronics:'#3d6a43',energy:'#8a5cf0'};
+const CLS={melee:'Melee',shield:'Shields',gun:'Guns and bows',throwable:'Throwables',body:'Body'};
+const ONE=new Set(['blade','hook','spike']),WORK=new Set(['blade','head','hook','spike','plate','poll','face']);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const f2=x=>(+x).toFixed(2),f3=x=>(+x).toFixed(3);
+let D,cur=null,body=null,probeS=null,probeR=0,cls='melee';
+const idOf=m=>m.replace(/[^a-z0-9]+/gi,'-');
+
+// ---- physics (the same rules as weaponphys_logic.h) ----
+const radC=q=>['head','hook','spike','poll','plate'].includes(q.role)?q.reach/2:0;
+function recompute(b){let m=0,ms=0;for(const q of b.p){m+=q.mass;ms+=q.mass*(q.s0+q.s1)/2}b.mass=m;b.com=m?ms/m:0;let I=0;for(const q of b.p){const c=(q.s0+q.s1)/2,l=q.s1-q.s0,r=radC(q);I+=q.mass*(l*l/12+q.reach*q.reach/3+(c-b.com)**2+r*r)}b.I=I}
+function load(B){const b={m:B.m,fam:B.fam,butt:B.butt,tip:B.tip,ret:1,el:'None',lvl:0,dam:0,dur:0,bal:0,p:B.parts.map(a=>({name:a[0],role:a[1],mat:a[2],edge:a[3],flags:a[4],s0:a[5],s1:a[6],reach:a[7],thick:a[8],mass:a[9],sharp:a[10],fa:0,att:false}))};recompute(b);return b}
+const held=r=>['grip','pommel','guard','string'].includes(r);
+function strike(b){let k=-1;b.p.forEach((q,i)=>{if(q.att||held(q.role))return;if(k<0||q.s1>b.p[k].s1+1e-4||(Math.abs(q.s1-b.p[k].s1)<=1e-4&&q.mass>b.p[k].mass))k=i});return k}
+function edgeP(b){let k=-1;b.p.forEach((q,i)=>{if(q.edge==='none'||q.att)return;if(k<0||q.s1-q.s0>b.p[k].s1-b.p[k].s0)k=i});return k}
+function gripP(b){let k=b.p.findIndex(q=>q.role==='grip'&&!q.att);if(k<0)k=b.p.findIndex(q=>q.role==='haft'&&!q.att);return k<0?0:k}
+function attach(b,a,u){u=u||1;let k,s0,s1;if(a.where==='grip'||a.where==='shaft'){k=gripP(b);if(a.where==='grip'){s0=b.p[k].s0;s1=b.p[k].s1}else{s0=b.p[k].s1;s1=Math.min(s0+.12,b.tip)}}else{k=a.where==='edge'?edgeP(b):-1;if(k<0)k=strike(b);if(k<0)return;const w=b.p[k];s1=w.s1;s0=(w.s1-w.s0)<.2||a.where==='edge'?w.s0:w.s0+.5*(w.s1-w.s0)}if(s1-s0<.004)s1=s0+.004;b.p.push({name:a.c.replace(/^(Craft_|ZZZZ3_Component_)/,''),role:a.role,mat:a.mat,edge:a.edge,flags:a.flags,s0,s1,reach:b.p[k].reach+a.reach,thick:a.thick,mass:a.kg*a.count*u,sharp:a.sharp,fa:0,att:true})}
+const STEP={Dam:[[.08,.06,1,0,0,0],[.15,.12,1,0,0,0]],Dur:[[0,0,1.35,.05,0,0],[0,0,1.75,.09,0,0]],Bal:[[0,0,1,0,.05,.1],[0,0,1,0,.09,.2]]};
+function upgrade(b,dam,dur,bal){const tot=b.mass;if(dam){const s=STEP.Dam[dam-1];for(const q of b.p){if(q.att)continue;if(q.edge!=='none'&&q.edge!=='chain')q.sharp=Math.min(1,q.sharp+s[0]);else if(q.flags.includes('face')&&!held(q.role))q.mass*=1+s[1]}b.dam=dam}
+if(dur){const s=STEP.Dur[dur-1],w=strike(b);b.ret=s[2];if(w>=0){const q=b.p[w];b.p.push({name:'reinforcing band',role:'attachment',mat:q.mat,edge:'none',flags:[],s0:q.s0,s1:q.s0+.03,reach:q.reach/2+.003,thick:.003,mass:s[3],sharp:0,fa:0,att:true})}b.dur=dur}
+if(bal){const s=STEP.Bal[bal-1];b.p.push({name:'pommel counterweight',role:'pommel',mat:'steel_mild',edge:'none',flags:[],s0:b.butt,s1:b.butt+.025,reach:.018,thick:.025,mass:tot*s[4],sharp:0,fa:0,att:true});b.p[gripP(b)].fa=s[5];b.bal=bal}recompute(b)}
+const MAT=n=>D.materials.find(m=>m.n===n);
+function keen(b,q,cond){if(q.edge==='none')return 0;const m=MAT(q.mat);const lim=m.e+(b.dam?STEP.Dam[b.dam-1][0]/2:0);const sn=Math.min(q.sharp,lim);if(q.edge==='chain')return sn;return sn*Math.pow(Math.max(0,Math.min(1,cond)),1/(Math.max(.02,m.r)*b.ret))}
+function effMass(b,sHit,r){const d2=(sHit-b.com)**2+r*r;return b.I>1e-9?1/(1/b.mass+d2/b.I):b.mass}
+function partAt(b,s,r){let k=-1,br=-1;b.p.forEach((q,i)=>{if(s<q.s0-.01||s>q.s1+.01||q.role==='string')return;if(r<=q.reach+.01&&q.reach>br){k=i;br=q.reach}});if(k>=0)return k;let bd=1e9;b.p.forEach((q,i)=>{const ds=s<q.s0?q.s0-s:s>q.s1?s-q.s1:0,dr=r>q.reach?r-q.reach:0;if(ds+dr<bd){bd=ds+dr;k=i}});return k}
+function grabAt(b,s){let k=-1;b.p.forEach((q,i)=>{if(s<q.s0-.01||s>q.s1+.01||q.role==='string')return;const c=b.p[k];if(k<0||(c.att&&!q.att)||(q.att===c.att&&q.reach<c.reach))k=i});if(k<0)k=partAt(b,s,0);const q=b.p[k],nat=q.role==='grip'||(q.role==='haft'&&gripP(b)===k);let fr=MAT(q.mat).f;for(const w of b.p){if(w.att&&w.role==='attachment'&&s>=w.s0-.01&&s<=w.s1+.01&&w.reach<=q.reach+.01)fr=Math.max(fr,MAT(w.mat).f)}fr=Math.min(1,fr+(nat?q.fa:0));const cuts=q.flags.includes('hazard')&&(q.edge==='none'||keen(b,q,1)>=.25);return{q,nat,fr,cuts,ok:!q.flags.includes('nograb')}}
+function does(b,q){const k=keen(b,q,1),o=[];if(q.edge!=='none')o.push(q.edge==='serrated'||q.edge==='chain'?'tears':'cuts ('+q.edge+' edge)');if(q.flags.includes('point'))o.push('pierces');if(q.flags.includes('face')||(!o.length&&!held(q.role)))o.push('strikes blunt');if(held(q.role)||q.role==='haft')o.push('hold');if(q.flags.includes('hazard'))o.push('cuts a bare hand');return o.join(', ')}
+
+// ---- list ----
+function famLabel(k){return D.families[k].label}
+function filtered(){const t=$('q').value.trim().toLowerCase(),fk=$('fam').value;return D.bodies.filter(B=>{const F=D.families[B.fam];if(F.cls!==cls)return false;if(fk&&B.fam!==fk)return false;if(!t)return true;return B.m.includes(t)||F.label.toLowerCase().includes(t)||B.items.some(i=>i[0].toLowerCase().includes(t))||B.parts.some(p=>p[2].includes(t)||p[0].toLowerCase().includes(t))})}
+function renderList(){const L=filtered();$('cnt').textContent=L.length+' of '+D.bodies.length+' bodies';$('list').innerHTML=L.map(B=>`<li><button data-m="${esc(B.m)}" aria-pressed="${cur&&cur.m===B.m}">${esc(niceName(B))}<span>${esc(B.m)} · ${f2(B.mass)} kg</span></button></li>`).join('')}
+function niceName(B){const it=B.items.map(i=>i[0]).find(n=>/^Melee_|^Firearm_|^Throwable_/.test(n)&&!/_AI$/.test(n));return famLabel(B.fam).split(' (')[0]+(it?' · '+it.replace(/^(Melee|Firearm|Throwable)_/,''):'')}
+function renderFam(){const fams=[...new Set(D.bodies.filter(B=>D.families[B.fam].cls===cls).map(B=>B.fam))].sort();$('fam').innerHTML='<option value="">All families</option>'+fams.map(k=>`<option value="${esc(k)}">${esc(famLabel(k).split(' (')[0])}</option>`).join('')}
+function renderCls(){$('cls').innerHTML=Object.keys(CLS).filter(c=>D.bodies.some(B=>D.families[B.fam].cls===c)).map(c=>`<button data-c="${c}" aria-pressed="${c===cls}">${CLS[c]}</button>`).join('')}
+
+// ---- one weapon ----
+function select(m,push){const B=D.bodies.find(x=>x.m===m);if(!B)return;cur=B;const nc=D.families[B.fam].cls;if(nc!==cls){cls=nc;renderFam()}probeS=null;if(push!==false&&location.hash!=='#'+idOf(m))history.replaceState(null,'','#'+idOf(m));build();renderCls();renderList()}
+function build(){const B=cur;body=load(B);const bv=$('bp').value,bp=bv===''?null:D.blueprints[+bv];if(bp){for(const [ai,u] of bp.comps)attach(body,D.attach[ai],u);body.el=bp.el;recompute(body)}upgrade(body,+$('uDam').value,+$('uDur').value,+$('uBal').value);
+$('wname').textContent=D.families[B.fam].label;$('wmesh').textContent=B.m+(B.measured?' · laid out on the game’s hit boxes':' · real-world dimensions');
+const len=body.tip-body.butt,tipM=effMass(body,body.tip-.01,0),g=gripP(body);
+const figs=[[f2(body.mass)+' kg','weight'+(body.mass>B.mass+1e-3?' (+'+f2(body.mass-B.mass)+' added)':'')],[f2(len)+' m','length'],[f2(body.com)+' m','balance point from the hand'],[f3(body.I+body.mass*body.com**2),'kg m² to swing about the hand'],[Math.round(100*tipM/body.mass)+' %','of its mass lands at the tip'],[D.families[B.fam].hands===2?'two':'one','hands, naturally']];
+if(body.el!=='None')figs.push([body.el,'elemental']);
+$('figs').innerHTML=figs.map(f=>`<div><b>${esc(f[0])}</b><small>${esc(f[1])}</small></div>`).join('');
+$('parts').tBodies[0].innerHTML=body.p.map(q=>`<tr class="${q.att?'added':''}"><td>${esc(q.name)}${q.att?' (added)':''}</td><td><span class="sw" style="background:${MC[q.mat]||'#888'}"></span>${esc(q.mat.replace('_',' '))}</td><td class="n">${f3(q.s0)}</td><td class="n">${f3(q.s1)}</td><td class="n">${f3(q.reach)}</td><td class="n">${f3(q.mass)}</td><td>${esc(q.edge)}</td><td class="n">${q.edge==='none'?'':f2(keen(body,q,1))}</td><td>${esc(does(body,q))}</td></tr>`).join('');
+$('items').innerHTML=B.items.map(i=>`<li>${esc(i[0])} <span>· game ${esc(i[1])} dmg ${esc(i[3]||'')}</span></li>`).join('');
+draw();probe()}
+function draw(){const svg=$('draw'),W=svg.clientWidth||700,b=body;if(!b)return;
+const pad=46,mr=Math.max(.06,...b.p.filter(q=>q.role!=='string').map(q=>q.reach)),len=b.tip-b.butt;
+const sc=Math.min((W-2*pad)/len,170/mr,900),H=Math.max(230,Math.min(420,2*mr*sc+140)),cy=H/2+6;
+svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.setAttribute('height',H);
+const X=s=>pad+(s-b.butt)*sc,Y=r=>cy-r*sc;
+const red=getComputedStyle(document.body).getPropertyValue('--red').trim()||'#d7261e';
+let o=`<defs><pattern id="hat" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="${red}" stroke-width="2"/></pattern></defs>`;
+o+=`<line x1="${pad-20}" y1="${cy}" x2="${W-pad+20}" y2="${cy}" stroke="var(--line)" stroke-dasharray="4 4"/>`;
+const order=b.p.map((q,i)=>i).sort((a,c)=>(b.p[a].att-b.p[c].att)||(['grip','haft','pommel','stock','string'].includes(b.p[c].role)-['grip','haft','pommel','stock','string'].includes(b.p[a].role)));
+const labels=[];
+for(const i of order){const q=b.p[i];if(q.role==='string'){o+=`<line x1="${X(q.s0)}" y1="${cy}" x2="${X(q.s1)}" y2="${cy}" stroke="var(--mut)" stroke-width="1"/>`;continue}
+let top,bot;const sym=q.edge==='double'||(q.role==='head'&&q.edge==='none')||q.role==='plate'||q.role==='face'||!WORK.has(q.role);
+if(q.role==='poll'){top=Math.min(q.reach*.25,.012);bot=-q.reach}else if(sym){top=q.reach;bot=-q.reach}else{top=q.reach;bot=-Math.min(q.reach*.3,.018)}
+if(q.att&&!['grip','shaft'].includes(q.role)&&q.role!=='pommel'&&!sym){bot=Math.max(bot,top-Math.max(.01,q.reach*.35))}
+const x0=X(q.s0),x1=X(q.s1),y0=Y(top),y1=Y(bot),fill=MC[q.mat]||'#888';
+const pts=[];
+if(q.edge==='serrated'||q.edge==='chain'){const n=Math.max(4,Math.round((x1-x0)/7));let d=`M${x0},${y1} L${x0},${y0}`;for(let k=1;k<=n;k++){const x=x0+(x1-x0)*k/n;d+=` L${x-(x1-x0)/n/2},${y0-5} L${x},${y0}`}d+=` L${x1},${y1} Z`;o+=`<path d="${d}" fill="${fill}" stroke="${red}" stroke-width="1.5"/>`}
+else{const pt=q.flags.includes('point')&&!q.att;const tipY=sym?cy:(y0+Y(Math.max(bot,0)))/2;
+let d=`M${x0},${y0} L${pt?x1-Math.min(18,(x1-x0)*.25):x1},${y0} ${pt?`L${x1},${tipY}`:''} L${pt?x1-Math.min(18,(x1-x0)*.25):x1},${y1} L${x0},${y1} Z`;
+o+=`<path d="${d}" fill="${q.att?'url(#hat)':fill}" stroke="${q.att?red:'rgba(0,0,0,.35)'}" stroke-width="${q.att?1.5:1}" ${q.att?'stroke-dasharray="3 2"':''}/>`;
+if(q.att)o+=`<path d="${d}" fill="${fill}" opacity=".35"/>`;
+if(q.edge!=='none'){const xe=pt?x1-Math.min(18,(x1-x0)*.25):x1;o+=`<line x1="${x0}" y1="${y0}" x2="${xe}" y2="${y0}" stroke="${red}" stroke-width="3.5" ${q.edge==='inner'?'stroke-dasharray="7 4"':''}/>`;if(pt)o+=`<line x1="${xe}" y1="${y0}" x2="${x1}" y2="${tipY}" stroke="${red}" stroke-width="3.5"/>`;if(q.edge==='double')o+=`<line x1="${x0}" y1="${y1}" x2="${xe}" y2="${y1}" stroke="${red}" stroke-width="3.5"/>${pt?`<line x1="${xe}" y1="${y1}" x2="${x1}" y2="${tipY}" stroke="${red}" stroke-width="3.5"/>`:''}`}
+if(pt)o+=`<circle cx="${x1}" cy="${tipY}" r="4" fill="${red}"/>`}
+labels.push({x:(x0+x1)/2,yTop:y0,yBot:y1,t:q.att?q.name:q.role+' · '+q.mat.replace('_',' '),att:q.att})}
+// labels: above for working parts, below for the rest, nudged apart
+const up=[],dn=[];labels.forEach(l=>(l.att||l.yTop<cy-14?up:dn).push(l));
+const place=(arr,yBase,dir)=>{arr.sort((a,c)=>a.x-c.x);let last=-1e9,row=0;for(const l of arr){const w=l.t.length*6.6;row=l.x-w/2<last+8?row+1:0;if(row>2)row=0;last=Math.max(last,l.x+w/2);const y=yBase+dir*(16+row*16);const x=Math.min(Math.max(l.x,w/2+4),W-w/2-4);o+=`<line x1="${l.x}" y1="${dir<0?l.yTop:l.yBot}" x2="${l.x}" y2="${y-dir*-(-4)}" stroke="var(--mut)" stroke-width=".8"/><text x="${x}" y="${y}" text-anchor="middle" font-size="13" fill="${l.att?red:'var(--ink)'}">${esc(l.t)}</text>`}};
+place(up,Y(mr)-4,-1);place(dn,Y(-mr)+12,1);
+// hand, balance point, ruler
+o+=`<circle cx="${X(0)}" cy="${cy}" r="9" fill="none" stroke="var(--ink)" stroke-width="2.5"/><text x="${X(0)}" y="${H-8}" text-anchor="middle" font-size="13" fill="var(--mut)">hand</text>`;
+o+=`<path d="M${X(b.com)-7},${cy+22} L${X(b.com)+7},${cy+22} L${X(b.com)},${cy+10} Z" fill="var(--ink)"/><text x="${X(b.com)}" y="${cy+38}" text-anchor="middle" font-size="13" fill="var(--mut)">balance</text>`;
+const step=len>.8?.1:.05;for(let s=Math.ceil(b.butt/step)*step;s<=b.tip+1e-6;s+=step){o+=`<line x1="${X(s)}" y1="${H-26}" x2="${X(s)}" y2="${H-20}" stroke="var(--mut)"/>`}
+o+=`<text x="${W-pad}" y="${H-8}" text-anchor="end" font-size="13" fill="var(--mut)">ticks every ${step*100} cm</text>`;
+if(probeS!==null)o+=`<line x1="${X(probeS)}" y1="14" x2="${X(probeS)}" y2="${H-30}" stroke="${red}" stroke-width="2"/><circle cx="${X(probeS)}" cy="${Y(probeR)}" r="6" fill="${red}"/>`;
+svg.innerHTML=o;svg._X={pad,sc,cy,butt:b.butt}}
+function probe(){const el=$('probe'),b=body;if(probeS===null){el.innerHTML='Click anywhere on the weapon: what a hand holds there, and how much of the weapon’s mass a hit there lands with.';return}
+const k=partAt(b,probeS,Math.abs(probeR)),q=b.p[k],g=grabAt(b,probeS),em=effMass(b,probeS,Math.abs(probeR)),kn=keen(b,q,1),kw=keen(b,q,.3);
+el.innerHTML=`<b>${f2(probeS)} m</b> from the hand. A hit here lands with <b>${f2(em)} kg</b> (${Math.round(100*em/b.mass)} % of ${f2(b.mass)} kg) on the <b>${esc(q.name)}</b> (${esc(q.mat.replace('_',' '))}): ${esc(does(b,q))}${q.edge!=='none'?`, keenness ${f2(kn)} new, ${f2(kw)} at 30 % condition${kw<.25?' <span class="hot">(too dull to cut)</span>':''}`:''}.<br>A hand here holds the <b>${esc(g.q.name)}</b>: ${g.ok?'can hold':'<span class="hot">cannot be held</span>'}, ${g.nat?'the natural grip':'a choke-up or reversed hold'}, grip friction ${f2(g.fr)}${g.cuts?', <span class="hot">the edge cuts a bare hand</span>':''}.`}
+$('draw').addEventListener('click',e=>{const svg=$('draw'),r=svg.getBoundingClientRect(),W=svg.clientWidth,vb=svg.viewBox.baseVal,x=(e.clientX-r.left)*vb.width/r.width,y=(e.clientY-r.top)*vb.height/r.height,m=svg._X;if(!m)return;probeS=Math.max(body.butt,Math.min(body.tip,m.butt+(x-m.pad)/m.sc));probeR=(m.cy-y)/m.sc;draw();probe()});
+const ro=new ResizeObserver(()=>draw());ro.observe($('draw'));
+
+// ---- static tables ----
+function statics(){
+$('mats').tBodies[0].innerHTML=D.materials.map(m=>`<tr><td><span class="sw" style="background:${MC[m.n]}"></span>${esc(m.n.replace('_',' '))}</td><td class="n">${m.d}</td><td class="n">${f2(m.h)}</td><td class="n">${f2(m.e)}</td><td class="n">${f2(m.r)}</td><td class="n">${f2(m.f)}</td><td>${esc(m.s)}${m.b?' · brittle':''}</td><td>${esc(m.note)}</td></tr>`).join('');
+$('atts').tBodies[0].innerHTML=D.attach.map(a=>`<tr><td>${esc(a.c.replace(/^(Craft_|ZZZZ3_Component_)/,''))}</td><td>${esc(a.role)}${a.edge!=='none'?' · '+esc(a.edge)+' edge':''}${a.flags.includes('point')?' · points':''}</td><td>${esc(a.mat.replace('_',' '))}</td><td>${esc(a.where)}</td><td class="n">${a.count}</td><td class="n">${f3(a.kg)}</td><td>${esc(a.what)}</td></tr>`).join('');
+$('bps').tBodies[0].innerHTML=D.blueprints.map(b=>`<tr><td>${esc(b.n)}</td><td>${esc(b.el==='None'?'-':b.el)}</td><td class="n">${b.lvl||''}</td><td>${esc(b.comps.map(([i,u])=>D.attach[i].c.replace(/^(Craft_|ZZZZ3_Component_)/,'')+' ×'+u).join(', '))}</td><td>${esc(b.base||'any')}</td></tr>`).join('');
+$('bp').innerHTML='<option value="">none</option>'+D.blueprints.map((b,i)=>b.comps.length?`<option value="${i}">${esc(b.n.replace(/^(Collectable_)?Craftplan_/,''))}${b.el!=='None'?' ('+esc(b.el)+')':''}</option>`:'').join('');
+$('upnote').textContent=D.upgrades.length+' upgrade parts in the game combine these three (for example DamL2DurBal). A weapon’s CraftingSlots, set by its rarity, decide how many it can take.';
+$('sum').textContent=`Every weapon in Dying Light as a physical object: ${D.bodies.length} bodies built from parts, materials, edges and real weight, covering ${D.bodies.reduce((n,b)=>n+b.items.length,0)} weapon items from ${D.paks} game paks. Rarity is not physics.`}
+
+// ---- events, boot ----
+$('q').addEventListener('input',renderList);$('fam').addEventListener('change',renderList);
+$('cls').addEventListener('click',e=>{const c=e.target.closest('button');if(!c)return;cls=c.dataset.c;renderCls();renderFam();renderList();const f=filtered()[0];if(f)select(f.m)});
+$('list').addEventListener('click',e=>{const c=e.target.closest('button');if(c)select(c.dataset.m)});
+for(const id of ['bp','uDam','uDur','uBal'])$(id).addEventListener('change',()=>{if(cur)build()});
+function fromHash(){const h=location.hash.slice(1);const B=h&&D.bodies.find(x=>idOf(x.m)===h);if(B){select(B.m,false);return true}return false}
+window.addEventListener('hashchange',fromHash);
+fetch('data.json').then(r=>r.json()).then(d=>{D=d;statics();if(!fromHash()){renderCls();renderFam();select('wn_machete_a')}else renderFam()}).catch(()=>{$('sum').textContent='The inventory data did not load.'});
+}
+</script>
+</body>
+</html>

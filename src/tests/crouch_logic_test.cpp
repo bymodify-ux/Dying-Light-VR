@@ -121,8 +121,29 @@ static void eye_cancel_only_from_head()
     CHECK(EyeCancelY(0.62f, 0.70f, true) == 0.0f);         // never lifts the eye above standing
 }
 
+static bool Run(Bend& B, float drop, float pitch, float x, float s, bool sprint = false)   // s seconds at 100 Hz; true = a crouch began
+{
+    bool any = false;
+    for (int i = 0; i < static_cast<int>(s * 100.0f + 0.5f); ++i) { any = MayCrouch(B, drop, 0.35f, pitch, x, 0.0f, 0.01f, sprint) || any; }
+    return any;
+}
+static void bending_is_not_crouching()
+{
+    { Bend B; CHECK(!Run(B, 0.0f, 0.0f, 0.0f, 0.5f)); CHECK(!Run(B, 0.45f, 60.0f, 0.30f, 3.0f)); }   // over a crate, looking into it
+    { Bend B; Run(B, 0.0f, 0.0f, 0.0f, 0.5f); CHECK(!Run(B, 0.40f, 30.0f, 0.25f, 3.0f)); }           // leaning forward, eyes half down
+    { Bend B; Run(B, 0.0f, 0.0f, 0.0f, 0.5f); CHECK(!Run(B, 0.36f, 5.0f, 0.05f, 0.10f)); }           // a short dip
+    { Bend B; Run(B, 0.0f, 0.0f, 0.0f, 0.5f); CHECK(Run(B, 0.40f, 5.0f, 0.05f, 0.30f)); }            // a crouch, eyes up
+    { Bend B; Run(B, 0.0f, 0.0f, 0.0f, 0.5f); CHECK(Run(B, 0.50f, 30.0f, 0.05f, 0.30f)); }           // straight down, glancing at the floor
+    { Bend B; Run(B, 0.0f, 0.0f, 0.0f, 0.5f); CHECK(Run(B, 0.75f, 70.0f, 0.30f, 0.02f)); }           // on the floor: crouched, wherever one looks
+    { Bend B; Run(B, 0.0f, 0.0f, 0.0f, 0.5f); CHECK(Run(B, 0.36f, 60.0f, 0.40f, 0.01f, true)); }     // a slide starts at once
+    { Bend B; Run(B, 0.0f, 0.0f, 0.0f, 0.5f); Run(B, 0.45f, 60.0f, 0.3f, 1.0f); CHECK(Run(B, 0.45f, 10.0f, 0.3f, 0.3f)); }   // bent, then looks up and stays low
+    { Bend B; Run(B, 0.0f, 0.0f, 0.0f, 0.5f); Run(B, 0.0f, 0.0f, 2.0f, 0.1f); CHECK(Run(B, 0.45f, 30.0f, 2.05f, 0.3f)); }   // walking is no lean
+    { Bend B; CHECK(MayCrouch(B, 0.4f, 0.35f, NAN, 0.0f, 0.0f, 0.01f, false)); }
+}
+
 int main()
 {
+    bending_is_not_crouching();
     learns_standing_height();
     crouch_does_not_lower_standing();
     standing_drifts_down_slowly();

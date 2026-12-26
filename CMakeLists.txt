@@ -63,6 +63,10 @@ add_library(xinput1_3 SHARED
     # read from its pak (launcher_unzip.h + puff), patched (skillpatch_logic.h, tests/skillpatch_logic_test.cpp) and opened in its
     # place through pakgen's open hooks.
     ${SRC_ROOT}/bootstrap/skillpatch.cpp
+    # DLX layer 3 (docs/plans/2026-12-13-script-extender-design.md): DW\dlx\overlay loose files, through pakgen's open hooks.
+    ${SRC_ROOT}/bootstrap/dlxoverlay.cpp
+    # where a crash happened: dlvr_crash.log + a minidump (test 28 crashed without a trace)
+    ${SRC_ROOT}/bootstrap/crashlog.cpp
     ${SRC_ROOT}/third_party/puff/puff.c
     # FSR 3.1 / 4 through a D3D11<->D3D12 interop (docs/PROPOSAL-FSR-INTEROP-2026-09-26.md).
     # d3d12.dll and the FFX loader are LoadLibrary'd, never linked, so nothing
@@ -137,6 +141,25 @@ add_library(LibOVRRT64_1 SHARED
     ${SRC_ROOT}/ovr2xr/grapplerope.cpp
     # The weapon wheel's fists badge (trace docs/traces/20261202_1545_fists_badge.md): the game's fists on a release on the badge.
     ${SRC_ROOT}/ovr2xr/fistswap.cpp
+    ${SRC_ROOT}/ovr2xr/xray.cpp
+    ${SRC_ROOT}/ovr2xr/propsound.cpp
+    ${SRC_ROOT}/ovr2xr/shot.cpp
+    ${SRC_ROOT}/ovr2xr/clip.cpp
+    ${SRC_ROOT}/ovr2xr/leftfire.cpp
+    ${SRC_ROOT}/ovr2xr/stabstick.cpp
+    ${SRC_ROOT}/ovr2xr/bodycombat.cpp
+    ${SRC_ROOT}/ovr2xr/regrip.cpp
+    ${SRC_ROOT}/ovr2xr/handpass.cpp
+    ${SRC_ROOT}/ovr2xr/gravglove.cpp
+    ${SRC_ROOT}/ovr2xr/leapassist.cpp
+    ${SRC_ROOT}/ovr2xr/padlayout.cpp
+    ${SRC_ROOT}/ovr2xr/neareyes.cpp
+    ${SRC_ROOT}/ovr2xr/heldkeep.cpp
+    ${SRC_ROOT}/ovr2xr/dlxhost.cpp
+    ${SRC_ROOT}/ovr2xr/physhost.cpp
+    ${SRC_ROOT}/ovr2xr/vest.cpp
+    ${SRC_ROOT}/ovr2xr/holsterkeep.cpp
+    ${SRC_ROOT}/ovr2xr/offhand.cpp
     ${SRC_ROOT}/ovr2xr/controllers.cpp
     # The per-weapon controller grip offset (trace docs/traces/20261209_1048_weapon_grip_offset.md).
     ${SRC_ROOT}/ovr2xr/weaponoffset.cpp
@@ -201,7 +224,11 @@ add_library(LibOVRRT64_1 SHARED
     # Solid guns Task 5: the game's own reload sounds at the player's steps (engine IGSObject::PlaySound2D, research step 1).
     ${SRC_ROOT}/ovr2xr/gunsound.cpp
     ${SRC_ROOT}/ovr2xr/pushgrab.cpp
+    ${SRC_ROOT}/ovr2xr/parry.cpp
+    ${SRC_ROOT}/ovr2xr/armory.cpp
     ${SRC_ROOT}/ovr2xr/cheats.cpp
+    # XP1: who is credited for a kill and what each tree gets (log only)
+    ${SRC_ROOT}/ovr2xr/xpwatch.cpp
     ${SRC_ROOT}/ovr2xr/cheats_game.cpp
     # The bed spawn (trace docs/traces/20261205_2215_bed_spawn.md; Jay: the last safe-zone bed slept in, "A" = the newest wins): the save's
     # position becomes the bed's when the sleep is newer than the tracked quest's checkpoint. The rule is bedspawn_logic.h
@@ -331,6 +358,50 @@ if(DLVR_BETA_BUILD)
                             $<$<CONFIG:Release>:/OPT:ICF> $<$<CONFIG:Release>:/PDBALTPATH:${tgt}.pdb>)
     endforeach()
 endif()
+# ------------------------------------------------------------- dlx_physics ---
+# The PHYSICS SYSTEM as a DLX plugin (Jay 2026-12-13: "the original VR mod stays intact while our system plugs in"): the prop index,
+# the physical world, physical damage, impacts and heavy props. Loaded from DW\dlx\plugins by the layer's DLX host when the launcher's
+# physics_system row is on. It reaches the VR mod only through the vrcore service (vrcore_fns.inc) and gives the VR mod its entry points
+# through the physics service (physics_fns.inc); physhost.cpp is the layer's side of both.
+add_library(dlx_physics SHARED
+    ${SRC_ROOT}/ovr2xr/physworld.cpp
+    ${SRC_ROOT}/ovr2xr/physjoint.cpp
+    ${SRC_ROOT}/ovr2xr/physskel.cpp
+    ${SRC_ROOT}/ovr2xr/physbody.cpp
+    ${SRC_ROOT}/ovr2xr/physattach.cpp
+    ${SRC_ROOT}/ovr2xr/physspike.cpp
+    ${SRC_ROOT}/ovr2xr/physlive.cpp
+    ${SRC_ROOT}/ovr2xr/propguard.cpp
+    ${SRC_ROOT}/ovr2xr/physrebar.cpp
+    ${SRC_ROOT}/ovr2xr/physhold.cpp
+    ${SRC_ROOT}/ovr2xr/playerbody.cpp
+    ${SRC_ROOT}/ovr2xr/propopen.cpp
+    ${SRC_ROOT}/ovr2xr/propkick.cpp
+    ${SRC_ROOT}/ovr2xr/headwear.cpp
+    ${SRC_ROOT}/ovr2xr/impale.cpp
+    ${SRC_ROOT}/ovr2xr/barpull.cpp
+    ${SRC_ROOT}/ovr2xr/cart.cpp
+    ${SRC_ROOT}/ovr2xr/propstab.cpp
+    ${SRC_ROOT}/ovr2xr/weaponbody.cpp
+    ${SRC_ROOT}/ovr2xr/weaponflight.cpp
+    ${SRC_ROOT}/ovr2xr/impact.cpp
+    ${SRC_ROOT}/ovr2xr/heavyprop.cpp
+    ${SRC_ROOT}/ovr2xr/propindex.cpp
+    ${SRC_ROOT}/ovr2xr/physdmg.cpp
+    ${SRC_ROOT}/dlx/physics/plugin.cpp
+)
+target_include_directories(dlx_physics PRIVATE ${SRC_ROOT}/common ${SRC_ROOT}/ovr2xr ${OVR_INCLUDE})
+target_compile_definitions(dlx_physics PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX DLVR_PHYSICS_PLUGIN=1)
+# headers only (climbing.h / controllers.h name OpenXR types); the plugin never calls OpenXR - nothing more is linked.
+target_link_libraries(dlx_physics PRIVATE OpenXR::headers)
+if(DLVR_BETA_BUILD)
+    target_compile_definitions(dlx_physics PRIVATE DLVR_BETA_LEAN=1)
+    # symbols, as the two main DLLs: its frames in a crash stack resolve (test 28c's showed "?")
+    target_compile_options(dlx_physics PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:/Zi>")
+    target_link_options(dlx_physics PRIVATE $<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF>
+                        $<$<CONFIG:Release>:/OPT:ICF> $<$<CONFIG:Release>:/PDBALTPATH:dlx_physics.pdb>)
+endif()
+
 target_link_libraries(LibOVRRT64_1 PRIVATE
     OpenXR::openxr_loader
     imgui::imgui
@@ -484,3 +555,6 @@ if(NOT DLVR_BETA_BUILD)
         COMMENT "Deploying the AMD FidelityFX DLLs + licence to ${DLVR_GAME_DIR}"
     )
 endif()
+
+# DLX sample plugin (docs/plans/2026-12-13-script-extender-design.md): not in the default build - `--target dlx_sample`.
+add_library(dlx_sample SHARED EXCLUDE_FROM_ALL ${SRC_ROOT}/dlx/sample/dlx_sample.cpp)
